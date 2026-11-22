@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Ask Kimi K3.1 Pro a question, with files attached, through the Kimi API.
+"""
+Ask Kimi K3.1 Pro a question, with files attached, through the Kimi API.
 
 Built for LLM agents: the answer goes to stdout and everything else to stderr.
 Run `kimi-cli.py -h` for the full help screen.
