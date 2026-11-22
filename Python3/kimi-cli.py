@@ -3,7 +3,7 @@
 Ask Kimi K3.1 Pro a question, with files attached, through the Kimi API.
 
 Built for LLM agents: the answer goes to stdout and everything else to stderr.
-Run `kimi-cli -h` for the full help screen.
+Run `kimi-cli.py -h` for the full help screen.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ import httpx
 import openai
 from openai import OpenAI
 
-PROG = "kimi-cli"
+PROG = "kimi-cli.py"
 KEY_VAR = "MOONSHOT_API_KEY"
 
 
