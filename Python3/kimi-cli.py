@@ -3,7 +3,7 @@
 Ask Kimi K3.1 Pro a question, with files attached, through the Kimi API.
 
 Built for LLM agents: the answer goes to stdout and everything else to stderr.
-Run `kimi-cli.py -h` for the full help screen.
+Run `kimi-cli -h` for the full help screen.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ import httpx
 import openai
 from openai import OpenAI
 
-PROG = "kimi-cli.py"
+PROG = "kimi-cli"
 KEY_VAR = "MOONSHOT_API_KEY"
 
 
@@ -30,6 +30,12 @@ class Service(NamedTuple):
     base_url: str
     model: str
     extracts_documents: bool
+
+
+class Attachment(NamedTuple):
+    path: Path
+    label: str
+    data: bytes
 
 
 # Kimi K3.1 Pro is sold two ways. Each service accepts only its own keys (the other
@@ -88,6 +94,7 @@ HELP = f"""\
 
 <head>OPTIONS</>
   <flag>-q</>, <flag>--query</> <arg>TEXT</>      The question to ask. Required.
+                        With <cmd>-q -</> the question is read from stdin.
   <flag>-f</>, <flag>--file</> <arg>FILE ...</>   Files to attach. List several, or repeat -f.
   <flag>-e</>, <flag>--effort</> <arg>LEVEL</>    How hard Kimi thinks: low, high or max. Default: {DEFAULT_EFFORT}.
   <flag>-h</>, <flag>--help</>            Show this help.
@@ -101,6 +108,9 @@ HELP = f"""\
 
   <dim>Check a screenshot against a spec, thinking as hard as possible:</>
     <cmd>{PROG} -e max -q "Does the page match the spec?" -f page.png spec.md</>
+
+  <dim>Send a long question, or one full of quotes, on stdin:</>
+    <cmd>{PROG} -q - -f plan.md < question.txt</>
 
 <head>FILES YOU CAN ATTACH</>
   <arg>Text and code</>    Any UTF-8 file. Sent with line numbers.
@@ -132,6 +142,10 @@ HELP = f"""\
     you are authorized to share them with the provider.
   - A reply can take several minutes. Agents: run this in the background
     or with a long timeout.
+  - Kimi is told each file's name, images included. Two attached files
+    with the same name are told apart by their paths as you typed them.
+  - A question that starts with a dash is read as an option. Send it on
+    stdin with <cmd>-q -</>, or write <cmd>--query="-your question"</>.
 """
 
 
@@ -152,16 +166,16 @@ def note(message: str) -> None:
     print(f"{PROG}: {message}", file=sys.stderr, flush=True)
 
 
-def die(message: str, code: int, hint: str | None = None) -> NoReturn:
+def die(message: str, code: int, *hints: str) -> NoReturn:
     print(f"{render('<bad>ERROR</>', sys.stderr)}  {message}", file=sys.stderr)
-    if hint is not None:
+    for hint in hints:
         print(f"       {hint}", file=sys.stderr)
     sys.exit(code)
 
 
 class Parser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
-        die(message, EXIT_USAGE, f"Usage: {USAGE}\n       Run {PROG} -h for help.")
+        die(message, EXIT_USAGE, f"Usage: {USAGE}", f"Run {PROG} -h for help.")
 
 
 class HelpAction(argparse.Action):
@@ -179,6 +193,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("-e", "--effort", choices=EFFORTS, default=DEFAULT_EFFORT)
     parser.add_argument("-h", "--help", action=HelpAction, nargs=0)
     args = parser.parse_args(argv)
+    # Stdin carries what an argument cannot: a question that starts with a dash,
+    # or one longer than the 128 KB Linux allows a single argument.
+    if args.query == "-":
+        try:
+            args.query = sys.stdin.buffer.read().decode("utf-8")
+        except UnicodeDecodeError:
+            parser.error("the question on stdin is not UTF-8 text")
     if args.query.strip() == "":
         parser.error("the question given to -q/--query is empty")
     return args
@@ -193,6 +214,12 @@ def read_file(path: Path) -> bytes:
         return path.read_bytes()
     except OSError as error:
         die(f"cannot read {path}: {error.strerror}", EXIT_USAGE)
+
+
+def labels(paths: list[Path]) -> list[str]:
+    """Name each file for Kimi: its bare name, or its path as typed when names repeat."""
+    names = [path.name for path in paths]
+    return [path.name if names.count(path.name) == 1 else str(path) for path in paths]
 
 
 def is_document(path: Path, data: bytes) -> bool:
@@ -210,7 +237,7 @@ def is_document(path: Path, data: bytes) -> bool:
     return False
 
 
-def numbered(path: Path, text: str) -> str:
+def numbered(label: str, text: str) -> str:
     # Split on newlines only. str.splitlines() also breaks at form feeds and
     # U+2028, which would put the numbers out of step with editors and grep.
     lines = text.replace("\r\n", "\n").split("\n")
@@ -219,16 +246,16 @@ def numbered(path: Path, text: str) -> str:
     width = len(str(len(lines)))
     body = "\n".join(f"{n:>{width}}| {line}" for n, line in enumerate(lines, 1))
     return (
-        f"===== FILE: {path.name} (each line starts with its line number) =====\n"
+        f"===== FILE: {label} (each line starts with its line number) =====\n"
         f"{body}\n"
-        f"===== END OF FILE: {path.name} ====="
+        f"===== END OF FILE: {label} ====="
     )
 
 
-def extract_document(client: OpenAI, path: Path) -> str:
+def extract_document(client: OpenAI, file: Attachment) -> str:
     """Have Kimi extract the text of a PDF, Office file or other binary document."""
-    note(f"extracting text from {path.name}")
-    uploaded = client.files.create(file=path, purpose="file-extract")
+    note(f"extracting text from {file.label}")
+    uploaded = client.files.create(file=file.path, purpose="file-extract")
     try:
         extracted = client.files.content(uploaded.id).text
     finally:
@@ -237,36 +264,58 @@ def extract_document(client: OpenAI, path: Path) -> str:
         try:
             client.files.delete(uploaded.id)
         except openai.APIError:
-            note(f"could not delete uploaded file ({path.name}); check your Kimi account file storage")
+            note(f"could not delete uploaded file ({file.label}); check your Kimi account file storage")
     return (
-        f"===== DOCUMENT: {path.name} (text extracted by Kimi) =====\n"
+        f"===== DOCUMENT: {file.label} (text extracted by Kimi) =====\n"
         f"{extracted}\n"
-        f"===== END OF DOCUMENT: {path.name} ====="
+        f"===== END OF DOCUMENT: {file.label} ====="
     )
 
 
 def build_content(
-    client: OpenAI, query: str, files: list[tuple[Path, bytes]]
+    client: OpenAI, query: str, files: list[Attachment]
 ) -> str | list[dict[str, object]]:
     """Build the user message: attached text first, then the question."""
     texts: list[str] = []
     images: list[dict[str, object]] = []
-    for path, data in files:
-        mime = IMAGE_TYPES.get(path.suffix.lower())
+    image_labels: list[str] = []
+    for file in files:
+        mime = IMAGE_TYPES.get(file.path.suffix.lower())
         if mime is not None:
-            encoded = base64.b64encode(data).decode("ascii")
+            encoded = base64.b64encode(file.data).decode("ascii")
             url = f"data:{mime};base64,{encoded}"
             images.append({"type": "image_url", "image_url": {"url": url}})
+            image_labels.append(file.label)
             continue
-        if is_document(path, data):
-            texts.append(extract_document(client, path))
+        if is_document(file.path, file.data):
+            texts.append(extract_document(client, file))
         else:
-            texts.append(numbered(path, data.decode("utf-8")))
-    text = "\n\n".join([*texts, query])
+            texts.append(numbered(file.label, file.data.decode("utf-8")))
     if len(images) == 0:
-        return text
+        return "\n\n".join([*texts, query])
+    # An image part carries no file name, so a question that names an image
+    # could not be matched to it without this line.
+    named = f"===== IMAGES, in the order attached: {', '.join(image_labels)} ====="
+    text = "\n\n".join([named, *texts, query])
     # With images the API requires content to be an array of parts, never a string.
     return [*images, {"type": "text", "text": text}]
+
+
+def api_said(error: openai.APIError) -> list[str]:
+    """The reason the API gave for an error, as lines to print under it."""
+    lines: list[str] = []
+    body = error.body
+    # Kimi answers with {"type": ..., "message": ...}. A gateway timeout answers
+    # with an HTML page instead, which has no reason worth printing.
+    if isinstance(body, dict) and isinstance(body.get("message"), str):
+        reason = " ".join(body["message"].split())
+        kind = body.get("type")
+        lines.append(f"Kimi said: {kind}: {reason}" if isinstance(kind, str) else f"Kimi said: {reason}")
+    if isinstance(error, openai.APIStatusError):
+        wait = error.response.headers.get("retry-after")
+        if wait is not None:
+            lines.append(f"Retry-After: {wait}")
+    return lines
 
 
 def ask(
@@ -321,7 +370,10 @@ def ask(
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
-    files = [(path, read_file(path)) for path in args.files]
+    files = [
+        Attachment(path, label, read_file(path))
+        for path, label in zip(args.files, labels(args.files))
+    ]
 
     key = os.environ.get(KEY_VAR, "").strip()
     if key == "":
@@ -342,7 +394,7 @@ def main(argv: list[str]) -> int:
     # No automatic retries: a call that failed part-way must never be silently
     # sent, and billed, a second time. The caller decides whether to retry.
     service = service_for(key)
-    documents = [str(path) for path, data in files if is_document(path, data)]
+    documents = [str(file.path) for file in files if is_document(file.path, file.data)]
     if len(documents) > 0 and not service.extracts_documents:
         die(
             f"the {service.name} cannot read documents: {', '.join(documents)}",
@@ -353,7 +405,7 @@ def main(argv: list[str]) -> int:
     client = OpenAI(api_key=key, base_url=service.base_url, max_retries=0)
     try:
         content = build_content(client, args.query, files)
-        attached = ", ".join(path.name for path, _ in files)
+        attached = ", ".join(file.label for file in files)
         note(
             f"asking {service.model} on the {service.name} at {args.effort} effort"
             + (f" with {len(files)} file(s): {attached}" if len(files) > 0 else "")
@@ -367,17 +419,22 @@ def main(argv: list[str]) -> int:
             f"with {SUBSCRIPTION_KEY_PREFIX} go to the subscription, all others to the platform.",
         )
     except openai.APIStatusError as error:
-        die(f"the Kimi API refused the request (HTTP {error.status_code}).", EXIT_FAILED)
+        die(
+            f"the Kimi API refused the request (HTTP {error.status_code}).",
+            EXIT_FAILED,
+            *api_said(error),
+        )
     except openai.APIConnectionError:
         die(
             f"could not reach {service.base_url} (connection or timeout error)",
             EXIT_FAILED,
         )
-    except openai.APIError:
+    except openai.APIError as error:
         # An error the API sends inside an already-started stream has no HTTP status.
         die(
             "the Kimi API reported an error.",
             EXIT_FAILED,
+            *api_said(error),
             "Any answer text already printed is incomplete.",
         )
     except httpx.HTTPError:
