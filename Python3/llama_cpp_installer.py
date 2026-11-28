@@ -72,6 +72,9 @@ SMOKE_TEST_TIMEOUT_SECONDS = 60
 # reuse a previous run's --cmake-arg values without this record to compare.
 CMAKE_ARGS_RECORD = "llama-cpp-installer-cmake-args.json"
 
+# Initial-cache script in the build tree that selects online or offline FetchContent.
+FETCHCONTENT_SCRIPT = "llama-cpp-installer-fetchcontent.cmake"
+
 # Also in the build tree: per source commit, its upstream build number and the
 # web UI release it was paired with, so --offline can reuse both. Entries are
 # pruned to the tips of the checkout's local branches.
@@ -3066,7 +3069,7 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
     #
     # Allowed --cmake-arg settings follow the defaults and may override them.
     # Managed compiler, static-CUDA, source identity and UI settings are
-    # protected by check_managed_cmake_args(); offline mode is enforced last.
+    # protected by check_managed_cmake_args(), as is the FetchContent mode.
     # nvcc flags beyond hardening, shown in the summary.
     cuda_extra_flags = [
         *host.nvcc_flags,
@@ -3107,14 +3110,20 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
         "-DGGML_OPENMP=ON",
         "-DGGML_CCACHE=ON",
         "-DGGML_CPU_REPACK=ON",
-        "-DFETCHCONTENT_FULLY_DISCONNECTED=OFF",
         build_number_arg(build_number),
     ]
     if args.cmake_arg:
         log.table([("extra CMake args", shlex.join(args.cmake_arg))])
     configure_args += [*args.cmake_arg, *MANAGED_UI_ARGS]
-    if args.offline:
-        configure_args.append("-DFETCHCONTENT_FULLY_DISCONNECTED=ON")
+    # llama.cpp loads FetchContent only for opt-in dependencies (a CCCL tag,
+    # BoringSSL, LibreSSL), so a -D for its setting is usually never read and
+    # CMake warns that it was unused. An initial-cache script sets it silently;
+    # FORCE replaces the value a kept cache holds from the other mode.
+    fetchcontent_script = os.path.abspath(os.path.join(build_dir, FETCHCONTENT_SCRIPT))
+    disconnected = "ON" if args.offline else "OFF"
+    script = f'set(FETCHCONTENT_FULLY_DISCONNECTED {disconnected} CACHE BOOL "Set by the installer" FORCE)\n'
+    atomic_write(fetchcontent_script, script.encode())
+    configure_args[:0] = ["-C", fetchcontent_script]
 
     compiler_paths = {
         "CMAKE_C_COMPILER": toolchain.cc,
