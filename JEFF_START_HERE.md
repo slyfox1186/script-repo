@@ -1,18 +1,27 @@
 # Script repository status
 
-Updated: 2026-11-14
+Updated: 2026-11-28
 
-Latest change: `Bash/installer-scripts/github-projects/build-tools.sh` now builds each Meson venv
+The standalone `Bash/arch-linux/install-rate-mirrors.sh` installer was removed
+after this checkout fast-forwarded to `411b8e52`. No repository script calls it.
+
+Commit `82daf0f5` includes the gawk fix that detects installed extensions in
+`lib/gawk` before configuring the dynamic linker. The original mocked run passed
+207 checks including the regression. Commit `24816e14` later removed the test suite.
+
+## Installer work recorded on November 14
+
+`Bash/installer-scripts/github-projects/build-tools.sh` now builds each Meson venv
 beside the live one (`lib/build-tools/meson-VERSION.XXXXXX`) and removes the old one only after the
 new one passes its version check, so a failed upgrade keeps Meson working. Manifest cleanup stops at
 the install prefix instead of climbing past it with `rmdir -p`. The legacy report also lists Meson
 files that pre-5.0 versions put in `/usr/local/local` and `/usr/local/lib/python3*/dist-packages`
 with `sudo pip install`; those leftovers were removed from JSERVERPC. The script can be sourced, and
-`tests/build_tools_test.sh` (44 checks) covers the cleanup and report. GitHub Actions is disabled
+`tests/build_tools_test.sh` (44 checks) covered the cleanup and report. GitHub Actions is disabled
 for the repository; the three built-in workflows still show `active` because GitHub cannot disable
 them one at a time.
 
-Earlier today: `build-tar.sh` and `build-all-gnu.sh` backport GNU tar maintainer commit
+`build-tar.sh` and `build-all-gnu.sh` backport GNU tar maintainer commit
 `8632df398b2f548465ebe68b8f494c0d6f8d913d` for tar 1.35, adding `$(LIBINTL) $(LIBICONV)` to
 `tar_LDADD` in `Makefile.am` and the release's pregenerated `Makefile.in`. Pristine release files
 patch cleanly and the focused standalone configure/link check runs GNU tar 1.35 with libiconv
@@ -23,7 +32,7 @@ installers use Firefox 160 on X11/Linux exactly as requested. The mocked install
 227 checks; Bash syntax and ShellCheck error-level checks passed across all 40 installers. No full
 build or installation was run.
 
-Earlier today: `build-all-gnu.sh` now uses valid Wget and Make configure options, current
+`build-all-gnu.sh` now uses valid Wget and Make configure options, current
 development dependencies, and the required download user agent. Live release/archive discovery
 passed for all 16 programs. Configure-only checks passed for Wget 1.25.0, Make 4.4.1, and Nano
 9.3; no package installation or installation was run.
@@ -36,7 +45,7 @@ mirror scripts were not ported. See `CHANGELOG.md`.
 Earlier change (2026-11-07): every dotfile set uses JSERVERPC's two-line prompt and colors.
 
 Current work covers all 40 installers in
-`/home/jman/tmp/github_projects/script-repo/Bash/installer-scripts/gnu-software/`, the GitHub
+`/home/jman/tmp/script-repo/Bash/installer-scripts/gnu-software/`, the GitHub
 version helper, and its bulk lookup caller. Jeff authorized committing and
 pushing all pending changes, including his manual directory moves and deletions.
 The release branch is `main`; use `git log -1` for the release commit.
@@ -56,7 +65,7 @@ correctly. Saved static binaries survive build cleanup. glibc remains isolated
 in its versioned prefix, requires passing tests, and no longer modifies global
 library links or the timezone. Existing pinned releases were retained.
 
-`/home/jman/tmp/github_projects/script-repo/Bash/misc/source-git-repo-version.sh` has a new
+`/home/jman/tmp/script-repo/Bash/misc/source-git-repo-version.sh` has a new
 `-h`/`--help` menu with cyan headings, green commands, and clearer spacing.
 Help fits an 80-column terminal and honors `NO_COLOR`; redirected output stays
 plain. Tag links accept GitHub's canonical repository casing, including
@@ -68,7 +77,7 @@ versions, and reports errors with nonzero status. Successful output is one
 numeric version line. The bulk caller uses the corrected lowercase URL and
 downloads the helper once, completely, before execution.
 
-Read `/home/jman/tmp/github_projects/script-repo/Bash/installer-scripts/gnu-software/README.md`
+Read `/home/jman/tmp/script-repo/Bash/installer-scripts/gnu-software/README.md`
 for resource controls, cleanup behavior, install locations, and validation limits.
 Do not run multiple installers into the same prefix concurrently. Actual GNU
 compilation and real installed programs still need validation on a disposable
@@ -81,29 +90,22 @@ archive was rejected after modification. Live GitHub release and tag lookups
 also passed. Bash syntax, the repository's ShellCheck error baseline, Ruff
 0.16.6 lint, Python compile checks, and diff integrity passed across tracked files.
 
-Repeat the focused checks:
-
-```bash
-bash /home/jman/tmp/github_projects/script-repo/tests/gnu_installers_test.sh
-bash /home/jman/tmp/github_projects/script-repo/tests/source_git_repo_version_test.sh
-```
-
 The `agent-duet` environment used for earlier Python validation no longer exists. For Python
-checks, set `REPO_PYTHON` to a compatible Miniconda interpreter as `CLAUDE.md` describes, with
+checks, set `REPO_PYTHON` to a compatible Miniconda interpreter, with
 Ruff 0.16.6 for the lint gate.
 GitHub's `Python package` workflow is manually disabled; CodeQL is active.
 
 Previous project facts retained for continuity:
 
 - Architecture detection is at
-  `/home/jman/tmp/github_projects/script-repo/Bash/misc/check-gcc-architecture.sh`. It queries
+  `/home/jman/tmp/script-repo/Bash/misc/check-gcc-architecture.sh`. It queries
   GCC's native selection instead of maintaining a CPU list. It prints an
   architecture name, accepts a compiler argument or `GCC`, and fails when native
   detection is unsupported. That work was included in commit `8720da4b`.
 - Networking tools and their usage/recovery guide are at
-  `/home/jman/tmp/github_projects/script-repo/Bash/networking/`. The prior networking release was
+  `/home/jman/tmp/script-repo/Bash/networking/`. The prior networking release was
   `88bb4da9`. Real Netplan/ifupdown activation remains unverified on this machine.
-- Personal dotfiles in `/home/jman/tmp/github_projects/script-repo/Bash/arch-linux/`
+- Personal dotfiles in `/home/jman/tmp/script-repo/Bash/arch-linux/`
   target Ubuntu/APT. The retained `.bashrc` loads `.bash_aliases`; modular alias
   files remain omitted by the installer.
 - QNAP scripts were removed at Jeff's request. Earlier permission snapshots
