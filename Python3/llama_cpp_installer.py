@@ -6,22 +6,29 @@ llama-server and install the latest llama-swap release binary alongside them.
 Tuned for this host: AMD Ryzen 9 7900X (Zen 4), NVIDIA RTX 4090
 (compute capability 8.9), Ubuntu 26.04, system CUDA under /usr/local/cuda.
 
-With --web-ui, llama-server's web UI comes from the matching llama.cpp
-release's prebuilt asset, verified against GitHub's SHA-256 digest, and the
-build fails if it was not embedded. --offline rebuilds with no network access
-from the checkout, release assets and build number an earlier online run kept
-with --keep-source.
+llama-server's web UI (left out with --no-web-ui) comes from the matching
+llama.cpp release's prebuilt asset, or a recent release for untagged source,
+verified against GitHub's SHA-256 digest,
+and the build fails if it was not embedded. --offline skips network operations
+by the installer and disables CMake FetchContent downloads, using the checkout,
+release assets and build number kept by default from an earlier online run.
+Use --no-keep-source to discard installer-owned working folders after success.
+It is not a network sandbox for arbitrary upstream build code.
 
-Run without sudo. The script escalates only for apt and for installing into a
-folder the caller cannot write to, and it primes the sudo timestamp up front so
-a long compile cannot strand the install behind a password prompt. After the
-installed binaries pass their checks, obsolete APT-managed CUDA toolkits and
-replaced NVIDIA driver packages are purged, preserving the active versions.
+Run without sudo. APT installs missing build packages automatically; --apt
+forces an update/install and --no-apt disables APT entirely. The script
+escalates only for APT and privileged installs, checking credentials before each privileged phase; sudo may expire during a
+long build. System-wide CUDA/driver cleanup is opt-in with --cleanup-cuda and
+requires reviewing APT's proposed removals. New binaries are smoke-tested
+before replacing the installed copies; ordinary install failures trigger
+rollback. Working and installation directories are locked against overlapping
+installer runs.
 """
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -29,6 +36,7 @@ import platform
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -38,7 +46,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from types import TracebackType
 from typing import Any, ClassVar
@@ -49,12 +58,14 @@ LLAMA_SWAP_DIR = "llama-swap"
 INSTALL_DIR = "/usr/local/bin"  # default for --install-dir
 CUDA_HOME = "/usr/local/cuda"
 
-# Relative to the install folder, so the default /usr/local/bin gets
-# /usr/local/lib/llama.cpp. Holds a private copy of the clang OpenMP runtime the
-# binaries were linked against, reached only through their RUNPATH. ld.so.conf
-# and the loader cache stay untouched, and removing or upgrading that LLVM
-# install cannot break the installed binaries.
+# Default installation retains its existing private OpenMP library location.
+# Custom installations get their own runtime, not a shared sibling directory.
+# An $ORIGIN-relative RUNPATH works both in staging and after installation.
 PRIVATE_LIB_SUBDIR = os.path.join(os.pardir, "lib", "llama.cpp")
+CUSTOM_PRIVATE_LIB_SUBDIR = ".llama.cpp-lib"
+WORK_OWNER_RECORD = ".llama-cpp-installer-owned"
+TOOLCHAIN_RECORD = "llama-cpp-installer-toolchain.json"
+SMOKE_TEST_TIMEOUT_SECONDS = 60
 
 # Written into the build tree after each configure. The CMake cache keeps a
 # -D value after the flag that set it is dropped, so a kept tree would silently
@@ -70,13 +81,14 @@ SOURCE_RECORD = "llama-cpp-installer-sources.json"
 LLAMA_SWAP_RECORD = "release.json"
 
 # The web UI is placed where upstream's scripts/ui-assets.cmake looks first
-# (tools/ui/dist), as upstream's release workflow does, from the release asset
+# (<ui dir>/dist), as upstream's release workflow does, from the release asset
 # llama-<tag>-ui.tar.gz whose single top folder is llama-<tag>/. Tarballs are
-# cached inside the build tree. Sources without tools/ui/ui.h.in (b10000 and
-# older) use an earlier UI layout this does not support.
+# cached inside the build tree. The UI dir is the first of UI_DIRS holding
+# ui.h.in: upstream moved it from tools/ui to ui/apps/chat in November 2026,
+# and CMake generates ui.h at the same relative path in the build tree.
+# Sources with neither (b10000 and older) use a UI layout this does not support.
 UPSTREAM_REPO = "ggml-org/llama.cpp"
-UI_TEMPLATE = os.path.join("tools", "ui", "ui.h.in")
-UI_DIST = os.path.join("tools", "ui", "dist")
+UI_DIRS = (os.path.join("ui", "apps", "chat"), os.path.join("tools", "ui"))
 UI_CACHE = "web-ui"
 # The newest releases scanned for a UI asset when the source has no release of
 # its own; upstream publishes one per b<N> build.
@@ -87,7 +99,7 @@ SHA256_RE = re.compile(r"[0-9a-f]{64}")
 
 # The web UI comes only from the verified release asset, never from CMake's own
 # npm build or Hugging Face download, which only warn when they fail. The
-# deprecated names still override the new ones when set (tools/ui/CMakeLists),
+# deprecated names still override the new ones when set (ui/apps/chat/CMakeLists.txt),
 # so a kept cache loses them. Placed after --cmake-arg values, which may not set
 # any of them.
 MANAGED_UI_OPTIONS = (
@@ -157,7 +169,7 @@ HARDENING_COMPILE_FLAGS = (
 )
 HARDENING_LINK_FLAGS = ("-Wl,-z,relro", "-Wl,-z,now")
 
-# With both UI options off and no tools/ui/dist, scripts/ui-assets.cmake ends in
+# With both UI options off and no <ui dir>/dist, scripts/ui-assets.cmake ends in
 # this message(WARNING). It runs as a `cmake -P` build step whose command line is
 # fixed upstream, so it is filtered out of ninja's output instead.
 UI_NO_ASSETS_WARNING = "UI: no assets available"
@@ -419,6 +431,7 @@ def run(
         timeout=timeout,
         capture_output=capture,
         text=True if capture else None,
+        errors="replace" if capture else None,
     )
     duration = time.monotonic() - started
 
@@ -462,7 +475,7 @@ def capture(
 
 
 def capture_all(
-    cmd: Sequence[str], *, env: dict[str, str] | None = None
+    cmd: Sequence[str], *, env: dict[str, str] | None = None, timeout: float | None = None
 ) -> tuple[int, str]:
     """Run a command and return (exit code, stdout and stderr together).
 
@@ -470,7 +483,7 @@ def capture_all(
     stdout-only read would come back empty. Output is not echoed here; callers
     format it, which avoids printing the same block twice.
     """
-    result = run(cmd, env=env, capture=True, check=False, show_output=False)
+    result = run(cmd, env=env, capture=True, check=False, show_output=False, timeout=timeout)
     return result.returncode, ((result.stdout or "") + (result.stderr or "")).strip()
 
 
@@ -582,7 +595,7 @@ def cuda_architectures(gpus: Sequence[Gpu]) -> tuple[str, str]:
     """
     architectures: list[str] = []
     for gpu in gpus:
-        if gpu.arch and f"{gpu.arch}-real" not in architectures:
+        if re.fullmatch(r"\d+\.\d", gpu.compute_cap) and f"{gpu.arch}-real" not in architectures:
             architectures.append(f"{gpu.arch}-real")
     if not architectures:
         return "native", "fallback, no compute capability from the driver"
@@ -676,14 +689,10 @@ def require_build_tool(
 ) -> tuple[str, tuple[int, ...]]:
     """Resolve a build tool from SYSTEM_TOOL_DIRS, then PATH, skipping conda/venv copies."""
     candidates: list[str] = []
-    for directory in SYSTEM_TOOL_DIRS:
-        candidate = os.path.join(directory, command)
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+    for directory in (*SYSTEM_TOOL_DIRS, *env.get("PATH", os.defpath).split(os.pathsep)):
+        candidate = os.path.abspath(os.path.join(directory or os.curdir, command))
+        if candidate not in candidates and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             candidates.append(candidate)
-
-    on_path = shutil.which(command, path=env.get("PATH"))
-    if on_path is not None and on_path not in candidates:
-        candidates.append(on_path)
 
     if not candidates:
         raise RuntimeError(f"Required executable not found: {command}")
@@ -755,12 +764,12 @@ def _make_toolchain(
 
 
 def _which_compiler(command: str, search_path: str) -> str | None:
-    """First executable named command on search_path that is not a ccache shim.
+    """Find a real compiler, preferring non-conda/venv copies of the same name.
 
-    shutil.which stops at the first hit, and Ubuntu's ccache setup puts
-    /usr/lib/ccache ahead of /usr/bin on PATH, so the real compiler behind a
-    shim has to be found by continuing down the path.
+    Continue beyond ccache shims and environment-managed copies instead of
+    letting them hide a usable system compiler of the same version.
     """
+    managed: str | None = None
     for directory_name in search_path.split(os.pathsep):
         candidate = os.path.join(directory_name or os.curdir, command)
         if (
@@ -768,8 +777,12 @@ def _which_compiler(command: str, search_path: str) -> str | None:
             and os.access(candidate, os.X_OK)
             and not _is_ccache_shim(candidate)
         ):
-            return candidate
-    return None
+            candidate = os.path.abspath(candidate)
+            if not _is_env_managed_tool(candidate):
+                return candidate
+            if managed is None:
+                managed = candidate
+    return managed
 
 
 def installed_toolchains(
@@ -870,22 +883,15 @@ def nvcc_probe(nvcc: str, flags: Sequence[str], *, env: dict[str, str]) -> tuple
 def nvcc_rejects_architectures(
     nvcc: str, architectures: str, *, env: dict[str, str]
 ) -> list[str]:
-    """Return the plain architecture numbers in the list this nvcc will not compile for.
-
-    The host-compiler probe uses nvcc's default architecture, so a toolkit too
-    old for the installed GPU passes it and only fails once the real compile
-    reaches a CUDA source. One probe per architecture catches that in about a
-    second. Reported as a warning rather than a hard stop: the probe uses a
-    plain sm_<n> name and newer parts also accept suffixed variants, so a
-    rejection here is a strong signal but not proof.
-    """
+    """Check nvcc's supported GPU codes without invoking any host compiler."""
     if architectures == "native":
         return []
-    return [
-        arch
-        for arch in plain_architectures(architectures)
-        if not nvcc_probe(nvcc, [f"-arch=sm_{arch}"], env=env)[0]
-    ]
+    result = run([nvcc, "--list-gpu-code"], env=env, capture=True, check=False, quiet=True)
+    supported = set(re.findall(r"\bsm_(\d+)\b", result.stdout or ""))
+    if result.returncode or not supported:
+        log.warning("nvcc could not list supported GPU architectures; CMake will validate them.")
+        return []
+    return [arch for arch in plain_architectures(architectures) if arch not in supported]
 
 
 def plain_architectures(architectures: str) -> list[str]:
@@ -918,46 +924,43 @@ def select_gcc_toolchain(nvcc: str, *, env: dict[str, str]) -> HostCompiler:
     )
 
 
-def select_clang_toolchain(nvcc: str, *, env: dict[str, str]) -> HostCompiler:
-    """Select the newest clang on PATH for C/C++ and nvcc's host side.
-
-    The newest clang is used even when it is newer than this CUDA toolkit
-    supports. nvcc enforces its supported clang range only through a version
-    check in crt/host_config.h, which -allow-unsupported-compiler lifts.
-    That flag is added only when a probe compile shows nvcc rejects the
-    compiler without it and accepts it with it. NVIDIA does not support the
-    combination, so it is reported as a warning on every run.
-    """
+def select_clang_toolchain(
+    nvcc: str, *, env: dict[str, str], allow_unsupported: bool = False
+) -> HostCompiler:
+    """Prefer the newest clang nvcc accepts; bypass its guard only by request."""
     toolchains = installed_toolchains(CLANG, env=env)
     if not toolchains:
         raise RuntimeError(
             "No usable clang toolchain was found on PATH. Install matching clang "
             "and clang++, or run without --clang to build with GCC."
         )
-    toolchain = toolchains[0]
-
-    accepted, reason = nvcc_probe(nvcc, ["-ccbin", toolchain.cxx], env=env)
-    if accepted:
-        log.ok(f"selected {toolchain.version} ({toolchain.cc})")
-        return HostCompiler(toolchain)
-
-    override = ("-allow-unsupported-compiler",)
-    log.info(f"Clang {toolchain.major} rejected by nvcc: {reason}")
-    accepted, override_reason = nvcc_probe(
-        nvcc, [*override, "-ccbin", toolchain.cxx], env=env
+    rejected: list[str] = []
+    for toolchain in toolchains:
+        accepted, reason = nvcc_probe(nvcc, ["-ccbin", toolchain.cxx], env=env)
+        if accepted:
+            log.ok(f"selected {toolchain.version} ({toolchain.cc})")
+            return HostCompiler(toolchain)
+        log.info(f"Clang {toolchain.major} rejected by nvcc: {reason}")
+        if allow_unsupported:
+            override = ("-allow-unsupported-compiler",)
+            accepted, override_reason = nvcc_probe(
+                nvcc, [*override, "-ccbin", toolchain.cxx], env=env
+            )
+            if accepted:
+                log.ok(f"selected {toolchain.version} ({toolchain.cc})")
+                log.warning(
+                    f"Clang {toolchain.major} requires {override[0]}. NVIDIA warns this "
+                    "may cause compilation failure or incorrect run time execution."
+                )
+                return HostCompiler(toolchain, override)
+            reason = f"{reason}; with override: {override_reason}"
+        rejected.append(f"Clang {toolchain.major}: {reason}")
+    details = "\n".join(f"  - {failure}" for failure in rejected)
+    raise RuntimeError(
+        f"nvcc rejected every installed clang toolchain:\n{details}\n"
+        "Install a supported compiler or use GCC. To explicitly risk an unsupported "
+        "clang version, add --allow-unsupported-compiler."
     )
-    if not accepted:
-        raise RuntimeError(
-            f"nvcc rejected {toolchain.version} ({toolchain.cxx}) as its host "
-            f"compiler, even with {override[0]}: {override_reason}"
-        )
-    log.ok(f"selected {toolchain.version} ({toolchain.cc})")
-    log.warning(
-        f"Clang {toolchain.major} is newer than this CUDA toolkit supports; nvcc's "
-        f"version check is overridden with {override[0]}. NVIDIA warns this may "
-        "cause compilation failure or incorrect run time execution."
-    )
-    return HostCompiler(toolchain, override)
 
 
 def clang_openmp_runtime(toolchain: Toolchain, *, env: dict[str, str]) -> str | None:
@@ -988,7 +991,8 @@ def elf_dynamic(readelf: str, path: str, tag: str, *, env: dict[str, str]) -> li
 
 
 def reset_stale_cmake_cache(
-    build_dir: str, compilers: dict[str, str], extra_args: Sequence[str]
+    build_dir: str, compilers: dict[str, str], extra_args: Sequence[str],
+    toolchain_identity: dict[str, list[str | int]],
 ) -> None:
     """Drop the CMake cache when it was configured with other compilers or --cmake-arg values.
 
@@ -1001,7 +1005,9 @@ def reset_stale_cmake_cache(
         with open(cache, encoding="utf-8", errors="replace") as handle:
             lines = handle.read().splitlines()
     except FileNotFoundError:
-        return
+        lines = []
+        if not os.path.exists(os.path.join(build_dir, ".ninja_log")):
+            return
 
     cached: dict[str, str] = {}
     for line in lines:
@@ -1009,8 +1015,16 @@ def reset_stale_cmake_cache(
         if match is not None and match.group(1) in compilers:
             cached[match.group(1)] = match.group(2)
     changed = [name for name, value in compilers.items() if cached.get(name) != value]
+    compiler_changed = bool(changed)
     if list(extra_args) != recorded_cmake_args(build_dir):
         changed.append("--cmake-arg values")
+    try:
+        previous_identity = read_json(os.path.join(build_dir, TOOLCHAIN_RECORD))
+    except RuntimeError:
+        previous_identity = None
+    identity_changed = previous_identity != toolchain_identity
+    if identity_changed:
+        changed.append("toolchain identity")
     if not changed:
         return
     log.info(
@@ -1019,6 +1033,11 @@ def reset_stale_cmake_cache(
     )
     remove_path(cache)
     remove_path(os.path.join(build_dir, "CMakeFiles"))
+    # Ninja cannot detect a compiler upgraded in place if command lines did not
+    # change. Without its build log, existing outputs must be rebuilt.
+    if compiler_changed or identity_changed:
+        remove_path(os.path.join(build_dir, ".ninja_log"))
+        remove_path(os.path.join(build_dir, ".ninja_deps"))
 
 
 def recorded_cmake_args(build_dir: str) -> list[str] | None:
@@ -1041,8 +1060,17 @@ def recorded_cmake_args(build_dir: str) -> list[str] | None:
 
 
 def record_cmake_args(build_dir: str, extra_args: Sequence[str]) -> None:
-    with open(os.path.join(build_dir, CMAKE_ARGS_RECORD), "w", encoding="utf-8") as handle:
-        json.dump(list(extra_args), handle)
+    write_json(os.path.join(build_dir, CMAKE_ARGS_RECORD), list(extra_args))
+
+
+def tool_identity(tools: dict[str, str]) -> dict[str, list[str | int]]:
+    """Detect a symlink retarget or an executable replaced at the same path."""
+    identities = {}
+    for name, path in tools.items():
+        resolved = os.path.realpath(path)
+        stat = os.stat(resolved)
+        identities[name] = [resolved, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns]
+    return identities
 
 
 def ccache_counters(*, env: dict[str, str]) -> dict[str, int]:
@@ -1102,6 +1130,76 @@ def remove_path(path: str) -> bool:
     return True
 
 
+@contextmanager
+def directory_lock(directory: str, *, purpose: str) -> Iterator[None]:
+    """Lock an existing local directory for cooperating installer processes."""
+    # Lock the directory inode rather than a removable lockfile. On Linux this
+    # requires no write access to /usr/local/bin and leaves no stale lockfile.
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError(f"Another installer is {purpose}: {os.path.abspath(directory)}") from error
+        yield
+    finally:
+        os.close(fd)
+
+
+def owns_work_dir(path: str) -> bool:
+    """Recognize an installer-created directory, never a symlink to one."""
+    if os.path.islink(path) or not os.path.isdir(path):
+        return False
+    marker = os.path.join(path, WORK_OWNER_RECORD)
+    if os.path.islink(marker):
+        return False
+    try:
+        with open(marker, encoding="utf-8") as handle:
+            return handle.read() == "llama-cpp-installer\n"
+    except (OSError, UnicodeError):
+        return False
+
+
+def recognized_checkout(path: str, *, env: dict[str, str]) -> bool:
+    """Accept our own checkout or the identifiable layout of the older installer."""
+    if os.path.islink(path) or not os.path.isdir(os.path.join(path, ".git")):
+        return False
+    if owns_work_dir(path):
+        return True
+    if not os.path.isfile(os.path.join(path, "build", SOURCE_RECORD)):
+        return False
+    remotes = capture(["git", "-C", path, "remote"], env=env, quiet=True)
+    return not remotes
+
+
+def recognized_swap_cache(path: str) -> bool:
+    if os.path.islink(path) or not os.path.isdir(path):
+        return False
+    if owns_work_dir(path):
+        return True
+    record = read_json(os.path.join(path, LLAMA_SWAP_RECORD))
+    return (
+        isinstance(record, dict)
+        and valid_tag(record.get("tag")) is not None
+        and valid_sha256(record.get("sha256")) is not None
+    )
+
+
+def clean_work_dirs(*, env: dict[str, str]) -> list[str]:
+    """Validate every existing folder before deleting any of them."""
+    for path, recognized in (
+        (REPO_DIR, lambda: recognized_checkout(REPO_DIR, env=env)),
+        (LLAMA_SWAP_DIR, lambda: recognized_swap_cache(LLAMA_SWAP_DIR)),
+    ):
+        if os.path.lexists(path) and not recognized():
+            raise RuntimeError(f"Refusing to clean unrecognized path {os.path.abspath(path)}; move it aside or remove it yourself after inspection")
+    if os.path.isdir(REPO_DIR):
+        dirty = capture(["git", "-C", REPO_DIR, "status", "--porcelain", "--untracked-files=no"], env=env, quiet=True)
+        if dirty:
+            raise RuntimeError("Refusing to clean a checkout with tracked local changes; save your changes first")
+    return [path for path in (REPO_DIR, LLAMA_SWAP_DIR) if remove_path(path)]
+
+
 def remove_work_dirs(paths: Sequence[str]) -> list[str]:
     """Delete working folders after a successful install; return those left behind.
 
@@ -1111,6 +1209,10 @@ def remove_work_dirs(paths: Sequence[str]) -> list[str]:
     remaining: list[str] = []
     for path in paths:
         location = os.path.abspath(path)
+        if os.path.lexists(path) and not owns_work_dir(path):
+            log.warning(f"preserving pre-existing folder {location}; inspect it before using --clean")
+            remaining.append(path)
+            continue
         try:
             removed = remove_path(path)
         except OSError as error:
@@ -1161,18 +1263,26 @@ def sync_repo(
     Offline, the local branch an earlier online run made for the same ref is
     checked out instead, with no fetch; refill names that online run.
     """
+    if os.path.islink(repo_dir):
+        raise RuntimeError(f"Refusing to use a symlink as a working checkout: {repo_dir}")
     if offline and not os.path.isdir(os.path.join(repo_dir, ".git")):
         raise RuntimeError(
             f"no kept checkout at {os.path.abspath(repo_dir)}; run online first: {refill}"
         )
     if not os.path.lexists(repo_dir):
         run(["git", "init", "--quiet", repo_dir], env=env)
+        atomic_write(os.path.join(repo_dir, WORK_OWNER_RECORD), b"llama-cpp-installer\n")
     elif not os.path.isdir(os.path.join(repo_dir, ".git")):
         raise RuntimeError(
             f"{os.path.abspath(repo_dir)} exists but is not a git checkout; "
-            "remove it or run with --clean"
+            "move it aside or remove it after inspection"
         )
     else:
+        if not recognized_checkout(repo_dir, env=env):
+            raise RuntimeError(
+                f"{os.path.abspath(repo_dir)} is not a recognized installer checkout; "
+                "move it aside before running the installer"
+            )
         log.info(f"reusing existing checkout at {os.path.abspath(repo_dir)}")
         # Tracked edits only: checkout -B would carry them onto the new commit or
         # refuse, and the ignored build/ tree must not count as a change.
@@ -1184,7 +1294,7 @@ def sync_repo(
         if dirty:
             raise RuntimeError(
                 f"{os.path.abspath(repo_dir)} has local changes to tracked files; "
-                "commit or discard them, or run with --clean"
+                "save or discard them before running the installer"
             )
 
     if offline:
@@ -1207,12 +1317,12 @@ def sync_repo(
             )
             if tip != ref:
                 raise RuntimeError(f"branch {local_branch} is at {tip}, not the requested {ref}")
-        run(["git", "-C", repo_dir, "checkout", "--quiet", local_branch, "--"], env=env)
+        run(["git", "-C", repo_dir, "checkout", "--quiet", "--no-overwrite-ignore", local_branch, "--"], env=env)
         return
 
     run(["git", "-C", repo_dir, "fetch", "--depth", "1", repo_url, ref], env=env)
     run(
-        ["git", "-C", repo_dir, "checkout", "--quiet", "-B", local_branch, "FETCH_HEAD"],
+        ["git", "-C", repo_dir, "checkout", "--quiet", "--no-overwrite-ignore", "-B", local_branch, "FETCH_HEAD"],
         env=env,
     )
 
@@ -1239,13 +1349,27 @@ def build_number_arg(build_number: int | None) -> str:
 
 
 def check_managed_cmake_args(extra_args: Sequence[str]) -> None:
-    """Refuse --cmake-arg values that would take web UI provisioning away from --web-ui."""
+    """Keep configure mode, output paths, and installer invariants under our control."""
+    managed = {
+        *MANAGED_UI_OPTIONS,
+        "CMAKE_C_COMPILER", "CMAKE_CXX_COMPILER", "CMAKE_CUDA_COMPILER",
+        "CMAKE_CUDA_HOST_COMPILER", "CMAKE_MAKE_PROGRAM", "CMAKE_GENERATOR",
+        "CMAKE_HOME_DIRECTORY", "CMAKE_CACHEFILE_DIR", "CMAKE_TOOLCHAIN_FILE",
+        "BUILD_SHARED_LIBS", "GGML_BACKEND_DL", "GGML_CUDA", "LLAMA_USE_SYSTEM_GGML",
+        "FETCHCONTENT_FULLY_DISCONNECTED", "LLAMA_BUILD_NUMBER", "LLAMA_BUILD_COMMIT",
+    }
     for arg in extra_args:
         match = re.match(r"-D([A-Za-z_][A-Za-z0-9_]*)(?::[A-Za-z]+)?=", arg)
-        if match is not None and match.group(1) in MANAGED_UI_OPTIONS:
-            raise RuntimeError(
-                f"--cmake-arg cannot set {match.group(1)}; the web UI is managed by --web-ui"
-            )
+        if match is not None and match.group(1) in managed:
+            raise RuntimeError(f"--cmake-arg cannot set {match.group(1)}; it is managed by the installer")
+        # A configure-only diagnostic flag is safe. Mode switches (-N, --build,
+        # -P), path switches (-S/-B) and cache-unset globs are not: they can make
+        # a successful CMake exit leave us building an older or different tree.
+        if match is None and not re.fullmatch(
+            r"(?:-W(?:no-)?(?:error=)?[A-Za-z0-9_-]+|--(?:trace(?:-expand)?|debug-(?:output|find|trycompile)|fresh|warn-uninitialized|no-warn-unused-cli|log-level=[A-Za-z]+))",
+            arg,
+        ):
+            raise RuntimeError(f"Unsupported --cmake-arg {arg!r}; use KEY=VALUE or a supported configure diagnostic flag")
 
 
 def online_command(args: argparse.Namespace) -> str:
@@ -1255,9 +1379,8 @@ def online_command(args: argparse.Namespace) -> str:
         command += ["--beta", str(args.beta)]
     elif args.ref_tag is not None:
         command += ["-r", args.ref_tag]
-    command.append("-k")
-    if args.web_ui:
-        command.append("--web-ui")
+    if not args.web_ui:
+        command.append("--no-web-ui")
     return shlex.join(command)
 
 
@@ -1311,7 +1434,7 @@ def missing_packages(packages: Sequence[str]) -> list[str]:
     """The packages dpkg does not record as installed, in the order given."""
     # dpkg-query exits 1 when any name is unknown but still reports the rest.
     result = run(
-        ["dpkg-query", "-W", "-f=${Package} ${db:Status-Abbrev}\n", *packages],
+        ["dpkg-query", "-W", "-f=${Package} ${db:Status-Status}\n", *packages],
         check=False,
         capture=True,
         quiet=True,
@@ -1319,7 +1442,7 @@ def missing_packages(packages: Sequence[str]) -> list[str]:
     installed = {
         fields[0]
         for fields in (line.split() for line in str(result.stdout or "").splitlines())
-        if len(fields) >= 2 and fields[1] == "ii"
+        if len(fields) >= 2 and fields[1] == "installed"
     }
     return [package for package in packages if package not in installed]
 
@@ -1411,30 +1534,8 @@ def cuda_cleanup_inventory() -> str:
     return str(result.stdout or "")
 
 
-def remove_unused_cuda_keys() -> None:
-    """Retire only unowned local-installer keys no active APT source references."""
-    source_paths = ["/etc/apt/sources.list"]
-    source_dir = "/etc/apt/sources.list.d"
-    source_paths.extend(
-        os.path.join(source_dir, name)
-        for name in os.listdir(source_dir)
-        if name.endswith((".list", ".sources"))
-    )
-    source_text = ""
-    for path in source_paths:
-        if os.path.isfile(path):
-            with open(path, encoding="utf-8") as source:
-                source_text += source.read() + "\n"
-    for name in os.listdir("/usr/share/keyrings"):
-        if not re.fullmatch(r"cuda-[0-9A-Fa-f]{8}-keyring\.gpg", name) or name in source_text:
-            continue
-        path = os.path.join("/usr/share/keyrings", name)
-        owner = run(["dpkg-query", "-S", path], capture=True, check=False, quiet=True)
-        if owner.returncode == 1:
-            ensure_sudo(reason="removing an unused CUDA local-repository key")
-            run(["sudo", "rm", "--", path])
-        elif owner.returncode != 0:
-            raise RuntimeError(f"Could not verify package ownership of {path}; key retained")
+# Leave APT keyrings alone: package ownership plus a scan of default source
+# files cannot prove a key is unused by custom APT configuration.
 
 
 def cleanup_old_cuda(
@@ -1459,31 +1560,34 @@ def cleanup_old_cuda(
     inventory = cuda_cleanup_inventory()
     targets = obsolete_cuda_packages(inventory, cuda_version, driver_branches.pop())
     if not targets:
-        remove_unused_cuda_keys()
         log.ok("no obsolete CUDA or replaced NVIDIA driver packages")
         return "nothing obsolete"
 
-    cleanup_env = {**os.environ, "LC_ALL": "C"}
+    ensure_sudo(reason="planning obsolete CUDA and NVIDIA driver package removal")
     native_arch = capture(["dpkg", "--print-architecture"], quiet=True)
-    preview = capture(["apt-get", "-s", "purge", *targets], env=cleanup_env, quiet=True)
+    apt = ["sudo", "env", "LC_ALL=C", "apt", "-o", "APT::Get::AutomaticRemove=false",
+           "-o", "APT::Get::Assume-Yes=false", "-o", "quiet=0"]
+    # Simulate with the same privileges/options as the actual purge. APT does
+    # not lock during simulation, so the real purge also requires confirmation.
+    preview = capture([*apt, "-s", "purge", *targets], quiet=True)
     planned = {
         package.removesuffix(f":{native_arch}")
         for package in re.findall(r"^(?:Purg|Remv) (\S+)", preview, re.MULTILINE)
     }
-    if planned != {package.removesuffix(f":{native_arch}") for package in targets} or re.search(r"^Inst ", preview, re.MULTILINE):
+    if planned != {package.removesuffix(f":{native_arch}") for package in targets} or re.search(r"^(?:Inst|Conf) ", preview, re.MULTILINE):
         raise RuntimeError("APT would change packages outside the cleanup list; nothing purged")
     if cuda_cleanup_inventory() != inventory:
         raise RuntimeError("Package inventory changed during cleanup planning; nothing purged")
-    log.info(f"purging obsolete CUDA/driver packages: {' '.join(targets)}")
-    ensure_sudo(reason="removing obsolete CUDA and NVIDIA driver packages")
+    log.info(f"proposed obsolete CUDA/driver packages: {' '.join(targets)}")
+    log.warning("Review APT's actual removal list before confirming; other applications may need an older CUDA toolkit.")
+    run([*apt, "-o", "DPkg::Lock::Timeout=60", "purge", *targets])
     # Retain driver meta packages that older CUDA releases installed as automatic
     # dependencies, so a later user-initiated autoremove cannot retire the driver.
     automatic = capture(["apt-mark", "showauto"], quiet=True).splitlines()
     driver_roots = [name for name in automatic if name in {"nvidia-open", "cuda-drivers"}]
     if driver_roots:
         run(["sudo", "apt-mark", "manual", *driver_roots])
-    run(["sudo", "apt-get", "-y", "-o", "DPkg::Lock::Timeout=60", "purge", *targets])
-    run(["sudo", "apt-get", "check"])
+    run(["sudo", "apt", "check"])
     if cuda_release(nvcc, env=env)[0] != cuda_version:
         raise RuntimeError("CUDA toolkit verification failed after cleanup")
     run(["nvidia-smi"], capture=True, output_limit=4)
@@ -1491,7 +1595,6 @@ def cleanup_old_cuda(
     leftovers = {line.split("\t")[0] for line in remaining.splitlines() if "\tinstalled\t" in line or "\tconfig-files\t" in line}
     if leftovers.intersection(targets):
         raise RuntimeError("Some obsolete CUDA/driver packages remain after cleanup")
-    remove_unused_cuda_keys()
     log.ok(f"purged {plural(len(targets), 'obsolete CUDA/driver package')}")
     return f"purged {len(targets)} obsolete packages"
 
@@ -1511,21 +1614,30 @@ def needs_sudo(directory: str) -> bool:
     return not os.access(nearest_existing(directory), os.W_OK | os.X_OK)
 
 
-def check_install_dir(install_dir: str) -> None:
+def check_install_dir(install_dir: str, *, private_lib_dir: str | None = None) -> None:
     """Reject an install folder this run could not use, before anything is built."""
     existing = nearest_existing(install_dir)
     if not os.path.isdir(existing):
         raise RuntimeError(
             f"--install-dir {install_dir} cannot be used: {existing} exists and is not a folder"
         )
-    resolved = os.path.realpath(install_dir)
-    for work_dir in (REPO_DIR, LLAMA_SWAP_DIR):
-        work = os.path.realpath(work_dir)
-        if os.path.commonpath([resolved, work]) == work:
-            raise RuntimeError(
-                f"--install-dir {install_dir} is inside the {work} working folder, "
-                "which is deleted after a successful install and by --clean"
-            )
+    for directory in (install_dir, private_lib_dir):
+        if directory is None:
+            continue
+        ancestor = nearest_existing(directory)
+        if not os.path.isdir(ancestor):
+            raise RuntimeError(f"Installation path {directory} is blocked by non-directory {ancestor}")
+        resolved = os.path.realpath(directory)
+        for work_dir in (REPO_DIR, LLAMA_SWAP_DIR):
+            work = os.path.realpath(work_dir)
+            if os.path.commonpath([resolved, work]) == work:
+                raise RuntimeError(f"install path {directory} is inside the {work} working folder")
+    for name in (*BUILD_TARGETS.values(), LLAMA_SWAP_BINARY):
+        target = os.path.join(install_dir, name)
+        if any(os.path.abspath(target) == os.path.abspath(work) for work in (REPO_DIR, LLAMA_SWAP_DIR)):
+            raise RuntimeError(f"Installation target {target} collides with an installer working directory")
+        if os.path.isdir(target) and not os.path.islink(target):
+            raise RuntimeError(f"installation target {target} is a directory")
 
 
 def ensure_dir(path: str, *, sudo: bool) -> None:
@@ -1536,35 +1648,99 @@ def ensure_dir(path: str, *, sudo: bool) -> None:
 
 
 def ensure_sudo(*, reason: str) -> None:
-    """Prime the sudo timestamp so later escalation does not block on a prompt."""
+    """Authenticate at the start of a privileged phase if necessary."""
     cached = subprocess.run(
         ["sudo", "-n", "true"], check=False, capture_output=True
     ).returncode == 0
     if cached:
         log.info(f"sudo credentials already cached ({reason})")
         return
-    log.info(f"sudo password required now so it is not requested later ({reason})")
+    log.info(f"sudo authentication required ({reason})")
     run(["sudo", "-v"])
 
 
 def install_atomically(source: str, target: str, *, sudo: bool) -> None:
-    """Install a binary via staged file plus rename.
-
-    A plain `install` opens the destination for writing, which fails with
-    ETXTBSY if that binary is currently running (llama-server as a service, for
-    instance). Staging next to the target and renaming over it swaps the
-    directory entry instead, leaving any running process on the old inode.
-    """
+    """Stage on the target filesystem, then replace exactly the target entry."""
     directory, name = os.path.split(target)
-    staged = os.path.join(directory, f".{name}.new")
     prefix = ["sudo"] if sudo else []
-    run([*prefix, "install", "-m", "0755", source, staged])
+    staging = capture([*prefix, "mktemp", "-d", "--", os.path.join(directory, f".{name}.XXXXXX")], quiet=True)
+    staged = os.path.join(staging, name)
     try:
-        run([*prefix, "mv", "-f", staged, target])
-    except subprocess.CalledProcessError:
-        # Do not leave a half-installed dotfile sitting in the install dir.
-        run([*prefix, "rm", "-f", staged], check=False, quiet=True)
+        run([*prefix, "install", "-m", "0755", "--", source, staged])
+        # -T forbids accidentally moving the file inside an existing directory.
+        run([*prefix, "mv", "-fT", "--", staged, target])
+    finally:
+        run([*prefix, "rm", "-f", "--", staged], check=False, quiet=True)
+        run([*prefix, "rmdir", "--", staging], check=False, quiet=True)
+
+
+def install_verified_set(
+    files: Sequence[tuple[str, str, bool]], installed: Sequence[str],
+) -> dict[str, str]:
+    """Replace the set and roll back on an installation or verification error.
+
+    Backups are hard links on the destination filesystem, made before the first
+    replacement. This preserves the old inode, ownership, permissions and even
+    symbolic links without copying large binaries. Not a crash-proof transaction:
+    a hard kill/power loss can leave partial updates and recovery directories.
+    """
+    backups: list[tuple[str, str | None, bool]] = []
+    staged_backups: list[tuple[str, bool]] = []
+    attempted = 0
+    retain: set[str] = set()
+    try:
+        for _, target, sudo in files:
+            prefix = ["sudo"] if sudo else []
+            try:
+                mode = os.lstat(target).st_mode
+            except FileNotFoundError:
+                backups.append((target, None, sudo))
+                continue
+            if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
+                raise RuntimeError(f"Refusing to replace non-file installation target {target}")
+            directory, name = os.path.split(target)
+            staging = capture([*prefix, "mktemp", "-d", "--", os.path.join(directory, f".{name}.backup.XXXXXX")], quiet=True)
+            backup = os.path.join(staging, name)
+            staged_backups.append((backup, sudo))
+            run([*prefix, "ln", "-P", "--", target, backup])
+            backups.append((target, backup, sudo))
+        for source, target, sudo in files:
+            # Count before the call in case the rename succeeded but a later
+            # cleanup command or Ctrl+C interrupted the function.
+            attempted += 1
+            install_atomically(source, target, sudo=sudo)
+        return verify_binaries(installed)
+    except (Exception, KeyboardInterrupt):
+        if attempted:
+            log.warning("Installation did not complete; restoring previous files")
+        for target, backup, sudo in reversed(backups[:attempted]):
+            prefix = ["sudo"] if sudo else []
+            try:
+                if backup is None:
+                    run([*prefix, "rm", "-f", "--", target])
+                else:
+                    # If the attempted install failed before replacing the old
+                    # inode, mv would complain that these two names are the same.
+                    current = run([*prefix, "stat", "-c", "%d:%i", "--", target], capture=True, check=False, quiet=True)
+                    old = capture([*prefix, "stat", "-c", "%d:%i", "--", backup], quiet=True)
+                    if current.returncode == 0 and current.stdout.strip() == old:
+                        continue
+                    run([*prefix, "mv", "-fT", "--", backup, target])
+            except (Exception, KeyboardInterrupt) as error:
+                if backup is not None:
+                    retain.add(os.path.dirname(backup))
+                log.error(f"Rollback failed for {target}: {error}; recovery backup: {backup or 'none (target did not exist)'}")
         raise
+    finally:
+        for backup, sudo in staged_backups:
+            staging = os.path.dirname(backup)
+            if staging in retain:
+                continue
+            prefix = ["sudo"] if sudo else []
+            run([*prefix, "rm", "-f", "--", backup], check=False, quiet=True)
+            result = run([*prefix, "rmdir", "--", staging], check=False, quiet=True)
+            if result.returncode:
+                log.warning(f"Could not remove installation backup directory {staging}")
 
 
 def http_get(url: str) -> bytes:
@@ -1793,7 +1969,7 @@ def select_ui_release(wanted_tag: str | None, *, pinned: bool) -> tuple[UiReleas
         what = wanted_tag if wanted_tag is not None else "this commit (no b tag points at it)"
         raise RuntimeError(
             f"no llama.cpp release with a web UI asset matches {what}; the UI must "
-            "come from the same build. Pick a b<N> release tag or drop --web-ui"
+            "come from the same build. Pick a b<N> release tag or add --no-web-ui"
         )
     releases = github_json(f"repos/{UPSTREAM_REPO}/releases?per_page={UI_RELEASE_SCAN}")
     if not isinstance(releases, list):
@@ -1836,16 +2012,26 @@ def validate_ui_archive(archive: tarfile.TarFile, tag: str) -> None:
         raise RuntimeError(f"the web UI archive has no {root}/index.html")
 
 
-def place_web_ui(repo_dir: str, build_dir: str, tarball: str | None, tag: str | None) -> None:
-    """Install the UI as tools/ui/dist, or remove it when tarball is None.
+def find_ui_dir(repo_dir: str) -> str | None:
+    """The source's UI folder relative to repo_dir, None for an unsupported layout."""
+    for ui_dir in UI_DIRS:
+        if os.path.isfile(os.path.join(repo_dir, ui_dir, "ui.h.in")):
+            return ui_dir
+    return None
 
-    ui-assets.cmake embeds tools/ui/dist first and, with nothing provisioned,
+
+def place_web_ui(
+    repo_dir: str, build_dir: str, ui_dir: str, tarball: str | None, tag: str | None
+) -> None:
+    """Install the UI as <ui_dir>/dist, or remove it when tarball is None.
+
+    ui-assets.cmake embeds <ui_dir>/dist first and, with nothing provisioned,
     whatever an earlier build left in the build tree's own dist, so that one is
     always removed and a stale UI can never be embedded. The new tree is
     extracted and checked before the old one is replaced.
     """
-    remove_path(os.path.join(build_dir, UI_DIST))
-    dist = os.path.join(repo_dir, UI_DIST)
+    remove_path(os.path.join(build_dir, ui_dir, "dist"))
+    dist = os.path.join(repo_dir, ui_dir, "dist")
     if tarball is None or tag is None:
         remove_path(dist)
         return
@@ -1861,10 +2047,10 @@ def place_web_ui(repo_dir: str, build_dir: str, tarball: str | None, tag: str | 
     log.ok(f"web UI {tag} placed in {dist}")
 
 
-def embedded_ui(build_dir: str) -> bool | None:
-    """Whether the generated tools/ui/ui.h says assets were embedded; None if absent."""
+def embedded_ui(build_dir: str, ui_dir: str) -> bool | None:
+    """Whether the generated <ui_dir>/ui.h says assets were embedded; None if absent."""
     try:
-        with open(os.path.join(build_dir, "tools", "ui", "ui.h"), encoding="utf-8") as handle:
+        with open(os.path.join(build_dir, ui_dir, "ui.h"), encoding="utf-8") as handle:
             text = handle.read()
     except FileNotFoundError:
         return None
@@ -1885,6 +2071,11 @@ def fetch_llama_swap(cache_dir: str) -> tuple[str, str]:
     A tarball already in cache_dir that matches the release checksum is reused
     instead of downloaded again. The release is recorded for --offline.
     """
+    if not os.path.lexists(cache_dir):
+        os.mkdir(cache_dir)
+        atomic_write(os.path.join(cache_dir, WORK_OWNER_RECORD), b"llama-cpp-installer\n")
+    elif not recognized_swap_cache(cache_dir):
+        raise RuntimeError(f"{cache_dir} is not a recognized installer cache; move it aside")
     release = github_json(f"repos/{LLAMA_SWAP_REPO}/releases/latest")
     if not isinstance(release, dict):
         raise UpstreamDataError(f"no latest llama-swap release found at {LLAMA_SWAP_REPO}")
@@ -1919,6 +2110,8 @@ def fetch_llama_swap(cache_dir: str) -> tuple[str, str]:
 
 def cached_llama_swap(cache_dir: str, *, refill: str) -> tuple[str, str]:
     """The llama-swap release an online run recorded, verified; return (binary path, tag)."""
+    if os.path.islink(cache_dir):
+        raise RuntimeError(f"Refusing to use a symlink as a working cache: {cache_dir}")
     path = os.path.join(cache_dir, LLAMA_SWAP_RECORD)
     value = read_json(path)
     if value is None:
@@ -1943,9 +2136,17 @@ def extract_llama_swap(tarball: str, cache_dir: str) -> str:
             raise RuntimeError(
                 f"{os.path.basename(tarball)} has no regular file named {LLAMA_SWAP_BINARY}"
             )
-        with source, open(binary, "wb") as handle:
-            shutil.copyfileobj(source, handle)
-    os.chmod(binary, 0o755)
+        temporary = ""
+        try:
+            with source, tempfile.NamedTemporaryFile(dir=cache_dir, prefix=".swap-", delete=False) as handle:
+                temporary = handle.name
+                shutil.copyfileobj(source, handle)
+                os.fchmod(handle.fileno(), 0o755)
+            os.replace(temporary, binary)
+            temporary = ""
+        finally:
+            if temporary:
+                remove_path(temporary)
     return binary
 
 
@@ -2038,6 +2239,54 @@ def parse_devices(text: str) -> list[str]:
         if entry not in devices:
             devices.append(entry)
     return devices
+
+
+def verify_binaries(paths: Sequence[str]) -> dict[str, str]:
+    """Check each executable and require an enumerated CUDA device from llama-cli."""
+    versions: dict[str, str] = {}
+    for path in paths:
+        returncode, output = capture_all([path, "--version"], timeout=SMOKE_TEST_TIMEOUT_SECONDS)
+        lines = [line.strip() for line in output.splitlines() if line.strip()]
+        if returncode != 0 or not lines:
+            last = lines[-1] if lines else "no output"
+            raise RuntimeError(f"{path} --version exited {returncode}: {last}")
+        name = os.path.basename(path)
+        version_line = next((line for line in lines if line.lower().startswith("version:")), lines[0])
+        versions[name] = re.sub(r"^version:\s*", "", version_line, flags=re.IGNORECASE)
+        log.ok(f"{name}: {versions[name]}")
+    cli = next(path for path in paths if os.path.basename(path) == "llama-cli")
+    status, output = capture_all([cli, "--list-devices"], timeout=SMOKE_TEST_TIMEOUT_SECONDS)
+    devices = parse_devices(output)
+    cuda_devices = [device for device in devices if re.match(r"CUDA\d+:", device)]
+    log.table([("device", device) for device in devices])
+    if status != 0 or not cuda_devices:
+        log.output(output)
+        raise RuntimeError(f"{cli} failed CUDA device verification")
+    log.ok(f"{plural(len(cuda_devices), 'CUDA device')} visible")
+    return versions
+
+
+def verify_staged_binaries(
+    sources: dict[str, str], build_dir: str, runtime_copy: tuple[str, str] | None,
+    lib_subdir: str,
+) -> None:
+    """Smoke-test the future layout without touching the currently installed binaries."""
+    with tempfile.TemporaryDirectory(prefix=".verify-", dir=build_dir) as staging:
+        bin_dir = os.path.join(staging, "bin")
+        os.mkdir(bin_dir)
+        if runtime_copy is not None:
+            lib_dir = os.path.normpath(os.path.join(bin_dir, lib_subdir))
+            os.makedirs(lib_dir, exist_ok=True)
+            shutil.copy2(runtime_copy[0], os.path.join(lib_dir, os.path.basename(runtime_copy[1])))
+        paths = []
+        for name, source in sources.items():
+            target = os.path.join(bin_dir, name)
+            try:
+                os.link(source, target)
+            except OSError:
+                shutil.copy2(source, target)
+            paths.append(target)
+        verify_binaries(paths)
 
 
 # ─── Help screen ─────────────────────────────────────────────────────────────
@@ -2206,8 +2455,8 @@ def upstream_ref(value: str) -> str:
     ref = value.strip().removeprefix("refs/tags/")
     if re.fullmatch(r"[0-9a-fA-F]{40}", ref):
         return ref.lower()
-    # Upstream tags are b<NUM>, at most six characters for years to come.
-    if re.fullmatch(r"[0-9a-fA-F]{7,39}", ref):
+    # Numeric b<NUM> tags are valid even when they resemble short hex SHAs.
+    if not re.fullmatch(r"b\d+", ref) and re.fullmatch(r"[0-9a-fA-F]{7,39}", ref):
         raise argparse.ArgumentTypeError(
             f"{value!r} looks like an abbreviated commit SHA; GitHub only serves "
             "full 40-character SHAs, which 'git rev-parse <sha>' prints"
@@ -2218,7 +2467,7 @@ def upstream_ref(value: str) -> str:
 
 
 def cmake_arg(value: str) -> str:
-    """argparse type for --cmake-arg: KEY=VALUE becomes -DKEY=VALUE, '-...' passes as is."""
+    """Normalize a cache definition; validate pass-through flags before work begins."""
     if value.startswith("-"):
         return value
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?::[A-Za-z]+)?=.*", value, flags=re.DOTALL):
@@ -2238,9 +2487,10 @@ def install_dir_path(value: str) -> str:
 
 # (what it does, arguments after the program name)
 HELP_EXAMPLES = [
-    ("Build and install the newest llama.cpp", ""),
-    ("Keep the source and build tree for a faster rebuild next time", "-k"),
-    ("Rebuild from the kept tree, skipping apt", "-k --skip-apt"),
+    ("Build or rebuild with source/cache retention and automatic APT dependency checks", ""),
+    ("Discard installer-owned working folders after a successful install", "--no-keep-source"),
+    ("Rebuild with no APT activity", "--no-apt"),
+    ("Force an APT refresh and build package installation", "--apt"),
     ("Roll back to a known-good upstream release", "-r b11399"),
     ("Try a pull request without replacing the installed binaries", "--beta 12345 -i ~/llama-pr"),
     (
@@ -2248,10 +2498,11 @@ HELP_EXAMPLES = [
         "--cmake-arg GGML_CUDA_FA_QUANTS=all",
     ),
     ("Use 8 compile jobs to keep the machine responsive", "-j 8"),
-    ("Include llama-server's built-in web UI", "--web-ui"),
-    ("Rebuild with no network from a tree kept by an earlier -k run", "--offline --web-ui"),
-    ("Compile with the newest clang on PATH instead of GCC", "--clang"),
-    ("Delete the llama.cpp and llama-swap folders, then exit", "--clean"),
+    ("Leave out llama-server's built-in web UI", "--no-web-ui"),
+    ("Rebuild using assets kept by an earlier online run", "--offline"),
+    ("Compile with the newest nvcc-compatible clang instead of GCC", "--clang"),
+    ("Opt in to reviewing and purging obsolete CUDA/driver packages", "--cleanup-cuda"),
+    ("Delete recognized installer working folders, then exit", "--clean"),
 ]
 
 
@@ -2264,12 +2515,13 @@ def parse_args() -> argparse.Namespace:
             f"and {names[-1]}, plus the latest llama-swap release, to {INSTALL_DIR} "
             "or the --install-dir folder. The newest upstream commit is built unless "
             f"--ref-tag or --beta picks another. The {REPO_DIR} and {LLAMA_SWAP_DIR} "
-            "working folders are made in the current directory and deleted after a "
-            "successful install unless --keep-source is given; --offline rebuilds "
-            "from them with no network access. Run as a normal user; sudo is asked "
-            "for only when apt runs or you cannot write to the install folder. "
-            "After successful GPU verification, older APT-managed CUDA toolkits and "
-            "replaced NVIDIA driver packages are purged with sudo (not with --offline)."
+            "working folders are made in the current directory and retained by default "
+            "for fast incremental and offline rebuilds. --no-keep-source removes "
+            "installer-owned folders after success; legacy folders are preserved unless "
+            "explicitly cleaned. APT runs automatically only when build packages are "
+            "missing; --apt forces it and --no-apt disables it. Run as a normal user; "
+            "sudo is needed only for apt or privileged installs. System-wide CUDA/driver "
+            "cleanup is optional with --cleanup-cuda."
         ),
         examples=HELP_EXAMPLES,
     )
@@ -2303,12 +2555,13 @@ def parse_args() -> argparse.Namespace:
         "--offline",
         action="store_true",
         help=(
-            "Build with no network access from what an earlier online run with "
-            "--keep-source left: the local branch for the same --ref-tag or --beta "
+            "Rebuild without installer network requests from caches retained by an earlier "
+            "online run: the local branch for the same --ref-tag or --beta "
             "choice, its build number, the llama-swap release and, for --web-ui, "
             "the web UI release fetched for that commit. Skips git fetch, GitHub "
-            "and all apt use, including the CUDA/driver cleanup, and keeps the "
-            "folders. --cmake-arg options that download dependencies fail"
+            "and all apt use, including CUDA/driver cleanup. Keeps caches unless "
+            "--no-keep-source is explicitly given. Disables CMake FetchContent downloads; "
+            "arbitrary build code is not network-sandboxed"
         ),
     )
 
@@ -2327,28 +2580,33 @@ def parse_args() -> argparse.Namespace:
     )
     build.add_argument(
         "--clang",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=False,
         help=(
-            "Compile with the newest clang on PATH, versioned (clang-N) or the "
-            "OS default (clang), instead of the newest GCC nvcc accepts. It is "
-            "also nvcc's host compiler, with nvcc's version check overridden if "
-            "it is newer than the CUDA toolkit supports. If the binaries link "
-            "clang's own OpenMP runtime, a private copy goes to "
-            f"{PRIVATE_LIB_SUBDIR} next to the install folder "
-            f"({os.path.normpath(os.path.join(INSTALL_DIR, PRIVATE_LIB_SUBDIR))} "
-            "by default), found through their RUNPATH; the system loader "
-            "configuration is not changed"
+            "Compile with the newest clang that nvcc accepts rather than the default GCC. "
+            "--no-clang selects GCC. "
+            "If the binaries link clang's own OpenMP runtime, install a private "
+            f"copy to {os.path.normpath(os.path.join(INSTALL_DIR, PRIVATE_LIB_SUBDIR))} "
+            f"by default, or {CUSTOM_PRIVATE_LIB_SUBDIR} inside a custom install folder. "
+            "The system loader configuration is not changed"
         ),
     )
     build.add_argument(
-        "--web-ui",
+        "--allow-unsupported-compiler",
         action="store_true",
+        help=("With --clang, explicitly permit nvcc's unsupported compiler override "
+              "if a probe requires it. NVIDIA warns of possible incorrect execution"),
+    )
+    build.add_argument(
+        "--web-ui",
+        action=argparse.BooleanOptionalAction,
+        default=True,
         help=(
-            "Embed llama-server's built-in web UI, taken from the llama.cpp release "
-            "of the same build (the newest release for untagged commits and pull "
-            "requests) and verified against GitHub's SHA-256 digest. A pinned "
-            "--ref-tag with no such release fails, and so does a build that ends "
-            "without the UI embedded"
+            "Embed llama-server's built-in web UI (on by default; --no-web-ui leaves "
+            "it out), taken from the llama.cpp release of the same build (the newest "
+            "release for untagged commits and pull requests) and verified against "
+            "GitHub's SHA-256 digest. A pinned --ref-tag with no such release fails, "
+            "and so does a build that ends without the UI embedded"
         ),
     )
     build.add_argument(
@@ -2359,21 +2617,33 @@ def parse_args() -> argparse.Namespace:
         metavar="KEY=VALUE",
         help=(
             "Add a CMake configure setting; repeat for more. KEY=VALUE is passed "
-            "as -DKEY=VALUE after this script's own settings, so it overrides "
-            "them, except the web UI settings (LLAMA_BUILD_UI, "
+            "as -DKEY=VALUE after this script's defaults (e.g. GGML_CCACHE=OFF), so it overrides "
+            "them, except required installer settings such as compiler selection, static CUDA support, offline FetchContent, "
+            "and the web UI settings (LLAMA_BUILD_UI, "
             "LLAMA_USE_PREBUILT_UI and their WEBUI forms), which --web-ui manages. "
-            "Other CMake flags pass through as given but must be joined with '=', "
-            "as in --cmake-arg=-Wno-dev. A kept build tree is reconfigured from "
+            "Configure diagnostic flags such as --cmake-arg=-Wno-dev are accepted; "
+            "mode switches, source/build path changes and cache-unset globs are rejected. "
+            "A kept build tree is reconfigured from "
             "scratch when these change"
         ),
     )
-    build.add_argument(
-        "--skip-apt",
+    apt = build.add_mutually_exclusive_group()
+    apt.add_argument(
+        "--apt",
         action="store_true",
         help=(
-            f"Skip apt update and apt install of the build packages "
-            f"({', '.join(SYSTEM_PACKAGES)}). Saves time on rebuilds; stops before "
-            "building if any of them is not installed"
+            "Force APT update and installation of all build packages. By default, "
+            "APT runs only when required packages are missing"
+        ),
+    )
+    apt.add_argument(
+        "--no-apt",
+        "--skip-apt",
+        dest="skip_apt",
+        action="store_true",
+        help=(
+            f"Disable APT entirely; fail before building if required packages "
+            f"({', '.join(SYSTEM_PACKAGES)}) are missing. --skip-apt is an alias"
         ),
     )
 
@@ -2395,19 +2665,29 @@ def parse_args() -> argparse.Namespace:
     install.add_argument(
         "-k",
         "--keep-source",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=True,
         help=(
             f"Keep the {REPO_DIR} and {LLAMA_SWAP_DIR} folders after a successful "
-            "install, so the next run updates the checkout in place and rebuilds "
-            "only what changed, and --offline can rebuild without a network"
+            "install (default), for faster incremental builds and offline rebuilds. "
+            "--no-keep-source discards installer-owned working folders after success"
         ),
+    )
+    install.add_argument(
+        "--cleanup-cuda",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=("After installation and verification, propose removal of older APT-managed CUDA "
+              "toolkits and replaced driver packages. Off by default (--no-cleanup-cuda). "
+              "Review APT's final removal list before confirming; other software may still "
+              "use older toolkits. Incompatible with --no-apt and --offline"),
     )
     install.add_argument(
         "--clean",
         action="store_true",
         help=(
-            f"Delete the {REPO_DIR} and {LLAMA_SWAP_DIR} folders if they exist, "
-            "then exit. Installed binaries are left alone"
+            f"Delete recognized {REPO_DIR} and {LLAMA_SWAP_DIR} installer folders, "
+            "then exit. Refuses unrecognized paths or tracked local edits. Installed binaries are left alone"
         ),
     )
 
@@ -2423,16 +2703,28 @@ def main() -> None:
         raise RuntimeError("Run this script as a normal user, not with sudo or as root.")
     if args.jobs < 1:
         raise RuntimeError(f"--jobs must be at least 1, got {args.jobs}")
+    if args.beta is not None and args.beta < 1:
+        raise RuntimeError("--beta must be a positive pull request number")
+    if args.allow_unsupported_compiler and not args.clang:
+        raise RuntimeError("--allow-unsupported-compiler requires --clang")
+    if args.offline and args.apt:
+        raise RuntimeError("--apt cannot be combined with --offline")
+    if args.cleanup_cuda and (args.offline or args.skip_apt):
+        raise RuntimeError("--cleanup-cuda cannot be combined with --offline or --no-apt")
     check_managed_cmake_args(args.cmake_arg)
     # The online run that fills what an offline run reuses, for error messages.
     refill = online_command(args)
     if args.offline:
-        # apt needs the network, and the folders are the offline cache.
+        # APT needs the network. Cache retention already defaults to on.
         args.skip_apt = True
-        args.keep_source = True
 
+    with directory_lock(os.getcwd(), purpose="using this working directory"):
+        run_installer(args, refill=refill)
+
+
+def run_installer(args: argparse.Namespace, *, refill: str) -> None:
     if args.clean:
-        removed = [path for path in (REPO_DIR, LLAMA_SWAP_DIR) if remove_path(path)]
+        removed = clean_work_dirs(env=os.environ.copy())
         for path in removed:
             log.ok(f"removed {os.path.abspath(path)}")
         log.result_banner(
@@ -2448,6 +2740,10 @@ def main() -> None:
     env["PATH"] = os.pathsep.join(
         entry for entry in (f"{CUDA_HOME}/bin", env.get("PATH", "")) if entry
     )
+
+    for work_dir in (REPO_DIR, LLAMA_SWAP_DIR):
+        if os.path.islink(work_dir):
+            raise RuntimeError(f"Refusing to use a symlink as an installer working folder: {work_dir}")
 
     # ---------------------------------------------------------------- step 1
     log.step("Preflight: host, CUDA toolkit and GPU inventory")
@@ -2483,11 +2779,13 @@ def main() -> None:
     if not gpus:
         log.warning("No GPU inventory available; the build will fall back to -arch=native.")
 
-    install_dir = args.install_dir
-    check_install_dir(install_dir)
-    private_lib_dir = os.path.normpath(os.path.join(install_dir, PRIVATE_LIB_SUBDIR))
+    install_dir = os.path.realpath(args.install_dir)
+    lib_subdir = PRIVATE_LIB_SUBDIR if install_dir == INSTALL_DIR else CUSTOM_PRIVATE_LIB_SUBDIR
+    private_lib_dir = os.path.normpath(os.path.join(install_dir, lib_subdir))
+    private_runpath = f"$ORIGIN/{lib_subdir}"
+    check_install_dir(install_dir, private_lib_dir=private_lib_dir if args.clang else None)
     install_sudo = needs_sudo(install_dir)
-    # Only known to be needed after the link, so ask up front when it might be.
+    # Only known to be needed after the link, so check credentials up front.
     lib_sudo = args.clang and needs_sudo(private_lib_dir)
     log.table(
         [
@@ -2500,7 +2798,19 @@ def main() -> None:
         ]
     )
 
-    sudo_uses = [] if args.skip_apt else ["apt"]
+    # APT is unnecessary on repeat builds with all dependencies installed.
+    missing = missing_packages(SYSTEM_PACKAGES)
+    if args.skip_apt and missing:
+        flag = "--offline" if args.offline else "--no-apt"
+        raise RuntimeError(
+            f"{flag} was given but {plural(len(missing), 'build package')} "
+            f"{'is' if len(missing) == 1 else 'are'} not installed: "
+            f"{' '.join(missing)}. Run once online without {flag}."
+        )
+    apt_packages = [] if args.skip_apt else list(SYSTEM_PACKAGES) if args.apt else missing
+    sudo_uses = ["apt"] if apt_packages else []
+    if args.cleanup_cuda:
+        sudo_uses.append("optional CUDA/driver cleanup")
     if install_sudo or lib_sudo:
         sudo_uses.append(f"installing to {install_dir}")
     if sudo_uses:
@@ -2511,17 +2821,10 @@ def main() -> None:
     # ---------------------------------------------------------------- step 2
     log.step("System packages")
 
-    if args.skip_apt:
-        missing = missing_packages(SYSTEM_PACKAGES)
-        if missing:
-            flag = "--offline" if args.offline else "--skip-apt"
-            raise RuntimeError(
-                f"{flag} was given but {plural(len(missing), 'build package')} "
-                f"{'is' if len(missing) == 1 else 'are'} not installed: "
-                f"{' '.join(missing)}. Run once online without {flag}."
-            )
+    if not apt_packages:
+        reason = "offline" if args.offline else "--no-apt" if args.skip_apt else "automatic"
         log.ok(
-            f"apt skipped; all {plural(len(SYSTEM_PACKAGES), 'package')} installed: "
+            f"apt skipped ({reason}); all {plural(len(SYSTEM_PACKAGES), 'package')} installed: "
             f"{' '.join(SYSTEM_PACKAGES)}"
         )
     else:
@@ -2541,16 +2844,16 @@ def main() -> None:
             log.warning("apt update exceeded its 10 minute timeout; using cached indexes.")
 
         log.info(
-            f"ensuring {plural(len(SYSTEM_PACKAGES), 'package')}: "
-            f"{' '.join(SYSTEM_PACKAGES)}"
+            f"ensuring {plural(len(apt_packages), 'package')}: "
+            f"{' '.join(apt_packages)}"
         )
-        run(["sudo", "apt", *apt_opts, "install", "-y", *SYSTEM_PACKAGES])
+        run(["sudo", "apt", *apt_opts, "install", "--no-remove", "-y", *apt_packages])
 
     # ---------------------------------------------------------------- step 3
     omp_runtime: str | None = None
     if args.clang:
         log.step("Clang toolchain selection for C/C++ and nvcc")
-        host = select_clang_toolchain(nvcc, env=env)
+        host = select_clang_toolchain(nvcc, env=env, allow_unsupported=args.allow_unsupported_compiler)
         omp_runtime = clang_openmp_runtime(host.toolchain, env=env)
         if omp_runtime is None:
             log.info("this clang ships no libomp; ggml will build without OpenMP")
@@ -2575,16 +2878,17 @@ def main() -> None:
     ]
 
     cuda_archs, arch_source = cuda_architectures(gpus)
-    rejected_archs = nvcc_rejects_architectures(nvcc, cuda_archs, env=env)
-    if rejected_archs:
-        log.warning(
-            f"nvcc {cuda_version[0]}.{cuda_version[1]} rejected "
-            f"sm_{', sm_'.join(rejected_archs)} in a probe compile. The CUDA "
-            "toolkit may be too old for this GPU, in which case the build will "
-            "fail once it reaches a CUDA source."
-        )
-    elif cuda_archs != "native":
-        log.info(f"nvcc accepts sm_{', sm_'.join(plain_architectures(cuda_archs))}")
+    architecture_override = any(re.match(r"-DCMAKE_CUDA_ARCHITECTURES(?::[A-Za-z]+)?=", arg) for arg in args.cmake_arg)
+    if not architecture_override:
+        rejected_archs = nvcc_rejects_architectures(nvcc, cuda_archs, env=env)
+        if rejected_archs:
+            raise RuntimeError(
+                f"nvcc {cuda_version[0]}.{cuda_version[1]} does not support "
+                f"sm_{', sm_'.join(rejected_archs)}. Use a compatible CUDA toolkit "
+                "or explicitly choose a compatible CMAKE_CUDA_ARCHITECTURES setting."
+            )
+    else:
+        arch_source = "default; overridden by --cmake-arg"
 
     log.table(
         tool_rows
@@ -2666,15 +2970,15 @@ def main() -> None:
         swap_binary, swap_tag = fetch_llama_swap(LLAMA_SWAP_DIR)
     log.ok(f"llama-swap {swap_tag} ready at {swap_binary}")
 
-    ui_layout = os.path.isfile(os.path.join(REPO_DIR, UI_TEMPLATE))
+    ui_dir = find_ui_dir(REPO_DIR)
     ui_cache = os.path.join(build_dir, UI_CACHE)
     ui_release: UiRelease | None = None
     ui_tarball: str | None = None
     if args.web_ui:
-        if not ui_layout:
+        if ui_dir is None:
             raise RuntimeError(
-                f"this llama.cpp source has no {UI_TEMPLATE}; --web-ui supports only "
-                "the tools/ui layout of b11000-era and newer sources. Drop --web-ui"
+                f"this llama.cpp source has no ui.h.in in {' or '.join(UI_DIRS)}; the web UI "
+                "supports only b11000-era and newer sources. Add --no-web-ui"
             )
         if args.offline:
             ui_release = source_record.ui if source_record is not None else None
@@ -2684,31 +2988,38 @@ def main() -> None:
                     f"run online first: {refill}"
                 )
             ui_tarball = cached_web_ui(ui_cache, ui_release, refill=refill)
+            if build_number is None or ui_release.tag != f"b{build_number}":
+                log.warning(f"Cached web UI {ui_release.tag} may not match this source; server/API compatibility is not guaranteed")
         else:
             wanted = f"b{build_number}" if build_number is not None else None
             if args.ref_tag is not None and not GIT_SHA_RE.fullmatch(args.ref_tag):
                 wanted = args.ref_tag
             ui_release, ui_url = select_ui_release(wanted, pinned=args.ref_tag is not None)
             if ui_release.tag != wanted:
-                log.info(
-                    f"commit {head['short_sha']} has no release of its own; using the "
-                    f"newest release's web UI, {ui_release.tag}"
+                log.warning(
+                    f"commit {head['short_sha']} has no matching release UI; using "
+                    f"{ui_release.tag}. Server/API compatibility is not guaranteed."
                 )
             ui_tarball = os.path.join(ui_cache, ui_release.asset)
             cached_download(ui_url, ui_tarball, ui_release.sha256)
 
     if not args.offline:
         # Recorded after the downloads, before pruning, so a record never names
-        # a tarball that is gone. A run without --web-ui keeps an earlier UI.
+        # a tarball that is gone. A --no-web-ui run keeps an earlier UI.
         previous_ui = source_record.ui if source_record is not None else None
         source_records[head["sha"]] = SourceRecord(build_number, ui_release or previous_ui)
         kept = save_source_records(
             build_dir, source_records, keep=local_branch_tips(REPO_DIR, env=env)
         )
         prune_web_ui_cache(ui_cache, kept)
-    place_web_ui(
-        REPO_DIR, build_dir, ui_tarball, ui_release.tag if ui_release is not None else None
-    )
+    if ui_dir is not None:
+        place_web_ui(
+            REPO_DIR,
+            build_dir,
+            ui_dir,
+            ui_tarball,
+            ui_release.tag if ui_release is not None else None,
+        )
 
     # ---------------------------------------------------------------- step 7
     log.step("CMake configure")
@@ -2723,14 +3034,13 @@ def main() -> None:
     #
     # Both UI provisioning options are always OFF (MANAGED_UI_ARGS): CMake's npm
     # build and Hugging Face download only warn when they fail, so --web-ui
-    # instead places the verified release UI in tools/ui/dist above, which
+    # instead places the verified release UI in <ui dir>/dist above, which
     # ui-assets.cmake embeds first. LLAMA_USE_PREBUILT_UI defaults ON, so both
     # must be passed.
     #
-    # Left at upstream defaults on purpose, so they follow upstream changes:
-    #   GGML_CUDA_FA, GGML_CUDA_GRAPHS, GGML_OPENMP, GGML_CCACHE,
-    #   GGML_CPU_REPACK .......... all ON.
-    #   GGML_CUDA_FA_QUANTS ...... f16, bf16, q8_0 and q4_0 K/V pairs. "all"
+    # Explicitly enable the recommended acceleration/caching options below;
+    # --cmake-arg KEY=OFF can opt out. Keep other tuning at upstream defaults:
+    #   GGML_CUDA_FA_QUANTS ...... the upstream default K/V pairs. "all"
     #       compiles every combination and takes far longer.
     #   GGML_LTO ................. OFF. It adds substantial link time and
     #       nearly all compute runs in CUDA kernels, which it does not reach:
@@ -2754,9 +3064,9 @@ def main() -> None:
     # since every library is static; nvcc splits -Xcompiler values on commas,
     # so -Wl,... could not go through it anyway.
     #
-    # --cmake-arg values go after this script's settings: CMake keeps the last
-    # -D for a variable, so they override any setting above. Only the managed
-    # UI settings follow them.
+    # Allowed --cmake-arg settings follow the defaults and may override them.
+    # Managed compiler, static-CUDA, source identity and UI settings are
+    # protected by check_managed_cmake_args(); offline mode is enforced last.
     # nvcc flags beyond hardening, shown in the summary.
     cuda_extra_flags = [
         *host.nvcc_flags,
@@ -2772,6 +3082,8 @@ def main() -> None:
     hardening = " ".join(HARDENING_COMPILE_FLAGS)
     configure_args = [
         "-DBUILD_SHARED_LIBS=OFF",
+        "-DGGML_BACKEND_DL=OFF",
+        "-DLLAMA_USE_SYSTEM_GGML=OFF",
         "-DCMAKE_BUILD_TYPE=Release",
         "-DLLAMA_ALL_WARNINGS=OFF",
         f"-DCMAKE_C_COMPILER={toolchain.cc}",
@@ -2782,7 +3094,7 @@ def main() -> None:
         f"-DCMAKE_CXX_FLAGS={hardening}",
         f"-DCMAKE_CUDA_FLAGS={' '.join(cuda_flags)}",
         f"-DCMAKE_EXE_LINKER_FLAGS={' '.join(HARDENING_LINK_FLAGS)}",
-        f"-DCMAKE_BUILD_RPATH={private_lib_dir if omp_runtime else ''}",
+        f"-DCMAKE_BUILD_RPATH={private_runpath if omp_runtime else ''}",
         f"-DCMAKE_MAKE_PROGRAM={ninja_bin}",
         f"-DCUDAToolkit_ROOT={CUDA_HOME}",
         f"-DCMAKE_CUDA_ARCHITECTURES={cuda_archs}",
@@ -2790,27 +3102,52 @@ def main() -> None:
         # Single GPU here, so the NVIDIA collectives library is dead weight.
         "-DGGML_CUDA_NCCL=OFF",
         "-DGGML_NATIVE=ON",
+        "-DGGML_CUDA_FA=ON",
+        "-DGGML_CUDA_GRAPHS=ON",
+        "-DGGML_OPENMP=ON",
+        "-DGGML_CCACHE=ON",
+        "-DGGML_CPU_REPACK=ON",
+        "-DFETCHCONTENT_FULLY_DISCONNECTED=OFF",
         build_number_arg(build_number),
     ]
     if args.cmake_arg:
         log.table([("extra CMake args", shlex.join(args.cmake_arg))])
     configure_args += [*args.cmake_arg, *MANAGED_UI_ARGS]
+    if args.offline:
+        configure_args.append("-DFETCHCONTENT_FULLY_DISCONNECTED=ON")
 
-    reset_stale_cmake_cache(
-        build_dir,
-        {
-            "CMAKE_C_COMPILER": toolchain.cc,
-            "CMAKE_CXX_COMPILER": toolchain.cxx,
-            "CMAKE_CUDA_HOST_COMPILER": toolchain.cxx,
-        },
-        args.cmake_arg,
-    )
+    compiler_paths = {
+        "CMAKE_C_COMPILER": toolchain.cc,
+        "CMAKE_CXX_COMPILER": toolchain.cxx,
+        "CMAKE_CUDA_COMPILER": nvcc,
+        "CMAKE_CUDA_HOST_COMPILER": toolchain.cxx,
+        "CMAKE_MAKE_PROGRAM": ninja_bin,
+    }
+    identity = tool_identity({**compiler_paths, "cmake": cmake_bin})
+    reset_stale_cmake_cache(build_dir, compiler_paths, args.cmake_arg, identity)
+    remove_path(os.path.join(build_dir, TOOLCHAIN_RECORD))
     run(
-        [cmake_bin, REPO_DIR, "-B", build_dir, *configure_args, "-G", "Ninja"],
+        [cmake_bin, "-S", REPO_DIR, "-B", build_dir, *configure_args, "-G", "Ninja"],
         env=env,
         report_duration=False,
     )
+    # Refuse configurations this binary-only installer cannot safely deploy.
+    cache_path = os.path.join(build_dir, "CMakeCache.txt")
+    # The host compiler was probed and the runtime handling depends on it.
+    # CMake flags that silently replace it would invalidate those checks.
+    for option, selected in compiler_paths.items():
+        configured = read_first_match(cache_path, rf"^{option}:[^=]+=(.*)$")
+        if configured is None or os.path.realpath(configured) != os.path.realpath(selected):
+            raise RuntimeError(f"CMake did not use the selected {option} ({selected}); remove conflicting --cmake-arg settings")
+    for option, required in (("BUILD_SHARED_LIBS", False), ("GGML_CUDA", True), ("GGML_BACKEND_DL", False), ("LLAMA_USE_SYSTEM_GGML", False)):
+        value = read_first_match(cache_path, rf"^{option}:[^=]+=(.*)$")
+        if value is not None:
+            enabled = value.upper() not in {"", "0", "OFF", "NO", "FALSE", "N", "IGNORE", "NOTFOUND"} and not value.upper().endswith("-NOTFOUND")
+            if enabled != required:
+                raise RuntimeError(f"{option}={value} is incompatible with this static CUDA installer")
+    cuda_archs = read_first_match(cache_path, r"^CMAKE_CUDA_ARCHITECTURES:[^=]+=(.*)$") or cuda_archs
     record_cmake_args(build_dir, args.cmake_arg)
+    write_json(os.path.join(build_dir, TOOLCHAIN_RECORD), identity)
 
     # ---------------------------------------------------------------- step 8
     log.step(f"Compile: {', '.join(BUILD_TARGETS)}")
@@ -2825,24 +3162,24 @@ def main() -> None:
     compile_seconds = time.monotonic() - compile_started
 
     log.table(report_ccache_delta(ccache_before, ccache_counters(env=env)))
-    if ui_layout:
-        has_ui = embedded_ui(build_dir)
+    if ui_dir is not None:
+        has_ui = embedded_ui(build_dir, ui_dir)
         if has_ui is None:
             raise RuntimeError(
-                f"the build did not generate {os.path.join(build_dir, 'tools', 'ui', 'ui.h')}; "
+                f"the build did not generate {os.path.join(build_dir, ui_dir, 'ui.h')}; "
                 "cannot confirm whether the web UI was embedded"
             )
         if has_ui != args.web_ui:
             raise RuntimeError(
-                "the web UI was not embedded despite --web-ui"
+                "the web UI was not embedded"
                 if args.web_ui
-                else "a web UI was embedded although --web-ui was not given"
+                else "a web UI was embedded despite --no-web-ui"
             )
     if args.web_ui and ui_release is not None:
         log.ok(f"web UI {ui_release.tag} embedded in llama-server")
     else:
         log.info(
-            "web UI not embedded (--web-ui adds it); upstream's expected "
+            "web UI not embedded (--no-web-ui); upstream's expected "
             f"'{UI_NO_ASSETS_WARNING}' build warning was hidden"
         )
 
@@ -2873,6 +3210,8 @@ def main() -> None:
         sonames = elf_dynamic(readelf, omp_runtime, "SONAME", env=env)
         # The loader looks the runtime up by soname, so the copy is named by it.
         soname = sonames[0] if sonames else os.path.basename(omp_runtime)
+        if not soname or soname in {".", ".."} or os.path.basename(soname) != soname:
+            raise RuntimeError(f"invalid OpenMP SONAME: {soname!r}")
         users = [
             name
             for name, path in built.items()
@@ -2883,39 +3222,36 @@ def main() -> None:
         else:
             for name in users:
                 runpath = elf_dynamic(readelf, built[name], "RUNPATH", env=env)
-                if private_lib_dir not in ":".join(runpath).split(":"):
+                if private_runpath not in ":".join(runpath).split(":"):
                     raise RuntimeError(
                         f"{name} links {soname} but its RUNPATH {runpath} lacks "
-                        f"{private_lib_dir}; it could not load the runtime"
+                        f"{private_runpath}; it could not load the private runtime"
                     )
             runtime_copy = (omp_runtime, os.path.join(private_lib_dir, soname))
 
+    if runtime_copy is not None:
+        if os.path.isdir(runtime_copy[1]):
+            raise RuntimeError(f"invalid OpenMP installation target: {runtime_copy[1]}")
+    log.info("smoke-testing new binaries before replacing installed copies")
+    verify_staged_binaries({**built, LLAMA_SWAP_BINARY: swap_binary}, build_dir, runtime_copy, lib_subdir)
     if install_sudo or (runtime_copy is not None and lib_sudo):
         ensure_sudo(reason="installing binaries")
-    installed: list[str] = []
-    # Before the binaries, so none is ever installed without its runtime.
-    if runtime_copy is not None:
-        ensure_dir(private_lib_dir, sudo=lib_sudo)
-        install_atomically(*runtime_copy, sudo=lib_sudo)
-        log.ok(f"OpenMP runtime installed to {runtime_copy[1]}")
     ensure_dir(install_dir, sudo=install_sudo)
-    for name, source_path in [*built.items(), (LLAMA_SWAP_BINARY, swap_binary)]:
-        destination = os.path.join(install_dir, name)
-        install_atomically(source_path, destination, sudo=install_sudo)
-        installed.append(destination)
-
-    # Run every installed binary under the caller's environment (env=None), not
-    # the build env, so a runtime library the loader cannot find fails here
-    # rather than on first use.
-    versions: dict[str, str] = {}
-    for path in installed:
-        returncode, output = capture_all([path, "--version"])
-        if returncode != 0:
-            last = output.splitlines()[-1] if output else "no output"
-            raise RuntimeError(f"{path} --version exited {returncode}: {last}")
-        name = os.path.basename(path)
-        versions[name] = re.sub(r"^version:\s*", "", output.splitlines()[0].strip())
-        log.ok(f"{name}: {versions[name]}")
+    installed = [os.path.join(install_dir, name) for name in (*built, LLAMA_SWAP_BINARY)]
+    # Prevent a different working directory from installing to the same target
+    # concurrently. The working directory is already locked by main().
+    with directory_lock(install_dir, purpose="installing to this directory"):
+        files: list[tuple[str, str, bool]] = []
+        if runtime_copy is not None:
+            ensure_dir(private_lib_dir, sudo=lib_sudo)
+            files.append((*runtime_copy, lib_sudo))
+        files.extend((source, os.path.join(install_dir, name), install_sudo)
+                     for name, source in [*built.items(), (LLAMA_SWAP_BINARY, swap_binary)])
+        # Verify in the final layout under the caller's environment. Keep backups
+        # until this succeeds, including the old private OpenMP runtime if any.
+        versions = install_verified_set(files, installed)
+        if runtime_copy is not None:
+            log.ok(f"OpenMP runtime installed to {runtime_copy[1]}")
     log.ok(f"installed {len(installed)} binaries")
 
     # Shadowing check: a copy earlier in the interactive PATH would win over the
@@ -2938,35 +3274,14 @@ def main() -> None:
             f"such as {os.path.join(install_dir, 'llama')}"
         )
 
-    device_status, device_output = capture_all(
-        [os.path.join(install_dir, "llama-cli"), "--list-devices"]
-    )
-    devices = parse_devices(device_output)
-    cuda_devices = [device for device in devices if device.startswith("CUDA")]
-    log.table([("device", device) for device in devices])
-    if device_status == 0 and cuda_devices:
-        log.ok(
-            f"{plural(len(cuda_devices), 'CUDA device')} visible to the installed binary"
-        )
-    else:
-        raise RuntimeError(
-            "Installed llama-cli failed CUDA device verification; old CUDA/driver packages retained"
-        )
-
-    if args.offline:
-        # apt purge runs package scripts and hooks, which may reach the network.
-        cuda_cleanup = "skipped (offline)"
-        log.info("offline mode: obsolete CUDA/driver cleanup skipped")
-    else:
+    if args.cleanup_cuda:
         cuda_cleanup = cleanup_old_cuda(cuda_version, nvcc, env=env)
-    # Verify the installed applications again without build-only environment
-    # overrides, before discarding the source/build tree.
-    if cuda_cleanup not in {"nothing obsolete", "skipped (offline)"}:
-        for path in installed:
-            run([path, "--version"], capture=True, output_limit=2)
-        status, output = capture_all([os.path.join(install_dir, "llama-cli"), "--list-devices"])
-        if status != 0 or not any(device.startswith("CUDA") for device in parse_devices(output)):
-            raise RuntimeError("Installed CUDA build failed verification after package cleanup")
+        if cuda_cleanup != "nothing obsolete":
+            verify_binaries(installed)
+    else:
+        reason = "offline" if args.offline else "--no-apt" if args.skip_apt else "disabled"
+        cuda_cleanup = f"skipped ({reason})"
+        log.info(f"obsolete CUDA/driver cleanup {cuda_cleanup}")
 
     if args.keep_source:
         sources = f"kept in {REPO_DIR}, {LLAMA_SWAP_DIR}"
@@ -2976,7 +3291,7 @@ def main() -> None:
         )
     else:
         remaining = remove_work_dirs((REPO_DIR, LLAMA_SWAP_DIR))
-        sources = f"could not remove {', '.join(remaining)}" if remaining else "removed"
+        sources = f"left in place: {', '.join(remaining)}" if remaining else "removed"
 
     log.finish_step()
 
