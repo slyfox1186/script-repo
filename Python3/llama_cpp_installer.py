@@ -6,10 +6,11 @@ llama-server and install the latest llama-swap release binary alongside them.
 Tuned for this host: AMD Ryzen 9 7900X (Zen 4), NVIDIA RTX 4090
 (compute capability 8.9), Ubuntu 26.04, system CUDA under /usr/local/cuda.
 
-llama-server's web UI (left out with --no-web-ui) comes from the matching
-llama.cpp release's prebuilt asset, or a recent release for untagged source,
-verified against GitHub's SHA-256 digest,
-and the build fails if it was not embedded. --offline skips network operations
+By default, build the latest published llama.cpp b<N> release with a matching
+web UI asset, verified against GitHub's SHA-256 digest. --latest-commit builds
+master HEAD instead; untagged HEAD/PR builds may use a recent release UI with
+a compatibility warning. --no-web-ui omits the UI. The build fails if the
+requested embedding state is not achieved. --offline skips network operations
 by the installer and disables CMake FetchContent downloads, using the checkout,
 release assets and build number kept by default from an earlier online run.
 Use --no-keep-source to discard installer-owned working folders after success.
@@ -93,9 +94,10 @@ LLAMA_SWAP_RECORD = "release.json"
 UPSTREAM_REPO = "ggml-org/llama.cpp"
 UI_DIRS = (os.path.join("ui", "apps", "chat"), os.path.join("tools", "ui"))
 UI_CACHE = "web-ui"
-# The newest releases scanned for a UI asset when the source has no release of
-# its own; upstream publishes one per b<N> build.
+# Use the single latest-release endpoint first; only page through recent
+# releases if the latest one has no required UI asset.
 UI_RELEASE_SCAN = 20
+UI_RELEASE_PAGE_SIZE = 5
 RELEASE_TAG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 GIT_SHA_RE = re.compile(r"[0-9a-f]{40}")
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
@@ -141,7 +143,7 @@ BUILD_TARGETS = {
 
 # llama-swap is a separate Go project, not a llama.cpp CMake target, so it is
 # installed from its GitHub release (linux_<arch> tarball, verified against the
-# release's own checksums file) rather than compiled here.
+# GitHub asset digest, or the release checksums file for older releases).
 LLAMA_SWAP_REPO = "mostlygeek/llama-swap"
 LLAMA_SWAP_BINARY = "llama-swap"
 LLAMA_SWAP_ARCHES = {"x86_64": "amd64", "aarch64": "arm64"}
@@ -1117,7 +1119,7 @@ def report_ccache_delta(before: dict[str, int], after: dict[str, int]) -> list[t
         log.info("ccache recorded no cacheable compilations for this build")
         return []
     return [
-        ("ccache hits", f"{hits} of {total} ({hits / total:.0%})"),
+        ("ccache hits", f"{hits} of {total} cacheable calls ({hits / total:.0%})"),
         ("ccache misses", str(misses)),
     ]
 
@@ -1268,6 +1270,8 @@ def sync_repo(
     """
     if os.path.islink(repo_dir):
         raise RuntimeError(f"Refusing to use a symlink as a working checkout: {repo_dir}")
+    if os.path.islink(os.path.join(repo_dir, "build")):
+        raise RuntimeError(f"Refusing to use a symlink as the build directory: {repo_dir}/build")
     if offline and not os.path.isdir(os.path.join(repo_dir, ".git")):
         raise RuntimeError(
             f"no kept checkout at {os.path.abspath(repo_dir)}; run online first: {refill}"
@@ -1309,8 +1313,10 @@ def sync_repo(
             quiet=True,
         )
         if found.returncode != 0:
+            hint = ("; for an older master cache, use --offline --latest-commit"
+                    if local_branch == "release" else "")
             raise RuntimeError(
-                f"the kept checkout has no {local_branch} branch; run online first: {refill}"
+                f"the kept checkout has no {local_branch} branch; run online first: {refill}{hint}"
             )
         if GIT_SHA_RE.fullmatch(ref):
             tip = capture(
@@ -1358,12 +1364,14 @@ def check_managed_cmake_args(extra_args: Sequence[str]) -> None:
         "CMAKE_C_COMPILER", "CMAKE_CXX_COMPILER", "CMAKE_CUDA_COMPILER",
         "CMAKE_CUDA_HOST_COMPILER", "CMAKE_MAKE_PROGRAM", "CMAKE_GENERATOR",
         "CMAKE_HOME_DIRECTORY", "CMAKE_CACHEFILE_DIR", "CMAKE_TOOLCHAIN_FILE",
+        "CUDAToolkit_ROOT", "CMAKE_EXECUTABLE_SUFFIX",
         "BUILD_SHARED_LIBS", "GGML_BACKEND_DL", "GGML_CUDA", "LLAMA_USE_SYSTEM_GGML",
         "FETCHCONTENT_FULLY_DISCONNECTED", "LLAMA_BUILD_NUMBER", "LLAMA_BUILD_COMMIT",
     }
     for arg in extra_args:
         match = re.match(r"-D([A-Za-z_][A-Za-z0-9_]*)(?::[A-Za-z]+)?=", arg)
-        if match is not None and match.group(1) in managed:
+        if match is not None and (match.group(1) in managed or
+                                  re.fullmatch(r"CMAKE_RUNTIME_OUTPUT_DIRECTORY(?:_.*)?", match.group(1))):
             raise RuntimeError(f"--cmake-arg cannot set {match.group(1)}; it is managed by the installer")
         # A configure-only diagnostic flag is safe. Mode switches (-N, --build,
         # -P), path switches (-S/-B) and cache-unset globs are not: they can make
@@ -1382,6 +1390,8 @@ def online_command(args: argparse.Namespace) -> str:
         command += ["--beta", str(args.beta)]
     elif args.ref_tag is not None:
         command += ["-r", args.ref_tag]
+    elif args.latest_commit:
+        command.append("--latest-commit")
     if not args.web_ui:
         command.append("--no-web-ui")
     return shlex.join(command)
@@ -1423,7 +1433,7 @@ def upstream_build_number(
         number = int(match.group(1))
         if newest is None or number > newest:
             newest = number
-        if sha == head:
+        if sha == head and (matched is None or number > matched):
             matched = number
 
     log.info(
@@ -1677,8 +1687,29 @@ def install_atomically(source: str, target: str, *, sudo: bool) -> None:
         run([*prefix, "rmdir", "--", staging], check=False, quiet=True)
 
 
+def installed_file_matches(source: str, target: str, *, sudo: bool) -> bool:
+    """Skip only regular files with the intended owner, mode and identical bytes."""
+    try:
+        info = os.lstat(target)
+        if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o755
+                or info.st_uid != (0 if sudo else os.geteuid())
+                or info.st_size != os.path.getsize(source)):
+            return False
+        with open(source, "rb") as new, open(target, "rb") as old:
+            while True:
+                block = new.read(1 << 20)
+                if block != old.read(1 << 20):
+                    return False
+                if not block:
+                    return True
+    except OSError:
+        # If it cannot be compared, retain the normal replacement/rollback path.
+        return False
+
+
 def install_verified_set(
-    files: Sequence[tuple[str, str, bool]], installed: Sequence[str],
+    files: Sequence[tuple[str, str, bool]], installed: Sequence[str], *,
+    expected_commit: str, expected_build: int | None, expected_swap: str,
 ) -> dict[str, str]:
     """Replace the set and roll back on an installation or verification error.
 
@@ -1712,7 +1743,8 @@ def install_verified_set(
             # cleanup command or Ctrl+C interrupted the function.
             attempted += 1
             install_atomically(source, target, sudo=sudo)
-        return verify_binaries(installed)
+        return verify_binaries(installed, expected_commit=expected_commit,
+                               expected_build=expected_build, expected_swap=expected_swap)
     except (Exception, KeyboardInterrupt):
         if attempted:
             log.warning("Installation did not complete; restoring previous files")
@@ -1952,6 +1984,42 @@ def release_ui_asset(release: object) -> tuple[UiRelease, str] | None:
     return None
 
 
+def latest_llama_release(*, require_ui: bool) -> tuple[str, tuple[UiRelease, str] | None]:
+    """Select a published b<N> release, with its verified UI asset if requested."""
+    def candidate(release: object) -> tuple[str, tuple[UiRelease, str] | None] | None:
+        if not isinstance(release, dict):
+            raise UpstreamDataError("unexpected GitHub release response")
+        tag = release.get("tag_name")
+        if not isinstance(tag, str):
+            raise UpstreamDataError("GitHub release response lacks tag_name")
+        if release.get("draft") or release.get("prerelease") or not re.fullmatch(r"b[1-9]\d*", tag):
+            return None
+        asset = release_ui_asset(release) if require_ui else None
+        if require_ui and asset is None:
+            return None
+        return tag, asset
+
+    latest = github_json(f"repos/{UPSTREAM_REPO}/releases/latest")
+    if latest is not None:
+        found = candidate(latest)
+        if found is not None:
+            return found
+    log.info("Latest published release lacks the requested build/UI; checking recent releases")
+    for page in range(1, (UI_RELEASE_SCAN + UI_RELEASE_PAGE_SIZE - 1) // UI_RELEASE_PAGE_SIZE + 1):
+        releases = github_json(
+            f"repos/{UPSTREAM_REPO}/releases?per_page={UI_RELEASE_PAGE_SIZE}&page={page}"
+        )
+        if not isinstance(releases, list):
+            raise UpstreamDataError("unexpected GitHub release list response")
+        for release in releases:
+            found = candidate(release)
+            if found is not None:
+                return found
+        if len(releases) < UI_RELEASE_PAGE_SIZE:
+            break
+    raise RuntimeError(f"No published b<N> release{' with a web UI asset' if require_ui else ''} found among the latest {UI_RELEASE_SCAN} releases")
+
+
 def select_ui_release(wanted_tag: str | None, *, pinned: bool) -> tuple[UiRelease, str]:
     """Pick the web UI release for a source; return (release, download URL).
 
@@ -1967,6 +2035,8 @@ def select_ui_release(wanted_tag: str | None, *, pinned: bool) -> tuple[UiReleas
         )
         found = None if exact is None else release_ui_asset(exact)
         if found is not None:
+            if found[0].tag != wanted_tag:
+                raise UpstreamDataError(f"GitHub returned release {found[0].tag} for {wanted_tag}")
             return found
     if pinned:
         what = wanted_tag if wanted_tag is not None else "this commit (no b tag points at it)"
@@ -1974,16 +2044,9 @@ def select_ui_release(wanted_tag: str | None, *, pinned: bool) -> tuple[UiReleas
             f"no llama.cpp release with a web UI asset matches {what}; the UI must "
             "come from the same build. Pick a b<N> release tag or add --no-web-ui"
         )
-    releases = github_json(f"repos/{UPSTREAM_REPO}/releases?per_page={UI_RELEASE_SCAN}")
-    if not isinstance(releases, list):
-        raise UpstreamDataError("unexpected GitHub release list response")
-    for release in releases:
-        found = release_ui_asset(release)
-        if found is not None and re.fullmatch(r"b\d+", found[0].tag):
-            return found
-    raise RuntimeError(
-        f"none of the newest {UI_RELEASE_SCAN} llama.cpp releases has a web UI asset"
-    )
+    _, asset = latest_llama_release(require_ui=True)
+    assert asset is not None  # require_ui guarantees the asset is present.
+    return asset
 
 
 def cached_web_ui(cache_dir: str, release: UiRelease, *, refill: str) -> str:
@@ -2085,24 +2148,38 @@ def fetch_llama_swap(cache_dir: str) -> tuple[str, str]:
     tag = valid_tag(release.get("tag_name"))
     if tag is None:
         raise RuntimeError(f"unexpected llama-swap release tag: {release.get('tag_name')!r}")
-    assets = {asset["name"]: asset["browser_download_url"] for asset in release["assets"]}
+    entries = release.get("assets")
+    if not isinstance(entries, list):
+        raise UpstreamDataError("llama-swap release response lacks assets")
+    assets = {asset["name"]: asset for asset in entries
+              if isinstance(asset, dict) and isinstance(asset.get("name"), str)}
+
+    def asset_url(name: str) -> str:
+        url = assets.get(name, {}).get("browser_download_url")
+        if not isinstance(url, str) or not url.startswith("https://"):
+            raise RuntimeError(f"llama-swap {tag} has no HTTPS download URL for {name}")
+        return url
 
     tarball_name = llama_swap_asset(tag)
-    checksums_name = f"llama-swap_{tag.removeprefix('v')}_checksums.txt"
-    for name in (tarball_name, checksums_name):
-        if name not in assets:
-            raise RuntimeError(f"llama-swap {tag} has no release asset named {name}")
-
-    expected: str | None = None
-    for line in http_get(assets[checksums_name]).decode().splitlines():
-        fields = line.split()
-        if len(fields) == 2 and fields[1] == tarball_name:
-            expected = valid_sha256(fields[0].lower())
-    if expected is None:
-        raise RuntimeError(f"{checksums_name} lists no checksum for {tarball_name}")
+    url = asset_url(tarball_name)
+    digest = assets[tarball_name].get("digest")
+    if digest is not None:
+        expected = github_asset_sha256(digest)
+    else:
+        # Older releases may not have GitHub asset digests.
+        checksums_name = f"llama-swap_{tag.removeprefix('v')}_checksums.txt"
+        expected = None
+        for line in http_get(asset_url(checksums_name)).decode().splitlines():
+            fields = line.split()
+            if len(fields) == 2 and fields[1].removeprefix("*") == tarball_name:
+                expected = valid_sha256(fields[0].lower())
+                if expected is not None:
+                    break
+        if expected is None:
+            raise RuntimeError(f"{checksums_name} lists no checksum for {tarball_name}")
 
     tarball = os.path.join(cache_dir, tarball_name)
-    cached_download(assets[tarball_name], tarball, expected)
+    cached_download(url, tarball, expected)
     # Record before pruning, so an interruption leaves a record whose tarball exists.
     write_json(os.path.join(cache_dir, LLAMA_SWAP_RECORD), {"tag": tag, "sha256": expected})
     for name in os.listdir(cache_dir):
@@ -2244,8 +2321,11 @@ def parse_devices(text: str) -> list[str]:
     return devices
 
 
-def verify_binaries(paths: Sequence[str]) -> dict[str, str]:
-    """Check each executable and require an enumerated CUDA device from llama-cli."""
+def verify_binaries(
+    paths: Sequence[str], *, expected_commit: str, expected_build: int | None,
+    expected_swap: str,
+) -> dict[str, str]:
+    """Verify executable identity and require an enumerated CUDA device."""
     versions: dict[str, str] = {}
     for path in paths:
         returncode, output = capture_all([path, "--version"], timeout=SMOKE_TEST_TIMEOUT_SECONDS)
@@ -2255,8 +2335,21 @@ def verify_binaries(paths: Sequence[str]) -> dict[str, str]:
             raise RuntimeError(f"{path} --version exited {returncode}: {last}")
         name = os.path.basename(path)
         version_line = next((line for line in lines if line.lower().startswith("version:")), lines[0])
-        versions[name] = re.sub(r"^version:\s*", "", version_line, flags=re.IGNORECASE)
-        log.ok(f"{name}: {versions[name]}")
+        version = re.sub(r"^version:\s*", "", version_line, flags=re.IGNORECASE)
+        if name == LLAMA_SWAP_BINARY:
+            if not re.match(rf"^{re.escape(expected_swap)}(?:\s|$)", version):
+                raise RuntimeError(f"{path} reports {version!r}, expected llama-swap {expected_swap}")
+        else:
+            # Current version format, plus the older '1234 (abcd123)' format.
+            match = re.search(r"\(build (\d+), commit ([0-9a-f]{7,40})\)", version, re.IGNORECASE)
+            if match is None:
+                match = re.match(r"(\d+)\s+\(([0-9a-f]{7,40})\)", version, re.IGNORECASE)
+            if match is None or not expected_commit.lower().startswith(match[2].lower()):
+                raise RuntimeError(f"{path} reports {version!r}, expected source commit {expected_commit}")
+            if expected_build is not None and int(match[1]) != expected_build:
+                raise RuntimeError(f"{path} reports build {match[1]}, expected b{expected_build}")
+        versions[name] = version
+        log.ok(f"{name}: {version}")
     cli = next(path for path in paths if os.path.basename(path) == "llama-cli")
     status, output = capture_all([cli, "--list-devices"], timeout=SMOKE_TEST_TIMEOUT_SECONDS)
     devices = parse_devices(output)
@@ -2271,7 +2364,7 @@ def verify_binaries(paths: Sequence[str]) -> dict[str, str]:
 
 def verify_staged_binaries(
     sources: dict[str, str], build_dir: str, runtime_copy: tuple[str, str] | None,
-    lib_subdir: str,
+    lib_subdir: str, *, expected_commit: str, expected_build: int | None, expected_swap: str,
 ) -> None:
     """Smoke-test the future layout without touching the currently installed binaries."""
     with tempfile.TemporaryDirectory(prefix=".verify-", dir=build_dir) as staging:
@@ -2289,7 +2382,8 @@ def verify_staged_binaries(
             except OSError:
                 shutil.copy2(source, target)
             paths.append(target)
-        verify_binaries(paths)
+        verify_binaries(paths, expected_commit=expected_commit,
+                        expected_build=expected_build, expected_swap=expected_swap)
 
 
 # ─── Help screen ─────────────────────────────────────────────────────────────
@@ -2490,7 +2584,8 @@ def install_dir_path(value: str) -> str:
 
 # (what it does, arguments after the program name)
 HELP_EXAMPLES = [
-    ("Build or rebuild with source/cache retention and automatic APT dependency checks", ""),
+    ("Build the latest published release with a matching UI and retained caches", ""),
+    ("Build the newest upstream commit instead (UI may lag behind)", "--latest-commit"),
     ("Discard installer-owned working folders after a successful install", "--no-keep-source"),
     ("Rebuild with no APT activity", "--no-apt"),
     ("Force an APT refresh and build package installation", "--apt"),
@@ -2516,8 +2611,9 @@ def parse_args() -> argparse.Namespace:
         description=(
             f"Build llama.cpp with CUDA support and install {', '.join(names[:-1])} "
             f"and {names[-1]}, plus the latest llama-swap release, to {INSTALL_DIR} "
-            "or the --install-dir folder. The newest upstream commit is built unless "
-            f"--ref-tag or --beta picks another. The {REPO_DIR} and {LLAMA_SWAP_DIR} "
+            "or the --install-dir folder. The latest published release with a matching "
+            "UI (unless disabled) is built by default; --latest-commit selects upstream "
+            f"HEAD, and --ref-tag or --beta selects another source. The {REPO_DIR} and {LLAMA_SWAP_DIR} "
             "working folders are made in the current directory and retained by default "
             "for fast incremental and offline rebuilds. --no-keep-source removes "
             "installer-owned folders after success; legacy folders are preserved unless "
@@ -2538,7 +2634,7 @@ def parse_args() -> argparse.Namespace:
         metavar="REF",
         help=(
             "Build upstream release tag REF (such as b11399) or a full 40-character "
-            "commit SHA instead of the newest commit, to pin or roll back to a "
+            "commit SHA instead of the latest published release, to pin or roll back to a "
             f"known-good build. Tags are listed at {REPO_URL}/tags. Cannot be "
             "combined with --beta"
         ),
@@ -2548,19 +2644,23 @@ def parse_args() -> argparse.Namespace:
         type=int,
         metavar="PR",
         help=(
-            "Build GitHub pull request number PR instead of the newest upstream "
-            "commit; its binaries report build number 1. Add --install-dir to try "
+            "Build GitHub pull request number PR instead of the latest published "
+            "release; a shallow untagged build normally reports build number 1. Add --install-dir to try "
             "it without replacing your installed binaries. Cannot be combined with "
             "--ref-tag"
         ),
+    )
+    source.add_argument(
+        "--latest-commit", action="store_true",
+        help="Build the newest upstream HEAD rather than a published release. Untagged commits may use an older web UI with a compatibility warning",
     )
     source_group.add_argument(
         "--offline",
         action="store_true",
         help=(
             "Rebuild without installer network requests from caches retained by an earlier "
-            "online run: the local branch for the same --ref-tag or --beta "
-            "choice, its build number, the llama-swap release and, for --web-ui, "
+            "online run: the local branch for the same source choice (default release, "
+            "--latest-commit, --ref-tag or --beta), its build number, the llama-swap release and, for --web-ui, "
             "the web UI release fetched for that commit. Skips git fetch, GitHub "
             "and all apt use, including CUDA/driver cleanup. Keeps caches unless "
             "--no-keep-source is explicitly given. Disables CMake FetchContent downloads; "
@@ -2606,8 +2706,8 @@ def parse_args() -> argparse.Namespace:
         default=True,
         help=(
             "Embed llama-server's built-in web UI (on by default; --no-web-ui leaves "
-            "it out), taken from the llama.cpp release of the same build (the newest "
-            "release for untagged commits and pull requests) and verified against "
+            "it out), taken from the llama.cpp release of the same build (a recent "
+            "release for untagged --latest-commit and pull requests) and verified against "
             "GitHub's SHA-256 digest. A pinned --ref-tag with no such release fails, "
             "and so does a build that ends without the UI embedded"
         ),
@@ -2881,8 +2981,9 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
     ]
 
     cuda_archs, arch_source = cuda_architectures(gpus)
-    architecture_override = any(re.match(r"-DCMAKE_CUDA_ARCHITECTURES(?::[A-Za-z]+)?=", arg) for arg in args.cmake_arg)
-    if not architecture_override:
+    architecture_override = next((arg.split("=", 1)[1] for arg in reversed(args.cmake_arg)
+                                  if re.match(r"-DCMAKE_CUDA_ARCHITECTURES(?::[A-Za-z]+)?=", arg)), None)
+    if architecture_override is None:
         rejected_archs = nvcc_rejects_architectures(nvcc, cuda_archs, env=env)
         if rejected_archs:
             raise RuntimeError(
@@ -2891,7 +2992,7 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
                 "or explicitly choose a compatible CMAKE_CUDA_ARCHITECTURES setting."
             )
     else:
-        arch_source = "default; overridden by --cmake-arg"
+        cuda_archs, arch_source = architecture_override, "explicit --cmake-arg"
 
     log.table(
         tool_rows
@@ -2907,6 +3008,11 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
 
     if args.offline:
         log.info("offline mode: using the kept checkout, no fetch")
+    # Resolve a release once, before checkout, and reuse its asset metadata.
+    # The previous master cache remains available via --latest-commit.
+    release_mode = args.beta is None and args.ref_tag is None and not args.latest_commit
+    selected_tag: str | None = None
+    selected_ui: tuple[UiRelease, str] | None = None
     if args.beta is not None:
         log.info(f"beta mode: building from PR #{args.beta}")
         branch = f"pr-{args.beta}"
@@ -2919,9 +3025,19 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
         log.info(f"pinned mode: building tag {args.ref_tag}")
         branch = f"tag-{args.ref_tag}"
         fetch_ref = f"refs/tags/{args.ref_tag}"
-    else:
+        selected_tag = args.ref_tag
+    elif args.latest_commit:
         branch = "master"
         fetch_ref = "HEAD"
+        log.info("latest-commit mode: building upstream HEAD")
+    else:
+        branch = "release"
+        if args.offline:
+            fetch_ref = "HEAD"  # sync_repo checks out the kept branch, not this ref
+        else:
+            selected_tag, selected_ui = latest_llama_release(require_ui=args.web_ui)
+            fetch_ref = f"refs/tags/{selected_tag}"
+            log.info(f"release mode: building {selected_tag}")
     sync_repo(
         REPO_DIR, REPO_URL, fetch_ref, branch, env=env, offline=args.offline, refill=refill
     )
@@ -2937,23 +3053,36 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
     )
 
     build_dir = os.path.join(REPO_DIR, "build")
+    if os.path.islink(build_dir):
+        raise RuntimeError(f"Refusing to use a symlink as the build directory: {build_dir}")
     source_records = load_source_records(build_dir)
     source_record = source_records.get(head["sha"])
     build_number: int | None = None
     newest_tag: int | None = None
-    if args.offline:
+    if args.beta is not None:
+        # Avoid a tag scan for PRs, but retain a known number for an identical
+        # commit that was already built as a release.
         build_number = source_record.build_number if source_record is not None else None
-    elif args.beta is None:
+    elif selected_tag is not None and re.fullmatch(r"b[1-9]\d*", selected_tag):
+        # A fetched b<N> tag identifies the build without listing thousands of tags.
+        build_number = int(selected_tag[1:])
+    elif args.offline:
+        build_number = source_record.build_number if source_record is not None else None
+    else:
         build_number, newest_tag = upstream_build_number(REPO_DIR, REPO_URL, env=env)
+    if release_mode and args.offline:
+        if build_number is None:
+            raise RuntimeError(f"No release build number recorded for this checkout; run online first: {refill}")
+        selected_tag = f"b{build_number}"
     if build_number is not None:
         log.ok(f"upstream build number for this commit: b{build_number}")
     elif args.offline:
         log.info(
             "no build number recorded for this commit; upstream derives one from "
-            "the local history, 1 for a shallow checkout"
+            "the local history (normally 1 for a depth-1 checkout)"
         )
     elif args.beta is not None:
-        log.info("PR branches carry no b tag; the build number will report as 1")
+        log.info("No release number known for this PR; upstream derives one from the local history")
     else:
         # Routine when building master HEAD: upstream tags lag the push. Why a
         # tag is absent is not observable from here (not yet created, release
@@ -2962,7 +3091,7 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
         newest = f"b{newest_tag}" if newest_tag is not None else "none found"
         log.info(
             f"commit is not covered by an upstream b tag (newest is {newest}), "
-            "so the build number reports as 1"
+            "so upstream derives the build number from the local history"
         )
 
     # ---------------------------------------------------------------- step 6
@@ -2991,13 +3120,17 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
                     f"run online first: {refill}"
                 )
             ui_tarball = cached_web_ui(ui_cache, ui_release, refill=refill)
-            if build_number is None or ui_release.tag != f"b{build_number}":
+            wanted = selected_tag or (f"b{build_number}" if build_number is not None else None)
+            if ui_release.tag != wanted:
+                if release_mode or args.ref_tag is not None:
+                    raise RuntimeError(f"Cached web UI {ui_release.tag} does not match {wanted or 'the pinned commit'}; run online first: {refill}")
                 log.warning(f"Cached web UI {ui_release.tag} may not match this source; server/API compatibility is not guaranteed")
         else:
-            wanted = f"b{build_number}" if build_number is not None else None
-            if args.ref_tag is not None and not GIT_SHA_RE.fullmatch(args.ref_tag):
-                wanted = args.ref_tag
-            ui_release, ui_url = select_ui_release(wanted, pinned=args.ref_tag is not None)
+            wanted = selected_tag or (f"b{build_number}" if build_number is not None else None)
+            if selected_ui is not None:
+                ui_release, ui_url = selected_ui
+            else:
+                ui_release, ui_url = select_ui_release(wanted, pinned=release_mode or args.ref_tag is not None)
             if ui_release.tag != wanted:
                 log.warning(
                     f"commit {head['short_sha']} has no matching release UI; using "
@@ -3010,7 +3143,12 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
         # Recorded after the downloads, before pruning, so a record never names
         # a tarball that is gone. A --no-web-ui run keeps an earlier UI.
         previous_ui = source_record.ui if source_record is not None else None
-        source_records[head["sha"]] = SourceRecord(build_number, ui_release or previous_ui)
+        # A PR can point at an already tagged commit. Do not erase a known
+        # release number needed by offline release builds of the same commit.
+        recorded_number = build_number if build_number is not None else (
+            source_record.build_number if source_record is not None else None
+        )
+        source_records[head["sha"]] = SourceRecord(recorded_number, ui_release or previous_ui)
         kept = save_source_records(
             build_dir, source_records, keep=local_branch_tips(REPO_DIR, env=env)
         )
@@ -3241,27 +3379,42 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
     if runtime_copy is not None:
         if os.path.isdir(runtime_copy[1]):
             raise RuntimeError(f"invalid OpenMP installation target: {runtime_copy[1]}")
-    log.info("smoke-testing new binaries before replacing installed copies")
-    verify_staged_binaries({**built, LLAMA_SWAP_BINARY: swap_binary}, build_dir, runtime_copy, lib_subdir)
-    if install_sudo or (runtime_copy is not None and lib_sudo):
-        ensure_sudo(reason="installing binaries")
-    ensure_dir(install_dir, sudo=install_sudo)
+    verification = {"expected_commit": head["sha"], "expected_build": build_number,
+                    "expected_swap": swap_tag}
+    if not os.path.isdir(install_dir):
+        if install_sudo:
+            ensure_sudo(reason="creating the installation directory")
+        ensure_dir(install_dir, sudo=install_sudo)
     installed = [os.path.join(install_dir, name) for name in (*built, LLAMA_SWAP_BINARY)]
     # Prevent a different working directory from installing to the same target
     # concurrently. The working directory is already locked by main().
     with directory_lock(install_dir, purpose="installing to this directory"):
         files: list[tuple[str, str, bool]] = []
         if runtime_copy is not None:
-            ensure_dir(private_lib_dir, sudo=lib_sudo)
             files.append((*runtime_copy, lib_sudo))
         files.extend((source, os.path.join(install_dir, name), install_sudo)
                      for name, source in [*built.items(), (LLAMA_SWAP_BINARY, swap_binary)])
-        # Verify in the final layout under the caller's environment. Keep backups
-        # until this succeeds, including the old private OpenMP runtime if any.
-        versions = install_verified_set(files, installed)
+        changes = [(source, target, sudo) for source, target, sudo in files
+                   if not installed_file_matches(source, target, sudo=sudo)]
+        unchanged = len(files) - len(changes)
+        if unchanged:
+            log.info(f"{plural(unchanged, 'installed file')} already identical; not replacing")
+        if changes:
+            log.info("smoke-testing new binaries before replacing installed copies")
+            verify_staged_binaries({**built, LLAMA_SWAP_BINARY: swap_binary}, build_dir,
+                                   runtime_copy, lib_subdir, **verification)
+            if any(sudo for _, _, sudo in changes):
+                ensure_sudo(reason="installing changed files")
+            if runtime_copy is not None:
+                ensure_dir(private_lib_dir, sudo=lib_sudo)
+            # Keep backups until the final layout passes verification.
+            versions = install_verified_set(changes, installed, **verification)
+        else:
+            log.info("All installation files are up to date; verifying in place")
+            versions = verify_binaries(installed, **verification)
         if runtime_copy is not None:
-            log.ok(f"OpenMP runtime installed to {runtime_copy[1]}")
-    log.ok(f"installed {len(installed)} binaries")
+            log.ok(f"OpenMP runtime ready at {runtime_copy[1]}")
+    log.ok(f"{len(installed)} installed binaries verified")
 
     # Shadowing check: a copy earlier in the interactive PATH would win over the
     # one just installed, which is easy to miss and confusing to debug. A
@@ -3286,7 +3439,7 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
     if args.cleanup_cuda:
         cuda_cleanup = cleanup_old_cuda(cuda_version, nvcc, env=env)
         if cuda_cleanup != "nothing obsolete":
-            verify_binaries(installed)
+            verify_binaries(installed, **verification)
     else:
         reason = "offline" if args.offline else "--no-apt" if args.skip_apt else "disabled"
         cuda_cleanup = f"skipped ({reason})"
@@ -3309,13 +3462,16 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
     summary = {
         "commit": f"{head['short_sha']} on {branch}",
         "build number": (
-            f"b{build_number}" if build_number is not None else "1 (untagged commit)"
+            f"b{build_number}" if build_number is not None else "derived from checkout (not a release number)"
         ),
         "version": versions[BUILD_TARGETS["llama-app"]],
         "llama-swap": versions[LLAMA_SWAP_BINARY],
         "compiler": f"{toolchain.version} + CUDA {cuda_version[0]}.{cuda_version[1]}",
-        "nvcc flags": " ".join(cuda_extra_flags) or "none",
-        "hardening": " ".join((*HARDENING_COMPILE_FLAGS, *HARDENING_LINK_FLAGS)),
+        "nvcc extra flags": " ".join(cuda_extra_flags) or "none",
+        "hardening": ("custom compiler/linker flags; see extra CMake args"
+                      if any(re.match(r"-DCMAKE_(?:C|CXX|CUDA|EXE_LINKER)_FLAGS(?:_|:|=)", arg)
+                             for arg in args.cmake_arg)
+                      else " ".join((*HARDENING_COMPILE_FLAGS, *HARDENING_LINK_FLAGS))),
         "OpenMP runtime": (
             f"{runtime_copy[1]} (private copy of {runtime_copy[0]})"
             if runtime_copy is not None
