@@ -1977,6 +1977,8 @@ def release_ui_asset(release: object) -> tuple[UiRelease, str] | None:
     name = ui_asset_name(tag)
     for asset in assets:
         if isinstance(asset, dict) and asset.get("name") == name:
+            if asset.get("state", "uploaded") != "uploaded":
+                continue
             url = asset.get("browser_download_url")
             if not isinstance(url, str) or not url.startswith("https://"):
                 raise RuntimeError(f"{name} has no HTTPS download URL")
@@ -1985,26 +1987,26 @@ def release_ui_asset(release: object) -> tuple[UiRelease, str] | None:
 
 
 def latest_llama_release(*, require_ui: bool) -> tuple[str, tuple[UiRelease, str] | None]:
-    """Select a published b<N> release, with its verified UI asset if requested."""
+    """Select a published b<N> build, including upstream's rolling prereleases.
+
+    GitHub's /releases/latest endpoint excludes prereleases, which is not the
+    release channel llama.cpp uses for its numbered builds. Query the release
+    list directly; a newly published build may not have its UI uploaded yet.
+    """
     def candidate(release: object) -> tuple[str, tuple[UiRelease, str] | None] | None:
         if not isinstance(release, dict):
             raise UpstreamDataError("unexpected GitHub release response")
         tag = release.get("tag_name")
         if not isinstance(tag, str):
             raise UpstreamDataError("GitHub release response lacks tag_name")
-        if release.get("draft") or release.get("prerelease") or not re.fullmatch(r"b[1-9]\d*", tag):
+        if release.get("draft") or not re.fullmatch(r"b[1-9]\d*", tag):
             return None
         asset = release_ui_asset(release) if require_ui else None
         if require_ui and asset is None:
             return None
         return tag, asset
 
-    latest = github_json(f"repos/{UPSTREAM_REPO}/releases/latest")
-    if latest is not None:
-        found = candidate(latest)
-        if found is not None:
-            return found
-    log.info("Latest published release lacks the requested build/UI; checking recent releases")
+    scanned = 0
     for page in range(1, (UI_RELEASE_SCAN + UI_RELEASE_PAGE_SIZE - 1) // UI_RELEASE_PAGE_SIZE + 1):
         releases = github_json(
             f"repos/{UPSTREAM_REPO}/releases?per_page={UI_RELEASE_PAGE_SIZE}&page={page}"
@@ -2012,12 +2014,14 @@ def latest_llama_release(*, require_ui: bool) -> tuple[str, tuple[UiRelease, str
         if not isinstance(releases, list):
             raise UpstreamDataError("unexpected GitHub release list response")
         for release in releases:
+            scanned += 1
             found = candidate(release)
             if found is not None:
                 return found
         if len(releases) < UI_RELEASE_PAGE_SIZE:
             break
-    raise RuntimeError(f"No published b<N> release{' with a web UI asset' if require_ui else ''} found among the latest {UI_RELEASE_SCAN} releases")
+    hint = "; retry when the UI is published, pin a known release with --ref-tag, or use --no-web-ui" if require_ui else "; retry later or pin a known release with --ref-tag"
+    raise RuntimeError(f"No published b<N> release{' with a web UI asset' if require_ui else ''} found among {scanned} recent releases{hint}")
 
 
 def select_ui_release(wanted_tag: str | None, *, pinned: bool) -> tuple[UiRelease, str]:
