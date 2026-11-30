@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Independent LLM consultation for Claude Code and Codex (Linux, Python 3.11+).
+Independent LLM consultation for Claude Code and Codex (Linux, Python 3.13+).
 
 The caller owns the work. This helper prepares evidence, runs reviewers in
 parallel, and saves their answers and diagnostics. It does not decide approval.
@@ -83,91 +83,213 @@ def fail(message: str) -> None:
     raise InputError(message)
 
 
+def color_enabled(mode: str, stream) -> bool:
+    return mode == "always" or (
+        mode == "auto" and stream.isatty()
+        and "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"
+    )
+
+
+def ansi(text: str, code: str) -> str:
+    return f"\x1b[{code}m{text}\x1b[0m"
+
+
+class HelpParser(argparse.ArgumentParser):
+    """Color the formatted help, preserving argparse's wrapping and plain text."""
+
+    def print_help(self, file=None) -> None:
+        stream = sys.stdout if file is None else file
+        help_text = self.format_help()
+        if color_enabled(self.help_color, stream):
+            lines = []
+            for line in help_text.splitlines():
+                if line and not line[0].isspace() and line.endswith(":"):
+                    line = ansi(line, "1;36")
+                elif line.startswith("usage:"):
+                    line = ansi("usage:", "1;36") + line[6:]
+                elif line.startswith("  helper_llms.py "):
+                    line = "  " + ansi(line[2:], "32")
+                elif line.startswith("  ") and not line.startswith("   "):
+                    # Highlight the first column (flags, commands, modes or names).
+                    columns = re.split(r"( {2,})", line[2:], maxsplit=1)
+                    if len(columns) > 1 or columns[0].startswith("-"):
+                        columns[0] = ansi(columns[0], "1;32" if columns[0].startswith("-") else "33")
+                        line = "  " + "".join(columns)
+                lines.append(line)
+            help_text = "\n".join(lines) + "\n"
+        stream.write(help_text)
+
+
 def parse_args(argv: list[str]) -> tuple[str, argparse.Namespace]:
     command = "ask"
     if argv and argv[0] in ("ask", "status", "wait", "show", "check"):
         command, argv = argv[0], argv[1:]
-    parser = argparse.ArgumentParser(
+    # Help exits during parsing; honor --color on either side of --help.
+    help_color = "auto"
+    for i, arg in enumerate(argv):
+        if arg == "--":
+            break
+        if arg == "--color" and i + 1 < len(argv):
+            help_color = argv[i + 1]
+        elif arg.startswith("--color="):
+            help_color = arg.partition("=")[2]
+
+    reviewer_rows = "\n".join(
+        f"  {model:<9} {selection:<39}  {' / '.join(EFFORTS[model])}"
+        for model, selection in (
+            ("codex", CODEX_MODEL),
+            ("claude", f"{CLAUDE_MODEL} (fallback: {CLAUDE_FALLBACK_MODEL})"),
+            ("kimi", KIMI_MODEL),
+            ("deepseek", DEEPSEEK_MODEL),
+        )
+    )
+    parser = HelpParser(
         prog="helper_llms.py", allow_abbrev=False,
-        description="Independent LLM reviews; default selection excludes the caller.",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=f"""Commands (ask is implicit):
-  ask -n NAME -q TEXT [options]   Launch a consultation.
-  status -n NAME                 Show current states without waiting.
-  wait -n NAME                   Wait and summarize.
-  show -n NAME [--full]           Show saved answers or their last lines.
-  check                          Check selected CLIs, subscription auth where
-                                 supported, and OpenRouter funds; no model calls.
+        usage="%(prog)s [ask|status|wait|show|check] [OPTIONS]",
+        formatter_class=lambda prog: argparse.RawDescriptionHelpFormatter(
+            prog, max_help_position=34,
+            width=min(96, max(60, shutil.get_terminal_size((80, 24)).columns)),
+        ),
+        description=f"""Independent LLM consultation for Claude Code and Codex.
+The lead agent owns the work. Reviewers advise in parallel; answers are saved.
 
-TEXT accepts literal text, @FILE, or - for stdin (once).
-Default output: $CLAUDE_CONFIG_DIR/plans or ~/.claude/plans for Claude;
-$CODEX_HOME/plans or ~/.codex/plans for Codex; otherwise
-$XDG_STATE_HOME/helper_llms or ~/.local/state/helper_llms.
-Override with --out-dir, then HELPER_LLMS_OUT. Default dirs are created on ask.
-Caller: --caller, HELPER_LLMS_CALLER, then agent environment detection.
-Without a detected caller, explicitly select --caller or --models for ask.
+QUICK START:
+  helper_llms.py --caller claude -n review1 -q @brief.md -f main.py
+  helper_llms.py --caller codex -n review1 -q @brief.md -f main.py
 
-Models: Codex {CODEX_MODEL}; Claude latest {CLAUDE_MODEL},
-with {CLAUDE_FALLBACK_MODEL} as the sole configured availability fallback;
-Kimi {KIMI_MODEL}; DeepSeek {DEEPSEEK_MODEL} (billed).
-Effort: {"; ".join(f"{model} {'/'.join(levels)}" for model, levels in EFFORTS.items())}.
-Select reviewers separately for provider-specific efforts.
-DeepSeek is skipped if account credit or key limit cannot be verified or
-remaining funds are below ${MIN_OPENROUTER_FUNDS:.2f}. This is not a spending cap.
-Claude subscription usage credits may be billed by noninteractive Fable calls.
+COMMANDS:
+  ask -n NAME -q TEXT         Launch a review (ask is optional).
+  status -n NAME              Inspect progress without waiting.
+  wait -n NAME                Wait for completion and summarize.
+  show -n NAME [--full]       Read saved answer last lines or full answers.
+  check                       Check CLIs, supported login checks and funds.
+                              No model calls; not a model availability test.
 
-Attach only authorized, relevant, sanitized evidence. Text attachments must
-be UTF-8 for Codex and Claude. All reviewers receive the same frozen bytes
-and file identities; --tree sets the identity base, not a live workspace.
-Size limits are byte guards, not guarantees of provider context capacity.
-Kimi's brief is a command-line argument; never include secrets.
-Kimi and OpenRouter use the installed wrapper interfaces (-q/-f, account,
---role, etc.), not the upstream agent CLI or direct HTTP API. Verify their
-local --help/source; no automatic migration or invented flags.
---after resumes only Kimi; other reviewers need a complete current brief.
-Use -m kimi for a continuation-only delta. Fresh sessions are the default.
+REVIEWERS AND EFFORT:
+  Reviewer  Default model                            Allowed effort
+{reviewer_rows}
 
-Outputs: NAME_brief.txt, NAME_MODEL.md, NAME_MODEL.log, NAME_status.json,
-and NAME_git.diff when generated. Files are private; no existing round is
-overwritten. Status records reported metadata separately from requested settings.
-Read full answers and diagnostics before acting on a verdict.
-A reported selection is not proof of the remote answering model or effort.
+  --caller claude  -> codex,kimi,deepseek
+  --caller codex   -> claude,kimi,deepseek
+  --models LIST overrides selection, never allowing self-review.
+  Default effort: high. Select only reviewers supporting the chosen level.
+  Model aliases follow the installed CLI's mappings. DeepSeek is billed.
+""",
+        epilog=f"""REVIEW MODES (-k / --kind):
+  review    Find defects in completed work. Verdict: SHIP or HOLD.
+  confirm   Check requirements and regressions. Verdict: SHIP or HOLD.
+  design    Evaluate a proposed solution. Verdict: APPROVE, CHANGE or REJECT.
+  debug     Rank likely causes and identify a discriminating check.
+  question  Answer directly (default); no imposed verdict format.
+            Use this for a custom response format, e.g. plan sign-off.
 
-Examples:
-  helper_llms.py --caller claude -n r1 -k review -q @brief.txt -f main.py
+CALLER AND OUTPUT DIRECTORY:
+  Caller priority: --caller, HELPER_LLMS_CALLER, agent environment detection.
+  If no caller is detected, ask requires --caller or --models.
+  Directory priority: --out-dir, HELPER_LLMS_OUT, then caller default:
+  claude  $CLAUDE_CONFIG_DIR/plans or ~/.claude/plans
+  codex   $CODEX_HOME/plans or ~/.codex/plans
+  manual  $XDG_STATE_HOME/helper_llms or ~/.local/state/helper_llms
+  Default directories are created on ask; explicit overrides must exist.
+  Use the same caller or output directory for status, wait and show.
+
+EVIDENCE AND EXECUTION:
+  Attach authorized, relevant, sanitized files. Never send secrets.
+  Codex and Claude require UTF-8 text; reviewers receive the same snapshot.
+  --tree controls file identities, not the reviewer's working directory.
+  Size limits are byte guards, not provider context guarantees.
+  Kimi's brief is a command-line argument; keep secrets out of it.
+  Kimi and OpenRouter use installed wrappers; verify their local interfaces.
+  Fresh sessions are the default. --after resumes only Kimi.
+  With other reviewers selected, supply the complete current brief/evidence.
+  For a Kimi-only delta, use --models kimi --after ROUND.
+  DeepSeek is skipped if account credit/key limit is unknown or remaining
+  funds are below ${MIN_OPENROUTER_FUNDS:.2f} (not a spending cap).
+  Noninteractive Fable may consume additional subscription usage credits.
+
+EXAMPLES:
+  Review code with a diff and test evidence:
+  helper_llms.py --caller claude -n r1 -k review -q @brief.md \\
+    --git-diff . -f main.py -E tests.log
+
+  Start a design review from Codex and retrieve the full answers:
   helper_llms.py --caller codex -n r2 -k design -q @plan.md --detach
   helper_llms.py wait --caller codex -n r2
-  helper_llms.py --caller codex -n r3 -m kimi --after r2 -q "Recheck this."
+  helper_llms.py show --caller codex -n r2 --full
 
-Exit codes: 0 success (ask/wait: all selected reviewers answered; detached
-ask: launched); 2 invalid input or usage; 3 failure/skipped/interrupted;
-4 wait deadline reached. Status may return 0 while a round is still running.
+  Ask one reviewer at maximum effort:
+  helper_llms.py --caller codex -n r3 -m kimi -e max -q @brief.md
+
+  Continue only Kimi from a prior round (same output directory):
+  helper_llms.py --caller codex -n r4 -m kimi --after r3 -q @delta.md
+
+  Preview the brief, evidence and commands without spending credits:
+  helper_llms.py --caller claude -n preview -q @brief.md --dry-run
+
+SAVED RESULTS (per round NAME):
+  NAME_brief.txt      Prepared reviewer brief
+  NAME_MODEL.md       Saved answer (may be partial after failure)
+  NAME_MODEL.log      Provider diagnostics and available usage information
+  NAME_status.json    Caller, evidence hashes, job states and model metadata
+  NAME_git.diff       Generated diff (only with --git-diff)
+  Files are private; existing rounds are not overwritten.
+  Read full answers and diagnostics before relying on a verdict.
+  Reported model/effort metadata is not proof of remote execution or delivery.
+
+EXIT CODES:
+  0  Success (ask/wait: all selected answered; detached ask: launched).
+     status may return 0 while work is in progress.
+  2  Invalid input or usage.
+  3  Failure, skipped reviewer or interruption.
+  4  Wait deadline reached.
 """,
     )
-    parser.add_argument("-q", "--question", help="specific question or decision (required for ask)")
-    parser.add_argument("-k", "--kind", choices=tuple(KINDS), default="question", help="review purpose and response format (default: question)")
-    for name, title in SECTIONS:
-        parser.add_argument("--" + name.replace("_", "-"), dest=name, help=title.lower())
-    parser.add_argument("--section", action="append", default=[], metavar="TITLE=TEXT", help="additional section; repeatable")
-    parser.add_argument("--no-preamble", action="store_true", help="omit standard reviewer preamble (not provider isolation or kind format)")
-    for flags, description in ((('-f', '--file'), "source/documents"), (('-d', '--diff'), "diffs"), (('-E', '--evidence'), "logs/test results"), (('-P', '--prior'), "prior answers"), (('-g', '--glob'), "quoted file patterns")):
-        parser.add_argument(*flags, nargs="+", action="append", default=[], help=f"attach {description}; repeatable")
-    parser.add_argument("--git-diff", metavar="REPO[::REV]", help="generate diff against REV (default HEAD; excludes untracked files)")
-    parser.add_argument("--tree", metavar="DIR", help="base for attachment identities (default: current directory)")
-    parser.add_argument("--allow-large", action="store_true", help=f"override {MAX_FILE_KB} KiB/file and {MAX_TOTAL_KB} KiB total guards")
-    parser.add_argument("-n", "--name", help="unique round name")
-    parser.add_argument("-o", "--out-dir", help="existing output directory override")
-    parser.add_argument("--caller", choices=CALLERS, help="lead agent; excludes itself from reviewers")
-    parser.add_argument("-m", "--models", help="comma-separated reviewer names (default: all except caller)")
-    parser.add_argument("--claude-model", default=CLAUDE_MODEL, help="Fable alias or verified exact Fable ID")
-    parser.add_argument("--kimi-model", choices=("k3.1-pro", "kimi-k3.1-pro"), default=KIMI_MODEL, help="approved K3.1 Pro alias")
-    parser.add_argument("-e", "--effort", choices=tuple(dict.fromkeys(level for levels in EFFORTS.values() for level in levels)), default="high", help="reasoning effort (default: high; must be supported by every selected reviewer)")
-    parser.add_argument("--after", metavar="ROUND", help="continue Kimi's saved session from this round")
-    parser.add_argument("--detach", action="store_true", help="launch and return; use wait/status")
-    parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_SECONDS, metavar="SECONDS", help=f"per-reviewer deadline including preflight, or wait deadline (default: {DEFAULT_TIMEOUT_SECONDS})")
-    parser.add_argument("--dry-run", action="store_true", help="preview; no model/account calls or output files")
-    parser.add_argument("--full", action="store_true", help="show complete saved answers")
-    parser.add_argument("--color", choices=("auto", "always", "never"), default="auto")
+    parser.help_color = help_color
+    # Disable native argparse coloring on versions that provide it; this menu
+    # applies one palette after formatting and respects the same --color flag.
+    if hasattr(parser, "color"):
+        parser.color = False
+    parser._optionals.title = "GENERAL OPTIONS"
+    parser.add_argument("--color", choices=("auto", "always", "never"), default="auto", metavar="WHEN", help="auto (default), always, never; auto respects NO_COLOR and non-TTY output")
+
+    reviewer = parser.add_argument_group("CALLER, REVIEWERS AND EFFORT")
+    reviewer.add_argument("--caller", choices=CALLERS, metavar="AGENT", help="claude or codex; excludes itself from reviewers")
+    reviewer.add_argument("-m", "--models", metavar="LIST", help="comma-separated reviewer names; default: all except caller")
+    reviewer.add_argument("-e", "--effort", choices=tuple(dict.fromkeys(level for levels in EFFORTS.values() for level in levels)), default="high", metavar="LEVEL", help="default: high; must be supported by every selected reviewer (see table above)")
+    reviewer.add_argument("--claude-model", default=CLAUDE_MODEL, metavar="MODEL", help=f"{CLAUDE_MODEL} (default) or verified exact Fable ID; Opus fallback only")
+    reviewer.add_argument("--kimi-model", choices=("k3.1-pro", "kimi-k3.1-pro"), default=KIMI_MODEL, metavar="MODEL", help="k3.1-pro (default) or kimi-k3.1-pro")
+    reviewer.add_argument("--after", metavar="ROUND", help="continue Kimi's saved session from ROUND; other reviewers start fresh")
+
+    brief = parser.add_argument_group("QUESTION AND CONTEXT", "TEXT = literal text, @FILE, or - for stdin (once).")
+    brief.add_argument("-q", "--question", metavar="TEXT", help="specific question or decision; required for ask")
+    brief.add_argument("-k", "--kind", choices=tuple(KINDS), default="question", metavar="KIND", help=f"{', '.join(KINDS)} (default: question); see modes below")
+    section_help = {
+        "context": "project and relevant background",
+        "facts": "observed behavior, measurements or test results",
+        "ruled_out": "causes already excluded by evidence",
+        "constraints": "requirements and limits",
+        "proposal": "proposed or completed change",
+    }
+    for name, _ in SECTIONS:
+        brief.add_argument("--" + name.replace("_", "-"), dest=name, metavar="TEXT", help=section_help[name])
+    brief.add_argument("--section", action="append", default=[], metavar="TITLE=TEXT", help="additional named section; repeatable")
+    brief.add_argument("--no-preamble", action="store_true", help="omit shared reviewer prompt; isolation and kind instructions remain")
+
+    evidence = parser.add_argument_group("EVIDENCE AND ATTACHMENTS", "File and pattern flags accept one or more values and can be repeated.")
+    for flags, description in ((('-f', '--file'), "source files or documents"), (('-d', '--diff'), "diff files"), (('-E', '--evidence'), "logs, measurements or test results"), (('-P', '--prior'), "prior reviewer answers"), (('-g', '--glob'), "quoted file patterns (e.g. 'src/**/*.py')")):
+        evidence.add_argument(*flags, nargs="+", action="append", default=[], metavar="PATTERN" if flags[0] == "-g" else "PATH", help=f"attach {description}")
+    evidence.add_argument("--git-diff", metavar="REPO[::REV]", help="generate and attach diff against REV (default: HEAD; excludes untracked files)")
+    evidence.add_argument("--tree", metavar="DIR", help="base for attachment identities (default: current directory)")
+    evidence.add_argument("--allow-large", action="store_true", help=f"override {MAX_FILE_KB} KiB/file and {MAX_TOTAL_KB} KiB total guards")
+
+    execution = parser.add_argument_group("ROUND, EXECUTION AND OUTPUT")
+    execution.add_argument("-n", "--name", metavar="NAME", help="unique round name; required except for check and help")
+    execution.add_argument("-o", "--out-dir", metavar="DIR", help="existing output directory override")
+    execution.add_argument("--detach", action="store_true", help="launch and return immediately; use wait/status")
+    execution.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_SECONDS, metavar="SECONDS", help=f"per-reviewer deadline including preflight, or wait deadline (default: {DEFAULT_TIMEOUT_SECONDS})")
+    execution.add_argument("--dry-run", action="store_true", help="preview; no model/account calls or saved round files")
+    execution.add_argument("--full", action="store_true", help="with show: print complete saved answers")
+
     parser.add_argument("--run-job", help=argparse.SUPPRESS)
     parser.add_argument("--lock-fd", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -177,8 +299,7 @@ ask: launched); 2 invalid input or usage; 3 failure/skipped/interrupted;
 
 
 def paint(text: str, code: str, args: argparse.Namespace) -> str:
-    enabled = args.color == "always" or (args.color == "auto" and sys.stdout.isatty() and "NO_COLOR" not in os.environ)
-    return f"\x1b[{code}m{text}\x1b[0m" if enabled else text
+    return ansi(text, code) if color_enabled(args.color, sys.stdout) else text
 
 
 def caller_of(args: argparse.Namespace) -> str | None:
@@ -1124,9 +1245,9 @@ def command_check(args: argparse.Namespace) -> int:
                     code = 3
             elif model == "deepseek":
                 money = openrouter_money_left(exe, cwd, deadline, cancel)
-                enough = money is not None and money >= MIN_OPENROUTER_FUNDS
-                print(f"    funds: {'unknown' if money is None else f'${money:.2f}'}; {'passes guard' if enough else 'would skip'}")
-                if not enough:
+                enough_money = money is not None and money >= MIN_OPENROUTER_FUNDS
+                print(f"    funds: {'unknown' if money is None else f'${money:.2f}'}; {'passes guard' if enough_money else 'would skip'}")
+                if not enough_money:
                     code = 3
             else:
                 print(f"    requested model: {args.kimi_model}; authentication not verified")
