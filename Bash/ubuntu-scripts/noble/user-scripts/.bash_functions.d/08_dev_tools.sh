@@ -399,7 +399,7 @@ script_repo() {
 # The master script download menu for github repository script-repo
 dlmaster() {
     local script_path="/usr/local/bin/download-master.py"
-    local script_url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python3/download_master.py"
+    local script_url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/download_master.py"
 
     # Check if the script exists
     if [[ ! -f "$script_path" ]]; then

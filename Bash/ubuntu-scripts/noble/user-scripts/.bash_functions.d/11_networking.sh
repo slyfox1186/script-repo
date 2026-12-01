@@ -106,7 +106,7 @@ padl() {
 adt() {
     local json_script="add-video-to-json.py"
     local run_script="batch-downloader.py"
-    local repo_base="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python3/aria2"
+    local repo_base="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/aria2"
 
     # Check and download Python scripts if they don't exist
     for script in "$json_script" "$run_script"; do
@@ -158,7 +158,7 @@ dlu() {
     local domain_list=("${@:-$(read -r -p "Enter the domain(s) to pass: " -a domain_list && echo "${domain_list[@]}")}")
 
     if [[ ! -f /usr/local/bin/domain_lookup.py ]]; then
-        sudo wget -cqO /usr/local/bin/domain_lookup.py "https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python3/domain_lookup.py"
+        sudo wget -cqO /usr/local/bin/domain_lookup.py "https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/domain_lookup.py"
         sudo chmod +x /usr/local/bin/domain_lookup.py
     fi
         python3 /usr/local/bin/domain_lookup.py "${domain_list[@]}"

@@ -1705,7 +1705,7 @@ dlu() {
     local domain_list=("${@:-$(read -p "Enter the domain(s) to pass: " -a domain_list && echo "${domain_list[@]}")}")
 
     if [[ ! -f /usr/local/bin/domain_lookup.py ]]; then
-        sudo wget -cqO /usr/local/bin/domain_lookup.py "https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python3/domain_lookup.py"
+        sudo wget -cqO /usr/local/bin/domain_lookup.py "https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/domain_lookup.py"
         sudo chmod +x /usr/local/bin/domain_lookup.py
     fi
         python3 /usr/local/bin/domain_lookup.py "${domain_list[@]}"
@@ -2062,7 +2062,7 @@ www() {
 # The master script download menu for github repository script-repo
 dlmaster() {
     local script_path="/usr/local/bin/download_master.py"
-    local script_url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python3/download_master.py"
+    local script_url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/download_master.py"
 
     # Check if the script exists
     if [[ ! -f "$script_path" ]]; then
@@ -2090,7 +2090,7 @@ adt() {
     # Check if the Python script exists
     if [ ! -f "$script_path" ]; then
         echo "Python script not found. Downloading from GitHub..."
-        if ! wget --show-progress -cqO "$script_path" "https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python3/aria2/add_video_to_json.py"; then
+        if ! wget --show-progress -cqO "$script_path" "https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/aria2/add_video_to_json.py"; then
             echo "Error: Failed to download the Python script from GitHub." >&2
             return 1
         fi
@@ -2126,7 +2126,7 @@ adt() {
 adt() {
     local json_script="add_video_to_json.py"
     local run_script="batch_downloader.py"
-    local repo_base="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python3/aria2"
+    local repo_base="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/aria2"
 
     # Check and download Python scripts if they don't exist
     for script in "$json_script" "$run_script"; do

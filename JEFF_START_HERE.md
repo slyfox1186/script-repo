@@ -1,6 +1,8 @@
 # Script repository status
 
-Updated: 2026-11-28
+Updated: 2026-11-30
+
+Python scripts live in `Python/`. Shell download URLs and the Ruff workflow use that path.
 
 The standalone `Bash/arch-linux/install-rate-mirrors.sh` installer was removed
 after this checkout fast-forwarded to `411b8e52`. No repository script calls it.

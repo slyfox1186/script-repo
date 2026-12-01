@@ -49,7 +49,7 @@ ${heading}Usage${reset}
 
 ${heading}Examples${reset}
   repo=https://raw.githubusercontent.com/slyfox1186/script-repo
-  url="\$repo/refs/heads/main/Python3/llama_cpp_installer.py"
+  url="\$repo/refs/heads/main/Python/llama_cpp_installer.py"
 
   ${example}dlnow "\$url"${reset}                      # Keep the URL filename here
   ${example}dlnow "\$url" NAME.py${reset}              # Choose a filename here
@@ -157,7 +157,7 @@ padl() {
 # Domain Lookup
 dlu() {
     local script="/usr/local/bin/domain_lookup.py" temp
-    local url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python3/domain_lookup.py"
+    local url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/domain_lookup.py"
     local -a domain_list=("$@")
 
     if ((${#domain_list[@]} == 0)); then

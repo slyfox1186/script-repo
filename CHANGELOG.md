@@ -1,6 +1,6 @@
 # CHANGELOG
 
-Log of corpus-wide bug sweeps performed on `Python3/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
+Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
 ## 2026-11-08 Ubuntu 26.04 (Resolute Raccoon) dotfile set
 
