@@ -175,7 +175,10 @@ switch_provider() {
   fi
 
   case "$choice" in
-    1) printf '\nCODEX\n-----\n\n--openai      Use OpenAI\n' ;;
+    1)
+      printf '\nCODEX\n-----\n\n--openai      Use OpenAI\n'
+      printf '%s\n' '--kimi        Use Kimi K3.1 Pro' '--set-kimi-key Enter your Kimi Code API key'
+      ;;
     2) printf '\nCLAUDE CODE\n-----------\n\n--claude      Use Anthropic\n' ;;
   esac
   printf '%s\n' '--glm         Use Z.ai GLM'
@@ -630,3 +633,312 @@ if [[ $- == *i* ]]; then
     bind -x '"\C-x\C-]": _aicmd_triple_quote'
     bind '"\C-m": "\C-x\C-]\C-j"'
 fi
+
+claude_code_search() {
+  # --- Pre-flight Checks ---
+
+  # Check if package.json exists
+  if [[ ! -f "package.json" ]]; then
+    echo "Error: package.json not found in the current directory." >&2
+    return 1
+  fi
+
+  # Check if the 'type-check' script is defined in package.json
+  if ! grep -q '"type-check":' "package.json"; then
+    echo "Error: A 'type-check' script is not defined in your package.json." >&2
+    return 1
+  fi
+
+  # --- Command Execution ---
+
+  # Store the search pattern provided by the user ($1)
+  local search_pattern="$1"
+
+  # Announce the action
+  echo "Running TypeScript type check..."
+  echo "--------------------------------"
+
+  # Execute the type-check, redirecting stderr to stdout (2>&1)
+  # Then, pipe to 'tr' to squeeze (remove) consecutive newlines.
+  local output
+  output=$(npm run type-check --silent 2>&1 | tr -s '\n')
+
+  # --- Output Filtering ---
+
+  # Check if a search pattern was provided
+  if [[ -n "$search_pattern" ]]; then
+    # If yes, filter the output with grep, using the provided pattern.
+    # The '--color=auto' flag adds color to the matched text.
+    echo "Filtering for lines containing: '$search_pattern'"
+    echo "--------------------------------"
+    echo "$output" | grep --color=auto -E "$search_pattern"
+  else
+    # If no, simply print the cleaned output.
+    echo "$output"
+  fi
+
+  # Return the exit code of the grep command if used, or 0 otherwise
+  return $?
+}
+
+llm_status() {
+  local watch_seconds='' recent_hours=2
+  while (($# > 0)); do
+    case "$1" in
+      -w|--watch)
+        watch_seconds=5
+        if [[ "${2:-}" =~ ^[0-9]+$ ]]; then watch_seconds="$2"; shift; fi
+        ;;
+      -r|--recent)
+        if [[ ! "${2:-}" =~ ^[0-9]+$ ]]; then
+          printf 'llm_status: %s needs a number of hours\n' "$1" >&2
+          return 2
+        fi
+        recent_hours="$2"; shift
+        ;;
+      -h|--help)
+        printf '%s\n' \
+          'Usage: llm_status [-w [SECONDS]] [-r HOURS]' \
+          '' \
+          '  (no options)     Show running outside-model calls and those finished in the last 2 hours' \
+          '  -w [SECONDS]     Refresh every SECONDS (default 5) until Ctrl+C' \
+          '  -r HOURS         How far back to list finished calls (0 hides them)' \
+          '' \
+          'HEALTH column:' \
+          '  OK        wrote output in the last 2 minutes' \
+          '  SILENT    running but quiet; normal for Kimi and Codex, which print nothing while thinking' \
+          '  STALLED?  an OpenRouter call that stopped printing its 30-second progress lines' \
+          '  OVERTIME  past the time limit of its round' \
+          '  DEAD      marked as running, but its process is gone'
+        return 0
+        ;;
+      *)
+        printf 'llm_status: unknown option %s (see llm_status --help)\n' "$1" >&2
+        return 2
+        ;;
+    esac
+    shift
+  done
+
+  if [[ -z "$watch_seconds" ]]; then
+    _llm_status_once "$recent_hours"
+    return
+  fi
+  while :; do
+    clear || :
+    _llm_status_once "$recent_hours"
+    printf '\nRefreshing every %ss. Press Ctrl+C to stop.\n' "$watch_seconds"
+    sleep "$watch_seconds" || return 0
+  done
+}
+
+_llm_status_once() {
+  "$HOME/miniconda3/bin/python" - "$1" <<'PY'
+import glob
+import json
+import os
+import subprocess
+import sys
+import time
+
+RECENT_SECONDS = int(sys.argv[1]) * 3600
+QUIET_LIMIT = 120
+NOW = time.time()
+HOME = os.path.expanduser("~")
+STATUS_PLACES = ["/tmp/PLAN_REVIEW.*", f"{HOME}/.claude/plans", f"{HOME}/.codex/plans"]
+TOOLS = {"codex": "codex", "kimi": "kimi-cli", "openrouter": "openrouter-cli"}
+INSTALLED = (f"{HOME}/.local/bin/", "/usr/local/bin/", "/usr/bin/")
+COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+PAINT = {"OK": "32", "SILENT": "33", "STALLED?": "31", "OVERTIME": "31", "DEAD": "31",
+         "done": "32", "failed": "31"}
+
+
+def paint(word):
+    code = PAINT.get(word)
+    return f"\033[{code}m{word}\033[0m" if COLOR and code else word
+
+
+def span(seconds):
+    seconds = int(max(seconds, 0))
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours}h {minutes:02d}m"
+    return f"{minutes}m {seconds:02d}s" if minutes else f"{seconds}s"
+
+
+def processes():
+    listing = subprocess.run(["ps", "-eo", "pid=,ppid=,etimes=,args="],
+                             capture_output=True, text=True, check=False).stdout
+    rows = []
+    for line in listing.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) == 4:
+            rows.append((int(parts[0]), int(parts[1]), int(parts[2]), parts[3]))
+    return rows
+
+
+def last_line(path, *containing):
+    """The last non-empty line, or the last one holding any of the given texts."""
+    try:
+        with open(path, errors="replace") as handle:
+            lines = [line.strip() for line in handle if line.strip()]
+    except OSError:
+        return ""
+    if containing:
+        lines = [line for line in lines if any(text in line for text in containing)]
+    return lines[-1] if lines else ""
+
+
+def changed_ago(*paths):
+    times = [os.path.getmtime(path) for path in paths if path and os.path.exists(path)]
+    return NOW - max(times) if times else None
+
+
+def option(words, *names):
+    for index, word in enumerate(words[:-1]):
+        if word in names:
+            return words[index + 1]
+    return ""
+
+
+def describe(job):
+    route = job.get("routing_args") or []
+    provider = option(route + [""], "--provider", "--providers")
+    model = job.get("requested_model", "?")
+    effort = job.get("requested_effort", "?")
+    return f"{model} at {effort} effort" + (f" via {provider}" if provider else "")
+
+
+def width():
+    try:
+        return max(os.get_terminal_size().columns, 60)
+    except OSError:
+        return 120
+
+
+def clip(text):
+    limit = width() - 14
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+rows = processes()
+runners = {}
+for pid, _parent, _elapsed, args in rows:
+    if "helper_llms.py --run-job " in args:
+        run_dir = os.path.dirname(args.split("--run-job ", 1)[1].split()[0])
+        runners[run_dir] = pid
+children = {}
+for pid, parent, elapsed, args in rows:
+    children.setdefault(parent, []).append((pid, elapsed, args))
+
+status_files = set()
+for place in STATUS_PLACES:
+    status_files.update(glob.glob(f"{place}/*_status.json"))
+for run_dir in runners:
+    for name in ("job.taken.json", "job.json"):
+        try:
+            with open(os.path.join(run_dir, name)) as handle:
+                job_file = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        status_files.add(os.path.join(job_file["out_dir"], f"{job_file['name']}_status.json"))
+        break
+
+running, finished = [], []
+for path in sorted(status_files):
+    try:
+        with open(path) as handle:
+            status = json.load(handle)
+    except (OSError, ValueError):
+        continue
+    for reviewer, job in status.get("jobs", {}).items():
+        entry = (status, reviewer, job)
+        if job.get("state") == "running":
+            running.append(entry)
+        elif NOW - float(status.get("finished") or 0) <= RECENT_SECONDS:
+            finished.append(entry)
+
+print(f"OUTSIDE MODEL CALLS   {time.strftime('%H:%M:%S')}")
+print()
+print(f"RUNNING: {len(running)}")
+owned = set()
+for status, reviewer, job in running:
+    runner = runners.get(status.get("run_dir", ""))
+    tool = TOOLS.get(reviewer, reviewer)
+    alive = [child for child in children.get(runner, []) if tool in child[2]] if runner else []
+    owned.update(child[0] for child in alive)
+    elapsed = NOW - float(job.get("started") or status.get("created") or NOW)
+    limit = float(status.get("timeout") or 0)
+    quiet = changed_ago(job.get("log"), job.get("answer"))
+    if not alive:
+        health, why = "DEAD", "its process is gone; the round still lists it as running"
+    elif limit and elapsed > limit:
+        health, why = "OVERTIME", f"past its {span(limit)} limit"
+    elif quiet is not None and quiet <= QUIET_LIMIT:
+        health, why = "OK", f"last output {span(quiet)} ago"
+    elif reviewer == "openrouter" and not os.path.getsize(job.get("answer") or os.devnull):
+        health, why = "STALLED?", f"no progress line for {span(quiet or elapsed)}"
+    else:
+        health, why = "SILENT", f"alive, nothing written for {span(quiet or elapsed)}"
+    print()
+    print(f"  {reviewer}: {describe(job)}   (round {status.get('name')})")
+    print(f"    health    {paint(health)}: {why}")
+    of_limit = f" of {span(limit)} limit" if limit else ""
+    print(f"    running   {span(elapsed)}{of_limit}")
+    print(f"    last log  {clip(last_line(job.get('log', '')) or '(nothing yet)')}")
+    print(f"    log file  {job.get('log', '?')}")
+
+direct = []
+for pid, parent, elapsed, args in rows:
+    words = args.split()
+    # Only the installed tools count: a test build of one of them is not an outside-model call.
+    installed = [word for word in words[:2] if "/" not in word or word.startswith(INSTALLED)]
+    names = {os.path.basename(word) for word in installed}
+    is_codex = "codex" in names and "exec" in words[:4]
+    if pid in owned or not (names & {"kimi-cli", "kimi-cli.py", "openrouter-cli"} or is_codex):
+        continue
+    if any("helper_llms.py" in other for other_pid, _p, _e, other in rows if other_pid == parent):
+        continue
+    tool = "codex" if is_codex else ("kimi" if "kimi-cli" in " ".join(names) else "openrouter")
+    detail = [f"model {option(words, '-m', '--model') or 'default'}"]
+    effort = option(words, "-e", "--effort")
+    provider = option(words, "-p", "--provider")
+    detail += [f"effort {effort}"] if effort else []
+    detail += [f"provider {provider}"] if provider else []
+    direct.append(f"  {tool}: {', '.join(detail)}   pid {pid}, running {span(elapsed)}")
+if direct:
+    print()
+    print(f"STARTED OUTSIDE THE HELPER (no log to read): {len(direct)}")
+    print("\n".join(direct))
+
+if RECENT_SECONDS:
+    print()
+    print(f"FINISHED IN THE LAST {RECENT_SECONDS // 3600}h: {len(finished)}")
+    finished.sort(key=lambda entry: float(entry[0].get("finished") or 0), reverse=True)
+    for status, reviewer, job in finished:
+        state = job.get("state", "?")
+        took = span(float(job.get("seconds") or 0))
+        ended = time.strftime("%H:%M", time.localtime(float(status.get("finished") or 0)))
+        print()
+        print(f"  {reviewer}: {describe(job)}   (round {status.get('name')}, ended {ended})")
+        log = job.get("log", "")
+        if state == "done":
+            ending = last_line(job.get("answer", "")) or "(empty answer)"
+        else:
+            reason = last_line(log, "rror", "interrupted", "timed out", "Kimi said")
+            ending = reason or job.get("error", "")
+        print(f"    result    {paint(state)} in {took}: {clip(ending)}")
+        # Only openrouter-cli reports a cost; other logs can quote the words from an attachment.
+        cost = last_line(log, "openrouter-cli: cost $") if reviewer == "openrouter" else ""
+        if cost:
+            print(f"    cost      {clip(cost.split('cost ', 1)[1])}")
+        if state == "done":
+            print(f"    answer    {job.get('answer', '?')}")
+        else:
+            print(f"    log file  {log or '?'}")
+PY
+}
+
+alias ccs='claude_code_search'
+alias llms='llm_status'

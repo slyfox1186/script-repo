@@ -1,6 +1,13 @@
 # Script repository status
 
-Updated: 2026-11-30
+Updated: 2026-12-05
+
+The live Bash definitions on JDESKTOP and JSERVERPC were compared and shared
+updates were verified in fresh shells. JDESKTOP's changed Arch modules are
+in `Bash/arch-linux/jdesktop/user-scripts/`. JSERVERPC's Ubuntu 26.04 snapshot is
+in `Bash/ubuntu-scripts/resolute-raccoon/user-scripts/` and now loads aliases from
+`.bash_aliases.d/`. The historical Ubuntu/APT snapshot under
+`Bash/arch-linux/user-scripts/` stays separate.
 
 Python scripts live in `Python/`. Shell download URLs and the Ruff workflow use that path.
 

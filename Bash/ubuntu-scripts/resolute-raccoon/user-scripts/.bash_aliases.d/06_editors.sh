@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+
+alias nba='nano ~/.bash_aliases.d/*.sh; cl'
+alias nbf='nano ~/.bash_functions; cl'
+alias nbrc='nano ~/.bashrc; cl'
+alias npro='nano ~/.profile; cl'
+alias g='gnome-text-editor'
+alias gba='g ~/.bash_aliases.d/*.sh; cl'
+alias gbf='g ~/.bash_functions; cl'
+alias gbrc='g ~/.bashrc; cl'
+alias gpro='g ~/.profile; cl'
+alias cba='cat ~/.bash_aliases.d/*.sh'
+alias cbf='cat ~/.bash_functions'
+alias cbrc='cat ~/.bashrc'
+alias cpro='cat ~/.profile'

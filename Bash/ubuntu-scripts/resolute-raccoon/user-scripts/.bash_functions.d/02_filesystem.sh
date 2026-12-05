@@ -282,3 +282,33 @@ dfl() {
             ;;
     esac
 }
+
+count_lines() {
+    if [[ -z "$1" ]]; then
+        echo "Usage: count_lines \"<filename>\""
+        return 1
+    fi
+
+    local FILENAME
+    FILENAME="$1"
+
+    find ./ -type f -name "$FILENAME" -exec wc -l {} + 2>/dev/null |
+    grep -v total |
+    sort -nr |
+    awk '{sub(/^\.\//, "", $2); print NR ". " $2 ": " $1 " lines"}'
+}
+
+count_chars() {
+    if [[ -z "$1" ]]; then
+        echo "Usage: count_chars \"<filename>\""
+        return 1
+    fi
+
+    local FILENAME
+    FILENAME="$1"
+
+    find ./ -type f -name "$FILENAME" -exec wc -m {} + 2>/dev/null |
+    grep -v total |
+    sort -nr |
+    awk '{sub(/^\.\//, "", $2); print NR ". " $2 ": " $1 " chars"}'
+}

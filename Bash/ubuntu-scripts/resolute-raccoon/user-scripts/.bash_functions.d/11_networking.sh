@@ -85,7 +85,8 @@ EOF
     [[ $name == */* ]] || name=./$name
     temp=$(mktemp -- "${name%/*}/.dlnow.XXXXXXXX") || return
     trap 'rm -f -- "$temp"' EXIT
-    curl --fail --location --globoff --user-agent "$USER_AGENT" \
+    curl --fail --location --globoff --user-agent \
+        "${USER_AGENT:?USER_AGENT is not set}" \
         --output "$temp" -- "$url" || return
     mv -T --update=none-fail -- "$temp" "$name"
 )
@@ -97,9 +98,9 @@ mywget() {
         read -r -p "Please enter the output file name: " outfile
         read -r -p "Please enter the URL: " url
         echo
-        wget --output-document="$outfile" -- "$url"
+        wget --user-agent="${USER_AGENT:?USER_AGENT is not set}" --output-document="$outfile" -- "$url"
     else
-        wget --output-document="$1" -- "$2"
+        wget --user-agent="${USER_AGENT:?USER_AGENT is not set}" --output-document="$1" -- "$2"
     fi
 }
 
@@ -504,3 +505,159 @@ port_manager() (
 
     main "$@"
 )
+
+aria2_download() {
+    local output_path="" url="" user_agent="" rc=""
+
+    if [[ -z "${USER_AGENT:-}" ]]; then
+        printf 'Error: USER_AGENT is not set (it is exported in ~/.bashrc)\n' >&2
+        return 1
+    fi
+    user_agent="$USER_AGENT"
+
+    while (( $# > 0 )); do
+        case "$1" in
+            -o)
+                if [[ -z "${2:-}" || "${2:0:1}" == "-" ]]; then
+                    printf 'Error: -o requires a path argument\n' >&2
+                    printf 'Usage: aria2_download -o <output_path> <URL>\n' >&2
+                    return 1
+                fi
+                output_path="$2"
+                shift 2
+                ;;
+            -o*)
+                output_path="${1#-o}"
+                shift
+                ;;
+            -h|--help)
+                printf 'Usage: aria2_download -o <output_path> <URL>\n'
+                printf '  -o <path>   Output file (relative or absolute). Required.\n'
+                printf '  <URL>       Source URL. Required.\n'
+                printf '  Existing output files are overwritten; partial downloads restart.\n'
+                return 0
+                ;;
+            --)
+                shift
+                if [[ -z "$url" && $# -gt 0 ]]; then
+                    url="$1"
+                    shift
+                fi
+                ;;
+            -*)
+                printf 'Error: unknown option: %s\n' "$1" >&2
+                printf 'Usage: aria2_download -o <output_path> <URL>\n' >&2
+                return 1
+                ;;
+            *)
+                if [[ -z "$url" ]]; then
+                    url="$1"
+                else
+                    printf 'Error: unexpected extra argument: %s\n' "$1" >&2
+                    printf 'Usage: aria2_download -o <output_path> <URL>\n' >&2
+                    return 1
+                fi
+                shift
+                ;;
+        esac
+    done
+
+    if [[ -z "$output_path" ]]; then
+        printf 'Error: missing required argument -o <output_path>\n' >&2
+        printf 'Usage: aria2_download -o <output_path> <URL>\n' >&2
+        return 1
+    fi
+
+    if [[ -z "$url" ]]; then
+        if [[ -t 0 ]]; then
+            # Paste-safe: input read here is never shell-parsed, so '&' in URLs is harmless
+            read -rep "Enter the URL: " url
+        fi
+        if [[ -z "$url" ]]; then
+            printf 'Error: missing required URL argument\n' >&2
+            printf 'Usage: aria2_download -o <output_path> <URL>\n' >&2
+            return 1
+        fi
+    fi
+
+    # Detect being launched as a background job: an unquoted URL containing '&'
+    # makes bash split the command there, backgrounding adl with a truncated URL.
+    local bg_job=0
+    if [[ -t 2 ]]; then
+        local self_pgid fg_pgid
+        self_pgid=$(ps -o pgid= -p "$BASHPID" 2>/dev/null | tr -d ' ')
+        fg_pgid=$(ps -o tpgid= -p "$BASHPID" 2>/dev/null | tr -d ' ')
+        if [[ -n "$self_pgid" && -n "$fg_pgid" && "$self_pgid" != "$fg_pgid" ]]; then
+            bg_job=1
+            printf '\nWARNING: adl is running as a BACKGROUND job.\n' >&2
+            printf 'Your URL likely contained an unquoted "&" and bash split the command there.\n' >&2
+            printf 'URL as received (possibly truncated): %s\n' "$url" >&2
+            printf 'Tip: wrap the URL in single quotes, or run plain "adl -o <file>" and paste the URL at the prompt.\n\n' >&2
+        fi
+    fi
+
+    if ! command -v aria2c >/dev/null 2>&1; then
+        printf 'Error: aria2c is not installed or not in PATH\n' >&2
+        return 1
+    fi
+
+    local out_dir out_file
+    if [[ "$output_path" == */* ]]; then
+        out_dir="$(dirname -- "$output_path")"
+        out_file="$(basename -- "$output_path")"
+    else
+        out_dir="."
+        out_file="$output_path"
+    fi
+
+    if [[ ! -d "$out_dir" ]]; then
+        if ! mkdir -p -- "$out_dir"; then
+            printf 'Error: failed to create output directory: %s\n' "$out_dir" >&2
+            return 1
+        fi
+    fi
+
+    local -a cookie_args=()
+    if [[ -f "$HOME/.aria2/cookies.txt" ]]; then
+        cookie_args=(--load-cookies="$HOME/.aria2/cookies.txt")
+    fi
+
+    clear
+
+    # Keep the original aggressive splitting settings for large single-file downloads.
+    # Removing the control file prevents aria2 from resuming despite allow-overwrite.
+    aria2c \
+        --no-conf=true \
+        "${cookie_args[@]}" \
+        --dir="$out_dir" \
+        --out="$out_file" \
+        --max-connection-per-server=16 \
+        --split=16 \
+        --min-split-size=1M \
+        --file-allocation=falloc \
+        --enable-mmap=true \
+        --disk-cache=64M \
+        --continue=false \
+        --max-tries=3 \
+        --retry-wait=10 \
+        --connect-timeout=30 \
+        --timeout=60 \
+        --max-file-not-found=3 \
+        --auto-file-renaming=false \
+        --allow-overwrite=true \
+        --remove-control-file=true \
+        --check-certificate=true \
+        --remote-time=true \
+        --summary-interval=0 \
+        --show-console-readout=true \
+        --console-log-level=warn \
+        --user-agent="$user_agent" \
+        -- "$url"
+
+    rc=$?
+
+    if (( bg_job )); then
+        printf '\n[adl] Background download finished (exit %d). Your prompt is free - press Enter.\n' "$rc" >&2
+    fi
+    return "$rc"
+}

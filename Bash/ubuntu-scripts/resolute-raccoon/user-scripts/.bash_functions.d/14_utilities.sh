@@ -208,3 +208,65 @@ _command_shortcut_completion() {
 
 # Keep Bash's normal command and filename completion as the fallback.
 complete -o bashdefault -o default -F _command_shortcut_completion -I
+
+perf_snapshot() {
+    echo "System Performance Snapshot"
+    echo "==============================="
+    echo "Timestamp: $(date)"
+    echo
+
+    # CPU usage
+    echo "CPU Usage:"
+    top -bn1 | grep "Cpu(s)" | awk '{printf "  %s\n", $2}'
+
+    # Memory usage
+    echo
+    echo "Memory Usage:"
+    free -h | awk 'NR==2{printf "  Used: %s/%s (%.1f%%)\n", $3, $2, ($3/$2)*100}'
+
+    # Load average
+    echo
+    echo "Load Average:"
+    uptime | awk -F'load average:' '{printf "  %s\n", $2}'
+
+    # Disk I/O
+    echo
+    echo "Disk Usage:"
+    df -h / | awk 'NR==2{printf "  Root: %s/%s (%s)\n", $3, $2, $5}'
+
+    # Top processes by CPU
+    echo
+    echo "Top CPU Processes:"
+    ps aux --sort=-%cpu | head -6 | tail -5 | awk '{printf "  %-12s %5s%% %s\n", $1, $3, $11}'
+
+    # Top processes by memory
+    echo
+    echo "Top Memory Processes:"
+    ps aux --sort=-%mem | head -6 | tail -5 | awk '{printf "  %-12s %5s%% %s\n", $1, $4, $11}'
+}
+
+watch_log() {
+    local log_file="${1:-/var/log/syslog}"
+
+    if [[ ! -f "$log_file" ]]; then
+        echo "Log file not found: $log_file"
+        return 1
+    fi
+
+    echo "Watching log file: $log_file"
+    echo "Press Ctrl+C to stop"
+    echo "================================"
+
+    tail -f "$log_file" | while read -r line; do
+        # Color code different log levels
+        if [[ "$line" =~ [Ee]rror ]]; then
+            echo -e "\033[31m$line\033[0m"  # Red for errors
+        elif [[ "$line" =~ [Ww]arning ]]; then
+            echo -e "\033[33m$line\033[0m"  # Yellow for warnings
+        elif [[ "$line" =~ [Ii]nfo ]]; then
+            echo -e "\033[32m$line\033[0m"  # Green for info
+        else
+            echo "$line"
+        fi
+    done
+}

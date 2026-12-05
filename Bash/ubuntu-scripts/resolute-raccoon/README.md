@@ -11,10 +11,11 @@ Everything is in `user-scripts/` and belongs in your home directory:
 | File | Purpose |
 | --- | --- |
 | `.bashrc` | Interactive shell setup, prompt, history, PATH, conda and nvm |
-| `.bash_aliases` | Aliases |
+| `.bash_aliases` | Loads the alias modules in filename order |
+| `.bash_aliases.d/` | Aliases grouped by topic, including APT, Docker, navigation, and editors |
 | `.bash_functions` | Loads every `*.sh` file in `.bash_functions.d/` |
 | `.bash_functions.d/` | Functions grouped by topic, `01_gui_apps.sh` to `14_utilities.sh` |
-| `.bash_functions.d/startup/` | Files `.bashrc` sources at startup (`pip.sh`, `pyenv.sh`, `reminders.sh`) |
+| `.bash_functions.d/startup/` | Files `.bashrc` sources at startup (`pip.sh`, `reminders.sh`) |
 | `.bash_functions.d/claudecmd_progress.py` | Live progress display used by `claudecmd` |
 | `.bash_profile`, `.profile`, `.bash_logout` | Login shell files |
 | `.inputrc`, `.nanorc` | Readline and nano settings |
@@ -32,8 +33,8 @@ anything fails:
     set -e
     backup=~/dotfiles-backup-$(date +%Y%m%d-%H%M%S)
     mkdir -m 700 "$backup"
-    for name in .bashrc .bash_aliases .bash_functions .bash_functions.d .bash_profile .profile \
-                .bash_logout .inputrc .nanorc; do
+    for name in .bashrc .bash_aliases .bash_aliases.d .bash_functions .bash_functions.d \
+                .bash_profile .profile .bash_logout .inputrc .nanorc; do
         if [[ -e ~/$name ]]; then
             cp -a ~/"$name" "$backup"/
         fi
@@ -45,11 +46,11 @@ anything fails:
 Continue only if it printed `Backup saved in ...`. The parentheses run it in a subshell, so a
 failure stops the backup without closing your terminal.
 
-Then install. `.bash_functions.d` is replaced as a whole, because the loader sources every
-`*.sh` file in it and old modules left behind would override the new functions:
+Then install. Replace both module directories so older files cannot override the new
+definitions:
 
 ```bash
-rm -rf ~/.bash_functions.d
+rm -rf ~/.bash_aliases.d ~/.bash_functions.d
 cp -a user-scripts/. ~/
 exec bash -l
 ```

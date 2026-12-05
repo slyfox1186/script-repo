@@ -45,7 +45,7 @@ fsed() {
     fi
 
     mapfile -d '' files < <(find . -maxdepth 1 -type f -print0)
-    ((${#files[@]})) && mapfile -t matched < <(grep -l -- "$pattern" "${files[@]}")
+    ((${#files[@]})) && mapfile -d '' matched < <(grep -lZ -- "$pattern" "${files[@]}")
     if ((${#matched[@]} == 0)); then
         printf 'No file in %s contains: %s\n' "$PWD" "$pattern"
         return 1
