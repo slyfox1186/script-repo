@@ -147,3 +147,6 @@ dist/
 *.seed
 *.pid.lock
 .history/
+
+# Local project notes
+JEFF_START_HERE.md
