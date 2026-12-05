@@ -26,6 +26,70 @@ myip() {
     echo "WAN: $(curl -fsS "https://checkip.amazonaws.com")"
 }
 
+dlnow() (
+    local url path name temp
+    if [[ ${1-} == -h || ${1-} == --help ]]; then
+        if (($# != 1)); then
+            printf 'Usage: dlnow --help\n' >&2
+            return 2
+        fi
+        local title='' heading='' example='' reset=''
+        if [[ -t 1 && ${TERM-} != dumb ]]; then
+            title=$'\e[1;36m'
+            heading=$'\e[1;33m'
+            example=$'\e[32m'
+            reset=$'\e[0m'
+        fi
+        cat <<EOF
+${title}dlnow${reset}   Download a file from a URL
+
+${heading}Usage${reset}
+  ${example}dlnow URL [DESTINATION]${reset}
+  ${example}dlnow -h | --help${reset}
+
+${heading}Examples${reset}
+  repo=https://raw.githubusercontent.com/slyfox1186/script-repo
+  url="\$repo/refs/heads/main/Python/llama_cpp_installer.py"
+
+  ${example}dlnow "\$url"${reset}                      # Keep the URL filename here
+  ${example}dlnow "\$url" NAME.py${reset}              # Choose a filename here
+  ${example}dlnow "\$url" ./scripts/NAME.py${reset}    # Relative path
+  ${example}dlnow "\$url" /tmp/NAME.py${reset}         # Absolute path
+  ${example}dlnow "\$url" ./scripts/${reset}           # Keep the URL filename there
+
+The destination directory must exist. Existing files are preserved.
+EOF
+        return
+    fi
+    if (($# < 1 || $# > 2)) || [[ -z $1 || ( $# == 2 && -z ${2-} ) ]]; then
+        printf 'Usage: dlnow URL [DESTINATION]\nRun dlnow --help for examples.\n' >&2
+        return 2
+    fi
+
+    url=$1
+    name=${2-.}
+    if [[ -d $name ]]; then
+        path=${url%%[?#]*}
+        path=${path#*://}
+        if [[ $path != */* || $path == */ ]]; then
+            printf 'dlnow: supply an output filename.\n' >&2
+            return 2
+        fi
+        name=${name%/}/${path##*/}
+    fi
+    if [[ -e $name || -L $name ]]; then
+        printf 'dlnow: %s already exists.\n' "$name" >&2
+        return 1
+    fi
+
+    [[ $name == */* ]] || name=./$name
+    temp=$(mktemp -- "${name%/*}/.dlnow.XXXXXXXX") || return
+    trap 'rm -f -- "$temp"' EXIT
+    curl --fail --location --globoff --user-agent "$USER_AGENT" \
+        --output "$temp" -- "$url" || return
+    mv -T --update=none-fail -- "$temp" "$name"
+)
+
 # WGET command
 mywget() {
     local outfile url

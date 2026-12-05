@@ -114,3 +114,60 @@ fix_up() {
     fi
     return "$status"
 }
+
+## FIREWALL ##
+
+# Show whether ufw is running and what it has blocked today. Uses the loader's shared colors.
+fwa() {
+    local bold='\033[1m' log count fw_ok=1
+    echo -e "${bold}Firewall report for $(date '+%A, %B %-d, %Y')${NC}"
+    echo
+
+    if [[ "$(systemctl is-active ufw)" == "active" ]]; then
+        echo -e "  Firewall:  ${GREEN}ON${NC}"
+    else
+        fw_ok=0
+        echo -e "  Firewall:  ${RED}OFF${NC}   turn it on with: sudo systemctl enable --now ufw"
+    fi
+
+    # -q hides journald's warnings about old corrupted journal files.
+    log="$(journalctl -k -g 'UFW BLOCK' --since today -o short-iso --no-pager -q 2>/dev/null)"
+
+    if [[ -z "$log" ]]; then
+        echo -e "  Blocked:   ${GREEN}nothing today${NC}"
+    else
+        count=$(wc -l <<< "$log")
+        echo -e "  Blocked:   ${YELLOW}${count} incoming connection attempt(s) today${NC}"
+        echo
+        echo -e "${bold}  Count  From                                     Proto  Port${NC}"
+        awk '{
+            src = "-"; proto = "-"; dpt = "-"
+            for (i = 1; i <= NF; i++) {
+                split($i, kv, "=")
+                if (kv[1] == "SRC") src = kv[2]
+                else if (kv[1] == "PROTO") proto = kv[2]
+                else if (kv[1] == "DPT") dpt = kv[2]
+            }
+            print src, proto, dpt
+        }' <<< "$log" | sort | uniq -c | sort -rn | head -10 |
+            awk '{ printf "  %5d  %-40s %-6s %s\n", $1, $2, $3, $4 }'
+        echo
+        echo -e "${bold}  Latest$(printf '%*s' 20 '')From${NC}"
+        tail -5 <<< "$log" | awk '{
+            src = "-"
+            for (i = 1; i <= NF; i++) { split($i, kv, "="); if (kv[1] == "SRC") src = kv[2] }
+            t = substr($1, 1, 19); sub("T", " ", t)
+            printf "  %-25s %s\n", t, src
+        }'
+    fi
+
+    echo
+    if [[ "$fw_ok" -eq 1 && -z "$log" ]]; then
+        echo -e "${GREEN}No issues.${NC}"
+    elif [[ "$fw_ok" -eq 1 ]]; then
+        echo -e "${GREEN}No issues.${NC} The firewall stopped every attempt listed above."
+    else
+        echo -e "${RED}Issue: the firewall is not running.${NC}"
+        return 1
+    fi
+}

@@ -5,13 +5,23 @@
 - The loader disables alias expansion while the function files are parsed, exports the shared ANSI colors, sources every first-level `*.sh` file in filename order, then restores the caller's alias-expansion setting.
 - Each numbered file groups functions by type: `01_gui_apps.sh`, `02_filesystem.sh`, `03_text_processing.sh`, `04_compression.sh`, `05_package_management.sh`, `06_system_admin.sh`, `07_process_management.sh`, `08_dev_tools.sh`, `09_file_analysis.sh`, `10_security.sh`, `11_networking.sh`, `12_multimedia.sh`, `13_ai_tools.sh`, `14_utilities.sh`. Nested helpers stay inside their parent function.
 - Functions resolve each other when called, not when loaded, so a function may call one defined in a later file.
-- `startup/pyenv.sh` and `startup/pip.sh` are sourced explicitly at their original positions in `.bashrc`, so they retain their initialization timing and are not loaded by the first-level glob.
+- `.bashrc` sources `startup/pip.sh` and `startup/reminders.sh` explicitly because the loader only reads first-level files. The pyenv wrapper `startup/pyenv.sh` was removed on 2026-11-14 along with pyenv's shell setup: pyenv had no Python versions installed, and Conda provides every environment.
 
 To reload the functions in the current terminal:
 
 ```bash
 source ~/.bash_functions
 ```
+
+`hfl` lists the Hub cache. Use `hfl --sort month` for most recently accessed first or
+`hfl --sort size` for largest first. It also accepts the options from `hf cache ls`.
+
+`hfrm OWNER/MODEL` removes the whole local cache entry, including revisions and refs.
+Pass several model IDs on the same line for one confirmation, or paste their full
+`model/OWNER/MODEL` IDs from `hfl`. With one model, a filename or quoted pattern such as
+`'FOLDER_01/*'` selects only matching files. If a bare second argument matches both a file and
+a cached model ID, the file takes precedence. Use `model/OWNER/MODEL` to select the model or
+`./path/to/file` to explicitly select a file. Add `--dry-run` before the IDs to preview.
 
 The provider menu is `switch_provider`; its definition is in `13_ai_tools.sh`. So are `codexcmd "query"`, which runs `codex exec -s read-only --skip-git-repo-check -c web_search=live -- "query"`, and `claudecmd "query"`, which runs `claude -p --output-format stream-json --verbose --include-partial-messages --model opus --permission-mode dontAsk --allowedTools "WebSearch" "WebFetch" "Grep" "Glob" "Bash" --disallowedTools "Edit" "Write" "NotebookEdit" -- "query"`. `claudecmd` defaults to `--model opus`; `--sonnet` or `--haiku` pick those families, and it also takes `--effort LEVEL`, `-c`/`--continue` and `--quiet`, read only before the query. It runs claude through `claudecmd_progress.py` in this folder (Miniconda Python, stdlib only), which shows each tool call, thinking pass and elapsed time live on stderr and prints only the final answer on stdout. With no arguments each reads the query from stdin and pipes it on, to `codex exec -` or to `claude -p` with no prompt argument. `claudecmd` is not read-only: Bash is pre-approved, so Claude can run any shell command without asking; only deny and ask rules in the Claude settings files stop one. At the interactive prompt a multi-line query goes between `codexcmd """` (or `claudecmd """`) and a closing `"""` line: an Enter-key readline hook, `_aicmd_triple_quote`, rewrites that opening line to the quoted heredoc `codexcmd <<'"""'`. Scripts use a quoted heredoc (`codexcmd <<'EOF'` ... `EOF`) directly. `-h` or `--help` on either command prints its full help with examples. `add_claude_mcp` reads `CONTEXT7_API_KEY` from the environment, which `~/.claude/secrets.env` sets.
 
@@ -70,3 +80,8 @@ Useful changes:
   or local changes. `ffr PATH [OPTIONS...]` and `ffrv` support the current Python
   builder and legacy shell scripts, running as your user. Without options they
   request a build with GPL/non-free components and latest dependencies.
+
+`fwa` (in `10_security.sh`, added 2026-12-05) shows whether ufw is running and what it blocked
+today, from `journalctl -k -g "UFW BLOCK" --since today`: the attempt count, the top sources
+with protocol and port, and the five latest. It ends with "No issues." or, when ufw is off, an
+issue line and exit code 1. The same function is on JDESKTOP in `08_security.sh`.

@@ -40,7 +40,13 @@ update() {
     fi
     sudo apt -y full-upgrade
     echo
+    showlist
+    echo
     health
+}
+
+showlist() {
+    sudo apt list --upgradable
 }
 
 # Post-upgrade sanity check. Safe to run on its own at any time. Catches:
@@ -76,7 +82,7 @@ health() {
         # DKMS builds land in updates/dkms; Ubuntu's prebuilt signed modules live under kernel/.
         if [[ -z $(find "/lib/modules/$newest" -name 'nvidia.ko*' -print -quit 2>/dev/null) ]]; then
             echo -e "${RED}GPU: no NVIDIA kernel module built for $newest.${NC}"
-            echo "  Fix: sudo apt -y install nvidia-driver-615-open linux-modules-nvidia-615-open-generic && sudo reboot"
+            echo "  Fix: sudo apt -y install nvidia-driver-620-open linux-modules-nvidia-620-open-generic && sudo reboot"
             rc=1
         elif ! nvidia-smi &> /dev/null; then
             echo -e "${YELLOW}GPU: NVIDIA module built but not loaded. Reboot to activate it.${NC}"

@@ -1,12 +1,15 @@
 # shellcheck shell=bash
-# $HOME/.bashrc: executed by bash(1) for non-login shells.
-# see /usr/share/doc/bash/examples/startup-files (in the package bash-doc) for examples
+# $HOME/.bashrc: read by interactive non-login shells, and by login shells through
+# ~/.bash_profile.
 
 # If not running interactively, don't do anything
 case "$-" in
     *i*) ;;
       *) return ;;
 esac
+
+USER_AGENT="Mozilla/5.0 (X11; Linux x86_64; rv:161.0) Gecko/20100101 Firefox/161.0"
+export USER_AGENT
 
 # Don't put duplicate lines or lines starting with space in the history.
 HISTCONTROL=ignoreboth
@@ -28,44 +31,6 @@ shopt -s globstar
 
 # Make less more friendly for non-text input files, see lesspipe(1)
 [[ -x /usr/bin/lesspipe ]] && eval "$(SHELL=/bin/sh lesspipe)"
-
-# Set variable identifying the chroot you work in (used in the prompt below)
-if [[ -z "${debian_chroot:-}" ]] && [[ -r "/etc/debian_chroot" ]]; then
-    debian_chroot=$(cat /etc/debian_chroot)
-fi
-
-# Set a fancy prompt (non-color, unless we know we "want" color)
-case "${TERM-}" in
-    xterm-color|*-256color) color_prompt=yes ;;
-esac
-
-# Uncomment for a colored prompt, if the terminal has the capability; turned
-# off by default to not distract the user: the focus in a terminal window
-# should be on the output of commands, not on the prompt
-force_color_prompt=yes
-
-if [[ -n "$force_color_prompt" ]]; then
-    if [[ -x /usr/bin/tput ]] && tput setaf 1 >&/dev/null; then
-        # We have color support; assume it's compliant with Ecma-48 (ISO/IEC-6429)
-        # Lack of such support is extremely rare, and such a case would tend to support setf rather than setaf.
-        color_prompt=yes
-    else
-        color_prompt=""
-    fi
-fi
-
-if [[ "${color_prompt-}" == "yes" ]]; then
-    PS1='${debian_chroot:+($debian_chroot)}\[\033[01;32m\]\u@\h\[\033[00m\]:\[\033[01;34m\]\w\[\033[00m\]\$ '
-else
-    PS1='${debian_chroot:+($debian_chroot)}\u@\h:\w\$ '
-fi
-unset color_prompt force_color_prompt
-
-# If this is an xterm set the title to user@host:dir
-case "${TERM-}" in
-    xterm*|rxvt*) PS1="\[\e]0;${debian_chroot:+($debian_chroot)}\u@\h: \w\a\]$PS1" ;;
-               *) ;;
-esac
 
 # Enable color support of ls and also add handy aliases
 if [[ -x "/usr/bin/dircolors" ]]; then
@@ -90,14 +55,10 @@ if [[ -f "$HOME/.bash_aliases" ]]; then
     source "$HOME/.bash_aliases"
 fi
 
-# You don't need to enable this, if it's already enabled in
-# /etc/bash.bashrc and /etc/profile sources /etc/bash.bashrc
-if ! shopt -oq posix; then
-    if [[ -f "/usr/share/bash-completion/bash_completion" ]]; then
-        source "/usr/share/bash-completion/bash_completion"
-    elif [[ -f "/etc/bash_completion" ]]; then
-        source "/etc/bash_completion"
-  fi
+# Login shells already loaded bash-completion through /etc/profile.d/bash_completion.sh,
+# which sets BASH_COMPLETION_VERSINFO.
+if ! shopt -oq posix && [[ -z "${BASH_COMPLETION_VERSINFO-}" && -r /usr/share/bash-completion/bash_completion ]]; then
+    source /usr/share/bash-completion/bash_completion
 fi
 
 ####################
@@ -108,8 +69,6 @@ if [[ -f "$HOME/.bash_functions" ]]; then
     # shellcheck source=/home/jman/.bash_functions
     source "$HOME/.bash_functions"
 fi
-
-[[ -f "$HOME/.cargo/env" ]] && source "$HOME/.cargo/env"
 
 # Prompt: "(env) path [exit code]" on line 1, "user@host $ " on line 2.
 # __prompt_command draws the env name, so conda's own prefix is kept off.
@@ -143,47 +102,34 @@ __prompt_command() {
         exit_info=" ${red}[${exit_code}]${reset}"
     fi
 
-    PS1="${env_gray}"'${__prompt_venv}'"${path_yellow}\w${reset}${exit_info}\n${user_orange}\u${at_lilac}@${host_blue}\h${reset} ${dollar_white}\$${reset} "
+    # Terminal window title "user@host: dir".
+    local title=""
+    case "${TERM-}" in
+        xterm*|rxvt*) title='\[\e]0;\u@\h: \w\a\]' ;;
+    esac
+
+    PS1="${title}${env_gray}"'${__prompt_venv}'"${path_yellow}\w${reset}${exit_info}\n${user_orange}\u${at_lilac}@${host_blue}\h${reset} ${dollar_white}\$${reset} "
 }
 
 PROMPT_COMMAND=__prompt_command
 
-# Set the script's path variable
-# Prioritize conda environments over ~/.local/bin
+# Replaces the inherited PATH so login and non-login shells start from the same list.
+# conda activation below puts the active environment's bin ahead of all of these.
 PATH="\
 $HOME/.npm-global/bin:\
 /usr/lib/ccache:\
 /usr/local/bin:\
-$HOME/miniconda3/condabin:\
-$HOME/.local/bin:\
-$HOME/.cargo/bin:\
 /usr/local/sbin:\
 /usr/local/cuda/bin:\
-/usr/local/x86_64-linux-gnu/bin:\
+$HOME/.local/bin:\
+$HOME/.cargo/bin:\
 /usr/sbin:\
 /usr/bin:\
 /sbin:\
-/bin\
+/bin:\
+/snap/bin\
 "
 export PATH
-
-GOROOT=$(for d in /usr/local/programs/golang-*/bin/go; do [[ -x "$d" ]] && dirname "$(dirname "$d")"; done | sort -rV | head -n1)
-[[ -n "$GOROOT" ]] && PATH="$PATH:$GOROOT/bin"
-export GOROOT PATH
-
-# pyenv setup - only use shims when NOT in a conda environment
-PYENV_ROOT="$HOME/.pyenv"
-export PYENV_ROOT
-[[ -d "$PYENV_ROOT/bin" ]] && export PATH="$PYENV_ROOT/bin:$PATH"
-# Use --path only to avoid shim conflicts with conda
-# Shims are added dynamically only when no conda env is active
-if command -v pyenv &>/dev/null; then
-    eval "$(command pyenv init --path)"
-fi
-if [[ -r "$HOME/.bash_functions.d/startup/pyenv.sh" ]]; then
-    # shellcheck source=/home/jman/.bash_functions.d/startup/pyenv.sh
-    source "$HOME/.bash_functions.d/startup/pyenv.sh"
-fi
 
 # Set nano as default editor
 EDITOR=nano
@@ -191,7 +137,7 @@ VISUAL=nano
 export EDITOR VISUAL
 
 # >>> conda initialize >>>
-if __conda_setup="$(/home/jman/miniconda3/bin/conda shell.bash hook 2>/dev/null)"; then
+if __conda_setup="$($HOME/miniconda3/bin/conda shell.bash hook 2>/dev/null)"; then
     eval "$__conda_setup"
 else
     if [[ -f "$HOME/miniconda3/etc/profile.d/conda.sh" ]]; then
@@ -202,32 +148,19 @@ else
     fi
 fi
 unset __conda_setup
-if command -v conda &>/dev/null; then
-    conda activate base
-fi
 # <<< conda initialize <<<
 
-# nvm (load after conda so Node version stays consistent in interactive shells)
+# nvm loads after conda so its node comes ahead of any node in the conda env. Sourcing
+# nvm.sh already switches to the "default" alias.
 NVM_DIR="$HOME/.nvm"
 export NVM_DIR
 if [[ -s "$NVM_DIR/nvm.sh" ]]; then
     # Prevent nvm incompatibility warning in shells that export npm prefix variables.
     unset npm_config_prefix NPM_CONFIG_PREFIX PREFIX
     source "$NVM_DIR/nvm.sh"
-    nvm use --silent default >/dev/null 2>&1 || true
 fi
-[[ -s "$NVM_DIR/bash_completion" ]] && source "$NVM_DIR/bash_completion"
-
-# VTE configuration for Tilix terminal (directory tracking, notifications)
-# Required on Debian since profile.d scripts only run for login shells
-if [[ -n "${TILIX_ID-}" || -n "${VTE_VERSION-}" ]]; then
-    for vte_script in /etc/profile.d/vte-*.sh; do
-        [[ -r "$vte_script" ]] || continue
-        # shellcheck source=/dev/null
-        source "$vte_script"
-        break
-    done
-    unset vte_script
+if [[ -s "$NVM_DIR/bash_completion" ]]; then
+    source "$NVM_DIR/bash_completion"
 fi
 
 # NCCL configuration for distributed vLLM (Ethernet, not InfiniBand)
@@ -238,12 +171,12 @@ NCCL_P2P_DISABLE=1
 export NCCL_DEBUG NCCL_IB_DISABLE NCCL_NET_GDR_LEVEL NCCL_P2P_DISABLE
 
 # codex-orchestrator
-PATH="/home/jman/.codex-orchestrator/bin:$PATH"
+PATH="$HOME/.codex-orchestrator/bin:$PATH"
 export PATH
 
 # CUDA / nvcc
 CUDA_HOME=/usr/local/cuda
-CUDACXX="$CUDA_HOME/bin/nvcc"
+CUDACXX=$CUDA_HOME/bin/nvcc
 export CUDA_HOME CUDACXX
 
 # Claude Code MCP secrets (chmod 600)
@@ -252,29 +185,25 @@ if [[ -f "$HOME/.claude/secrets.env" ]]; then
     source "$HOME/.claude/secrets.env"
 fi
 
+# SSH does not forward COLORTERM, so programs here would otherwise fall back to 256 colors.
 COLORTERM=truecolor
+export COLORTERM
+
 # opencode
-PATH="$HOME/.opencode/bin:$PATH"
-export COLORTERM PATH
+PATH="$PATH:$HOME/.opencode/bin"
+export PATH
 
 # --- pip-aria2 wrapper (managed) ---
-# shellcheck source=/dev/null
-source "$HOME/.bash_functions.d/startup/pip.sh"
+if [[ -r "$HOME/.bash_functions.d/startup/pip.sh" ]]; then
+    # shellcheck source=/home/jman/.bash_functions.d/startup/pip.sh
+    source "$HOME/.bash_functions.d/startup/pip.sh"
+fi
 # --- end pip-aria2 wrapper ---
+
 if [[ -r "$HOME/.bash_functions.d/startup/reminders.sh" ]]; then
     # shellcheck source=/home/jman/.bash_functions.d/startup/reminders.sh
     source "$HOME/.bash_functions.d/startup/reminders.sh"
 fi
-source "$HOME/.cargo/env"
-
-CUDA_HOME=/usr/local/cuda
-export CUDA_HOME
-case ":${PATH:-}:" in
-    *":$CUDA_HOME/bin:"*) ;;
-    *) PATH="$CUDA_HOME/bin${PATH:+:$PATH}"
-       export PATH
-       ;;
-esac
 
 # /usr/local/bin/{gcc,g++,cc,c++,cpp,gfortran,...} are the local-gcc alternatives
 # that install_gcc.py's switcher manages, so the switcher alone picks the default
@@ -286,3 +215,10 @@ if _gcc_real=$(readlink -f /usr/local/bin/gcc 2>/dev/null) && [[ -d "${_gcc_real
     export MANPATH
 fi
 unset _gcc_real
+
+# >>> ffmpeg-build-script PATH >>>
+# Added by build-ffmpeg.py --set-path: runs this build's ffmpeg, ffprobe and
+# ffplay ahead of other copies on PATH. Delete this block to undo.
+if [[ -f "$HOME/.local/share/ffmpeg-build-script/env.sh" ]]; then
+    source "$HOME/.local/share/ffmpeg-build-script/env.sh"
+fi

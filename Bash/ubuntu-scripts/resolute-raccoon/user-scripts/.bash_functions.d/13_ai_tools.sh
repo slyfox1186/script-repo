@@ -1,6 +1,90 @@
 #!/usr/bin/env bash
 # AI Assistant Functions
 
+hfl() {
+    local -a args=("$@")
+    local i
+    for ((i = 0; i < ${#args[@]}; i++)); do
+        case ${args[i]} in
+            --sort)
+                if [[ ${args[i+1]-} == month ]]; then
+                    args[i+1]=accessed
+                fi
+                ;;
+            --sort=month) args[i]=--sort=accessed ;;
+            -h|--help)
+                printf '%s\n' 'hfl --sort month   Most recently accessed first' \
+                    'hfl --sort size    Largest first' ''
+                ;;
+            --) break ;;
+        esac
+    done
+    command hf cache ls "${args[@]}"
+}
+
+hfrm() (
+    local usage='hfrm [--dry-run] MODEL_ID [MODEL_ID ...] | hfrm [--dry-run] MODEL_ID FILE_OR_PATTERN'
+    local cache="$HOME/.cache/huggingface/hub" repo_id='[[:alnum:]_.-]+/[[:alnum:]_.-]+'
+    local arg repo snapshots pattern entry revision
+    local -a options=(--cache-dir "$cache" --format human) targets=() files=()
+
+    case ${1-} in
+        -h|--help)
+            printf 'Usage: %s\n' "$usage"
+            printf '%s\n' 'Pass one or more cached models as OWNER/MODEL or model/OWNER/MODEL.' \
+                'All selected models are listed together for one confirmation.' \
+                'For a single model, pass a filename or pattern to select only matching files.' \
+                'If a filename also names a cached model, use model/OWNER/MODEL to select the model.' \
+                "Quote patterns such as 'FOLDER_01/*' to include files in nested folders." \
+                'Use --dry-run to list matches without deleting them.'
+            return 0
+            ;;
+        --dry-run) options+=(--dry-run); shift ;;
+    esac
+    if (( $# == 0 )); then
+        printf 'Usage: %s\n' "$usage" >&2
+        return 2
+    fi
+    shopt -u nocasematch
+    for arg in "$@"; do
+        if [[ -z $arg ]]; then
+            printf 'Usage: %s\n' "$usage" >&2
+            return 2
+        fi
+        # A bare second argument can be both a file in the first repo and another repo ID.
+        if (( $# == 2 && ${#targets[@]} == 1 )) && [[ ! $arg =~ ^model/$repo_id$ ]]; then
+            pattern=${arg#./}
+            while IFS= read -r -d '' entry; do
+                revision=${entry%%/*}
+                if [[ $entry == "$revision"/$pattern ]]; then
+                    files+=("hf://models/$repo/${entry#*/}")
+                fi
+            done < <(command find "$snapshots" -mindepth 2 \( -type l -o -type f \) -printf '%P\0')
+            wait "$!" || return
+            if (( ${#files[@]} )); then
+                targets=("${files[@]}")
+                break
+            fi
+            if [[ ! $arg =~ ^$repo_id$ ]]; then
+                printf 'hfrm: No cached files in %s match %q\n' "$repo" "$pattern" >&2
+                return 1
+            fi
+        fi
+        if [[ ! $arg =~ ^(model/)?($repo_id)$ ]]; then
+            printf 'hfrm: Invalid model ID %q. Use OWNER/MODEL or model/OWNER/MODEL.\n' "$arg" >&2
+            return 2
+        fi
+        repo=${BASH_REMATCH[2]}
+        snapshots="$cache/models--${repo/\//--}/snapshots"
+        if [[ ! -d $snapshots ]]; then
+            printf 'hfrm: No cached snapshots for %s in %s\n' "$repo" "$cache" >&2
+            return 1
+        fi
+        targets+=("model/$repo")
+    done
+    command hf cache rm "${options[@]}" -- "${targets[@]}"
+)
+
 # Correct Lazy AI Responses
 pw() {
     if [[ $(uname -a) =~ "microsoft" ]]; then
