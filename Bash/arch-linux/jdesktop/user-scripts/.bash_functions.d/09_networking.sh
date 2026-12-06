@@ -36,6 +36,27 @@ my_ip() {
     printf "LAN IP: %s\n" "$lan_ip"
 }
 
+getua() {
+    local version ua
+
+    version=$(
+        set -o pipefail
+        curl -fsS --connect-timeout 5 --max-time 15 \
+            --user-agent "${USER_AGENT:?USER_AGENT is not set}" \
+            'https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/stable/versions?order_by=version%20desc' |
+            jq -er '.versions[0].version | split(".")[0]'
+    ) || {
+        echo "Error: Unable to retrieve Chrome version." >&2
+        return 1
+    }
+
+    [[ "$version" =~ ^[0-9]+$ ]] || return 1
+
+    ua="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version}.0.0.0 Safari/537.36"
+
+    printf '%s\nUSER_AGENT="%s"\n' "$ua" "$ua"
+}
+
 ## ARIA2 COMMANDS ##
 
 # Aria2 daemon in the background
