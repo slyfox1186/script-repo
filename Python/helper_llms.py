@@ -29,7 +29,6 @@ import time
 import tomllib
 from pathlib import Path
 
-VERSION = "1.0.1"
 CODEX_MODEL = "gpt-6.2-astra"
 CLAUDE_MODEL = "fable"
 CLAUDE_FALLBACK_MODEL = "opus"
@@ -289,7 +288,6 @@ EXIT CODES:
     if hasattr(parser, "color"):
         parser.color = False
     parser._optionals.title = "GENERAL OPTIONS"
-    parser.add_argument("--version", action="version", version=f"helper_llms.py {VERSION}")
     parser.add_argument("--color", choices=("auto", "always", "never"), default="auto", metavar="WHEN", help="auto (default), always, never; auto respects NO_COLOR and non-TTY output")
 
     reviewer = parser.add_argument_group("CALLER, REVIEWERS AND EFFORT")
@@ -1491,7 +1489,7 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except (InputError, OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(f"helper_llms.py: {error}", file=sys.stderr)
-        raise SystemExit(2) from None
+        raise SystemExit(2)
     except KeyboardInterrupt:
         print("helper_llms.py: interrupted", file=sys.stderr)
-        raise SystemExit(3) from None
+        raise SystemExit(3)
