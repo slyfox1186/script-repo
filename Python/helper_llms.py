@@ -200,11 +200,13 @@ OPENROUTER PROVIDER SELECTION (calling agent, before each paid round):
     openrouter-cli show deepseek/deepseek-v4.1-flash-1017 -q fp8 --zdr on
   Choose the lowest estimated total cost among FP8, zero-data-retention
   providers that support the evidence size, effort and output budget.
-  Check openrouter-cli --help for request-routing syntax; the show command
-  alone does not set routing. Pass verified routing flags and values with
-  --openrouter-route=FLAG=VALUE (repeatable); do not assume a flag supported
-  by show is supported by the request command. If no eligible provider or
-  supported routing exists, report that rather than silently relaxing filters.
+  Pass the choice with --openrouter-route=--provider=TAG (repeatable) and
+  --openrouter-route=-q=fp8. The question always runs with --privacy zdr and
+  only -p TAG; -q and --zdr are show filters, never sent with the question.
+  Before dispatch the helper reads show again and keeps only tags whose every
+  listed endpoint has the requested precision, narrowing a broad prefix when a
+  narrower tag qualifies. If none qualifies, it sends no question. The paid
+  request cannot lock precision or price; the check covers the catalog only.
 """,
         epilog=f"""REVIEW MODES (-k / --kind):
   review    Find defects in completed work. Verdict: SHIP or HOLD.
@@ -339,16 +341,25 @@ EXIT CODES:
     if args.openrouter_max_output is not None and args.openrouter_max_output <= 0:
         parser.error("--openrouter-max-output must be positive")
     # Accept only routing options, not arbitrary CLI arguments that could override
-    # model, effort, session, role, attachments or credentials.
-    route = []
+    # model, effort, session, role, attachments or credentials. -q/--quant and --zdr
+    # are filters of the free `show` command and a question rejects them, so they are
+    # checked against the catalog before dispatch and only -p tags reach the question.
+    args.openrouter_providers, precisions = [], set()
     for item in args.openrouter_route:
         flag, sep, value = item.partition("=")
-        if (flag not in {"--provider", "--providers", "--quantization", "-q", "--zdr"}
-                or not sep or not value.strip() or value.lstrip().startswith("-")
-                or any(ord(c) < 32 for c in value)):
-            parser.error("--openrouter-route requires a routing FLAG=VALUE from the installed CLI (provider, quantization or ZDR only)")
-        route.extend((flag, value))
-    args.openrouter_route = route
+        value = value.strip()
+        if not sep or not value or value.startswith("-") or any(ord(c) < 32 for c in value):
+            parser.error("--openrouter-route requires FLAG=VALUE")
+        if flag in {"-p", "--provider", "--providers"} and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]*", value):
+            args.openrouter_providers.append(value)
+        elif flag in {"-q", "--quant", "--quantization"} and re.fullmatch(r"[a-z0-9]+", value.lower()):
+            precisions.add(value.lower())
+        elif (flag, value) not in {("--zdr", "on"), ("--privacy", "zdr")}:
+            parser.error("--openrouter-route accepts one provider tag per -p/--provider, a -q/--quantization "
+                         "precision, or --zdr=on; ZDR is always required")
+    if len(precisions) > 1:
+        parser.error("conflicting --openrouter-route quantization filters")
+    args.openrouter_quant = next(iter(precisions - {"any"}), None)
     return command, args
 
 
@@ -697,7 +708,8 @@ def make_plan(args: argparse.Namespace, root: Path, out_dir: Path, caller: str |
         elif model == "openrouter":
             job["session"] = session_id(args.name)
             job["max_output_tokens"] = args.openrouter_max_output
-            job["routing_args"] = args.openrouter_route
+            job["providers"] = args.openrouter_providers
+            job["quantization"] = args.openrouter_quant
         jobs[model] = job
     # Validate all required transport formats before spending any model credits.
     if any(m in wanted for m in ("claude", "codex")):
@@ -728,8 +740,10 @@ def provider_command(model: str, job: dict, root: Path, manifest: list[dict]) ->
     if model == "kimi":
         cmd = [exe, "-m", requested, "-e", effort, "--session", job["session"], "-q", brief]
         return (cmd + (["-f", *files] if files else []), None)
-    cmd = [exe, "-m", requested, "-e", effort, "--role", "review", "--session", job["session"]]
-    cmd += job.get("routing_args", [])
+    cmd = [exe, "-m", job.get("resolved_model", requested), "-e", effort, "--role", "review",
+           "--session", job["session"], "--privacy", "zdr"]
+    for tag in job.get("selected_providers", job.get("providers", [])):
+        cmd += ["-p", tag]
     if job.get("max_output_tokens") is not None:
         cmd += ["--max-output-tokens", str(job["max_output_tokens"])]
     return (cmd + [arg for path in files for arg in ("-f", path)] + ["-"], brief)
@@ -810,6 +824,86 @@ def openrouter_money_left(exe: str, cwd: Path, deadline: float, cancel: threadin
     if not amounts["Remaining"] or (not amounts["Limit remaining"] and not unlimited):
         return None
     return min(amounts["Remaining"] + amounts["Limit remaining"])
+
+
+def openrouter_listing(exe: str, selector: str, quant: str | None, cwd: Path, deadline: float,
+                       cancel: threading.Event, env: dict) -> tuple[str, list[str], list[tuple[str, str]], str]:
+    """Read the free ZDR catalog listing: exact model ID, saved provider tags, (tag, precision) rows."""
+    command = [exe, "show", selector, "--zdr", "on"] + (["-q", quant] if quant else [])
+    code, output, stopped = run_process(command, cwd=cwd, env=env, deadline=min(deadline, time.monotonic() + 60),
+                                        cancel=cancel, stderr=subprocess.STDOUT)
+    listing = ANSI.sub("", output).strip()
+    if stopped or code != 0:
+        raise ReviewError(f"OpenRouter catalog lookup failed: {stopped or listing[-500:] or f'exit {code}'}")
+    identity = re.findall(r"^ID:[ \t]+(\S+)[ \t]*$", listing, re.M)
+    pins = re.findall(r"^Saved provider:[ \t]+([^\n]+)$", listing, re.M)
+    if (len(identity) != 1 or "/" not in identity[0] or identity[0].startswith("-") or len(pins) != 1
+            or not re.search(r"^ZDR compatible:[ \t]+Yes[ \t]*$", listing, re.M)):
+        raise ReviewError("unrecognized openrouter-cli show output; cannot verify the model, provider pins and ZDR")
+    saved = [] if pins[0].strip() == "none" else [tag.strip() for tag in pins[0].split(",")]
+    # show exits 0 when its filters leave no endpoint.
+    if re.search(r"^No provider endpoints match\b", listing, re.M):
+        raise ReviewError(f"no OpenRouter endpoints match ZDR{f' and {quant}' if quant else ''} for {identity[0]}")
+    header = "TAG PROVIDER INPUT OUTPUT CONTEXT MAX OUTPUT QUANTIZATION NOTES".split()
+    rows, in_table = [], False
+    for line in listing.splitlines():
+        if not in_table:
+            in_table = line.split() == header
+            continue
+        if line.startswith("Pass a tag "):
+            break
+        if not line.strip():
+            continue
+        cells = re.split(r" {2,}", line.strip())
+        if len(cells) not in (7, 8) or re.search(r"[\s:]", cells[0]) or cells[0].startswith("-"):
+            raise ReviewError("unrecognized OpenRouter endpoint table row; cannot safely select a provider")
+        tier = cells[7].split(";", 1)[0].strip().lower() if len(cells) == 8 else ""
+        rows.append((cells[0], cells[6].lower(), tier))
+    if not rows:
+        raise ReviewError(f"no readable OpenRouter endpoint rows for {identity[0]}")
+    return identity[0], saved, rows, listing
+
+
+def tag_matches(selector: str, tag: str) -> bool:
+    # A provider tag also selects every endpoint whose tag extends it; /fast is OpenRouter's alias of /priority.
+    if selector.endswith("/fast"):
+        selector = selector[:-5] + "/priority"
+    if tag.endswith("/fast"):
+        tag = tag[:-5] + "/priority"
+    return tag == selector or tag.startswith(selector + "/")
+
+
+def openrouter_routes(exe: str, job: dict, cwd: Path, deadline: float, cancel: threading.Event,
+                      env: dict) -> tuple[str, list[str], str]:
+    """Resolve the model and the -p tags for one paid question, or raise before any question is sent."""
+    providers, quant = job.get("providers", []), job.get("quantization")
+    model, saved, rows, listing = openrouter_listing(exe, job["requested_model"], None, cwd, deadline, cancel, env)
+    allowed = list(dict.fromkeys(providers or saved))
+    if allowed and not any(tag_matches(p, r[0]) for p in allowed for r in rows):
+        raise ReviewError(f"no ZDR endpoint matches the requested or saved providers for {model}")
+    if not quant:
+        return model, allowed, listing
+    exact, saved_now, matching, filtered = openrouter_listing(exe, model, quant, cwd, deadline, cancel, env)
+    if exact != model or (not providers and saved_now != saved):
+        raise ReviewError("OpenRouter model or saved provider changed during lookup; check again")
+    if any(r[1] != quant for r in matching):
+        raise ReviewError(f"openrouter-cli returned a different precision for its {quant} filter")
+    # -p limits a tag's scope, not precision: a tag qualifies only when every endpoint it
+    # reaches has the requested precision. Narrowing a broader tag never opts into a
+    # premium or flex service tier the caller did not name.
+    opt_in_tiers = {"priority", "fast", "flex", "ultrafast", "turbo", "highspeed", "prime"}
+    every = rows + matching
+    tags = []
+    for tag, _, tier in matching:
+        if allowed and not any(tag_matches(p, tag) for p in allowed):
+            continue
+        if (tier in opt_in_tiers or tag.rsplit("/", 1)[-1] in opt_in_tiers) and tag not in allowed:
+            continue
+        if all(r[1] == quant for r in every if tag_matches(tag, r[0])) and tag not in tags:
+            tags.append(tag)
+    if not tags:
+        raise ReviewError(f"no ZDR provider tag reaches only {quant} endpoints for {model} within the requested providers")
+    return model, tags, listing + "\n\n" + filtered
 
 
 def claude_auth(exe: str, cwd: Path, env: dict, deadline: float, cancel: threading.Event) -> str:
@@ -903,7 +997,7 @@ def record_metadata(model: str, job: dict, log: str) -> None:
             job["model_verification"] = "requested family reported in usage; verify version"
         else:
             job["model_verification"] = "multiple models reported; final model unverified"
-    elif not all(model_matches(model, job["requested_model"], m) for m in reported):
+    elif not all(model_matches(model, job.get("resolved_model", job["requested_model"]), m) for m in reported):
         job["model_verification"] = "unexpected model reported"
     elif served:
         job["model_verification"] = f"OpenRouter billed this model, served by {job['reported_provider']}"
@@ -981,6 +1075,10 @@ def run_one(model: str, status: dict, path: Path, lock: threading.Lock, cancel: 
                     log.write(job["error"] + "\n")
                     return
                 job["money_left_before"] = money
+                model_id, tags, listing = openrouter_routes(job["executable"], job, cwd, deadline, cancel, env)
+                job.update(resolved_model=model_id, selected_providers=tags)
+                log.write("OpenRouter catalog before dispatch:\n" + listing + "\n")
+                log.flush()
             for item in status["attachments"]:
                 evidence_bytes(root, item)
             brief = (root / "brief.txt").read_bytes()
