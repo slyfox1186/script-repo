@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Package management aliases (Arch Linux / pacman)
+# 05_package_management.sh
+# Provides shortcuts for pacman, Mamba, GCC, Firefox, and Wine.
 
 # Pacman commands
 # `install` is now a function (see ~/.bash_functions.d/14_package_manager.sh)
@@ -30,6 +31,3 @@ alias ffc='c; ./configure --help'
 wine32() {
     WINEARCH=win32 WINEPREFIX="$HOME/.wine32" wine "$@"
 }
-
-# Update
-alias update='sudo pacman -Syu --needed --noconfirm'

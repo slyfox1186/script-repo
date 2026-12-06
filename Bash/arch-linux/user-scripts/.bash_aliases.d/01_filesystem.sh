@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Filesystem and directory navigation aliases
+# 01_filesystem.sh
+# Lists directories and provides navigation and directory creation shortcuts.
 
 # Directory listing and navigation
 alias ls='ls -1AhFSv --color=always --group-directories-first'

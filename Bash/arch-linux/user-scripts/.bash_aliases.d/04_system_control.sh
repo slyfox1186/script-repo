@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# System control aliases
+# 04_system_control.sh
+# Provides session and power controls, process signals, and hardware monitoring.
 
 # System shutdown/reboot commands
 alias logout='gnome-session-quit --no-prompt'
-alias poweroff='sudo systemctl poweroff -i'
+# alias poweroff='sudo systemctl poweroff -i'
+alias shutdown='sudo systemctl poweroff -i'
+# alias shutdown='sudo shutdown -h now'
 alias reboot='sudo systemctl reboot -i'
-alias shutdown='sudo shutdown -h now'
 alias rebootu='sudo systemctl reboot --firmware-setup'
 
 # Process and resource monitoring
