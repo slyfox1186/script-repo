@@ -1,4 +1,4 @@
-# JDESKTOP Bash modules for Arch Linux
+# Workstation Bash modules for Arch Linux
 
 `user-scripts/.bash_functions.d/` contains the Arch modules updated in the
 desktop and server sync. These files belong in `~/.bash_functions.d/` on an

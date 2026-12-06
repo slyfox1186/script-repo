@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 pushd "$PWD" || exit 1
 clear
-IP=192.168.1.40
-PW='47j8a8&'
-PORT=25575
-SCRIPT=start.sh
+# Set MCRCON_HOST, MCRCON_PORT and MCRCON_PASS for stop or restart.
+SCRIPT="${MINECRAFT_START_SCRIPT:-start.sh}"
 if [ ! -f '/usr/local/bin/mcrcon' ]; then
     git clone 'https://github.com/Tiiffi/mcrcon.git'
     cd mcrcon || exit 1
@@ -31,8 +29,12 @@ fn_exit() { clear; exit 0; }
 fn_fail() { clear; echo -e "\\n[i] Invalid input: Please try a different choice.\\n"; exit 1; }
 clear
 fn_faststop_server() {
+    if [[ -z ${MCRCON_HOST:-} || -z ${MCRCON_PASS:-} ]]; then
+        printf '%s\n' 'Set MCRCON_HOST and MCRCON_PASS before stopping or restarting the server.' >&2
+        return 1
+    fi
     echo -e "Server shutdown command executed... please wait.\\n"
-    mcrcon -H $IP -P $PORT -p $PW -w 10 "say Server stopping!" save-all stop && \
+    mcrcon -w 10 "say Server stopping!" save-all stop && \
     sudo killall java && \
     echo -e "[i] The server has stopped.\\n"
     echo
@@ -40,17 +42,21 @@ fn_faststop_server() {
     htop
 }
 fn_restart_server() {
+    if [[ -z ${MCRCON_HOST:-} || -z ${MCRCON_PASS:-} ]]; then
+        printf '%s\n' 'Set MCRCON_HOST and MCRCON_PASS before stopping or restarting the server.' >&2
+        return 1
+    fi
     echo -e "[i] Server restarting in 30 seconds...\\n    - Warning users to save their work within 30 seconds..."
-    mcrcon -H $IP -P $PORT -p $PW -w 2 "say The server is restarting in 30 seconds!"
-    mcrcon -H $IP -P $PORT -p $PW -w 13 "say Please save all work!"
+    mcrcon -w 2 "say The server is restarting in 30 seconds!"
+    mcrcon -w 13 "say Please save all work!"
     echo -e "[i] Server restarting in 15 seconds...\\n    - Warning users to save their work within 15 seconds..."
-    mcrcon -H $IP -P $PORT -p $PW -w 2 "say The server is restarting in 15 seconds!"
-    mcrcon -H $IP -P $PORT -p $PW -w 8 "say Please save all work NOW!"
+    mcrcon -w 2 "say The server is restarting in 15 seconds!"
+    mcrcon -w 8 "say Please save all work NOW!"
     echo -e "[i] Server restarting in  5 seconds...\\n    - Warning users to save their work within 5 seconds..."
-    mcrcon -H $IP -P $PORT -p $PW -w 1 "say The server is restarting in 5 seconds!"
-    mcrcon -H $IP -P $PORT -p $PW -w 4 "say Please save all work NOW!"
+    mcrcon -w 1 "say The server is restarting in 5 seconds!"
+    mcrcon -w 4 "say Please save all work NOW!"
     echo -e "[i] Server restarting...\\n"
-    mcrcon -H $IP -P $PORT -p $PW -w 10 "say Server restarting!" save-all stop && \
+    mcrcon -w 10 "say Server restarting!" save-all stop && \
     sudo killall java && \
     echo -e "[i] Executing command: screen -dmS mc ./$SCRIPT\\n    - Please wait for the server to completely load before reconnecting.\\n"
     screen -dmS mc ./"$SCRIPT"
@@ -59,18 +65,22 @@ fn_restart_server() {
     htop
 }
 fn_stop_server() {
-    mcrcon -H $IP -P $PORT -p $PW -w 2 "say The server is stopping in 30 seconds!"
-    mcrcon -H $IP -P $PORT -p $PW -w 13 "say Please save all work!"
+    if [[ -z ${MCRCON_HOST:-} || -z ${MCRCON_PASS:-} ]]; then
+        printf '%s\n' 'Set MCRCON_HOST and MCRCON_PASS before stopping or restarting the server.' >&2
+        return 1
+    fi
+    mcrcon -w 2 "say The server is stopping in 30 seconds!"
+    mcrcon -w 13 "say Please save all work!"
     echo -e "[i] Server stopping in 30 seconds...\\n    - Warning users to save their work within 30 seconds..." && \
     echo -e "[i] Warning users to save their work within 30 seconds..."
     echo -e "[i] Server stopping in 15 seconds...\\n    - Warning users to save their work within 15 seconds..."
-    mcrcon -H $IP -P $PORT -p $PW -w 2 "say The server is stopping in 15 seconds!"
-    mcrcon -H $IP -P $PORT -p $PW -w 8 "say Please save all work NOW!"
+    mcrcon -w 2 "say The server is stopping in 15 seconds!"
+    mcrcon -w 8 "say Please save all work NOW!"
     echo -e "[i] Server stopping in  5 seconds...\\n    - Warning users to save their work within 5 seconds..."
-    mcrcon -H $IP -P $PORT -p $PW -w 1 "say The server is stopping in 5 seconds!"
-    mcrcon -H $IP -P $PORT -p $PW -w 4 "say Please save all work NOW!"
+    mcrcon -w 1 "say The server is stopping in 5 seconds!"
+    mcrcon -w 4 "say Please save all work NOW!"
     echo -e "[i] Server stopping..."
-    mcrcon -H $IP -P $PORT -p $PW -w 10 "say Server stopping!" save-all stop && \
+    mcrcon -w 10 "say Server stopping!" save-all stop && \
     sudo killall java && \
     echo -e "[i] The server has stopped.\\n"
     echo

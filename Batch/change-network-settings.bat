@@ -9,7 +9,7 @@ REM GitHub: https://github.com/slyfox1186/script-repo/tree/main/Batch
 
 REM FOR USE AS A QUICK SWITCH BETWEEN LAN AND WAN DNS SERVERS, OR DHCP.
 REM USE EITHER THE ROUTER'S DNS OR OPENDNS SERVERS.
-REM CHANGE THE VARIABLES AS NEEDED.
+REM SET IPV4, GATEWAY, AND LOCAL_DNS IN THE ENVIRONMENT FOR STATIC OPTIONS.
 
 :----------------------------------------------------------------------------------
 
@@ -18,18 +18,15 @@ IF NOT "%1"=="MAX" START /MAX CMD /D /C %0 MAX & GOTO :EOF
 :----------------------------------------------------------------------------------
 
 SET NETWORK=Wi-Fi
-SET IPV4=192.168.1.100
 SET SUBNET=255.255.255.0
-SET GATEWAY=192.168.1.1
 REM WAN USES OPENDNS
 SET DNS1=208.67.220.220
 SET DNS2=208.67.222.222
-SET LOCAL_DNS=192.168.1.1
 
 :----------------------------------------------------------------------------------
 
 ECHO CHANGING NETWORK SETTINGS: & ECHO=
-ECHO VALUES SET IN SCRIPT: & ECHO=
+ECHO CURRENT SETTINGS: & ECHO=
 ECHO ===============================================
 ECHO:      IP       ^|     SUBNET    ^|   GATEWAY   =
 ECHO: %IPV4% ^| %SUBNET% ^| %GATEWAY% =
@@ -41,20 +38,40 @@ ECHO [4] EXIT
 
 :----------------------------------------------------------------------------------
 
-CHOICE /C 1234 /N & CLS
+CHOICE /C 1234 /N
+SET "SELECTION=%ERRORLEVEL%"
+CLS
 
 :----------------------------------------------------------------------------------
 
-IF ERRORLEVEL 4 GOTO :EOF
+IF "%SELECTION%"=="4" GOTO :EOF
 
-IF ERRORLEVEL 3 (
+IF "%SELECTION%"=="3" (
 	ECHO CHANGING NETWORK SETTINGS: & ECHO=
 	ECHO DHCP
 	netsh interface ip set address "%NETWORK%" dhcp
 	netsh interface ip set dnsservers name="%NETWORK%" source=dhcp
 )
 
-IF ERRORLEVEL 2 (
+IF "%SELECTION%"=="1" GOTO :CHECK_STATIC
+IF "%SELECTION%"=="2" GOTO :CHECK_STATIC
+GOTO :FINISH
+
+:CHECK_STATIC
+IF NOT DEFINED IPV4 (
+    ECHO Set IPV4 before choosing static network settings.
+    EXIT /B 2
+)
+IF NOT DEFINED GATEWAY (
+    ECHO Set GATEWAY before choosing static network settings.
+    EXIT /B 2
+)
+IF "%SELECTION%"=="1" IF NOT DEFINED LOCAL_DNS (
+    ECHO Set LOCAL_DNS before choosing local DNS.
+    EXIT /B 2
+)
+
+IF "%SELECTION%"=="2" (
 	ECHO CHANGING NETWORK SETTINGS: & ECHO=
 	ECHO IP: %NETWORK%
 	ECHO SUBNET: %SUBNET% 
@@ -66,7 +83,7 @@ IF ERRORLEVEL 2 (
 	netsh interface ip add dns name="%NETWORK%" %DNS2% index=2 >NUL
 )
 
-IF ERRORLEVEL 1 (
+IF "%SELECTION%"=="1" (
 	ECHO CHANGING NETWORK SETTINGS: & ECHO=
 	ECHO IP: %NETWORK%
 	ECHO SUBNET: %SUBNET% 
@@ -78,4 +95,5 @@ IF ERRORLEVEL 1 (
 
 :----------------------------------------------------------------------------------
 
+:FINISH
 PAUSE

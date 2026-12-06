@@ -1,6 +1,6 @@
 # Personal Bash dotfiles
 
-This directory stores the current `/home/jman` Ubuntu/APT dotfile snapshot. Its
+This directory stores the Ubuntu/APT dotfile snapshot. Its
 `arch-linux` name does not make these dotfiles an Arch Linux
 configuration. The other Arch utilities in this directory are separate scripts.
 

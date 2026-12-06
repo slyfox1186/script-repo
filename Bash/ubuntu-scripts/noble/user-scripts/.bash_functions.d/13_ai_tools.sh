@@ -33,19 +33,19 @@ You are required to confirm and save this to memory that you understand the requ
 
 # Switch Claude Code to local Qwen LLM
 switch_to_local() {
-    if [[ -f /home/jman/.claude/settings.json.qwen.bak ]]; then
-        mv /home/jman/.claude/settings.json /home/jman/.claude/settings.json.claude.bak
-        mv /home/jman/.claude/settings.json.qwen.bak /home/jman/.claude/settings.json
-    elif [[ -f /home/jman/.claude/settings.json.claude.bak ]]; then
-        mv /home/jman/.claude/settings.json /home/jman/.claude/settings.json.qwen.bak
-        mv /home/jman/.claude/settings.json.claude.bak /home/jman/.claude/settings.json
+    if [[ -f $HOME/.claude/settings.json.qwen.bak ]]; then
+        mv $HOME/.claude/settings.json $HOME/.claude/settings.json.claude.bak
+        mv $HOME/.claude/settings.json.qwen.bak $HOME/.claude/settings.json
+    elif [[ -f $HOME/.claude/settings.json.claude.bak ]]; then
+        mv $HOME/.claude/settings.json $HOME/.claude/settings.json.qwen.bak
+        mv $HOME/.claude/settings.json.claude.bak $HOME/.claude/settings.json
     fi
 }
 
 alias stl='switch_to_local'
 
 add_claude_mcp() {
-    source /home/jman/.bashrc
+    source $HOME/.bashrc
     claude mcp add sequential-thinking -- npx @modelcontextprotocol/server-sequential-thinking
     claude mcp add --transport http context7 https://mcp.context7.com/mcp --header "CONTEXT7_API_KEY: ${CONTEXT7_API_KEY:?CONTEXT7_API_KEY is not set}"
     claude mcp add playwright npx @playwright/mcp@latest
@@ -56,7 +56,7 @@ alias acm='add_claude_mcp'
 # Choose a provider switcher, then enter its arguments with shell-style quoting.
 switch_provider() {
   local choice script arguments
-  local provider_python='/home/jman/miniconda3/bin/python'
+  local provider_python="$HOME/miniconda3/bin/python"
 
   printf '1) Codex\n2) Claude Code\nq) Cancel\n\n'
   while true; do

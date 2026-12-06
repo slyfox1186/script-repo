@@ -627,7 +627,7 @@ port_manager() (
 
 # Mount Network Drive
 mnd() (
-    local drive_ip="192.168.2.2" drive_name="Cloud" mount_point="m"
+    local drive_ip="${WINDOWS_SHARE_HOST:-}" drive_name="${WINDOWS_SHARE_NAME:-}" mount_point="m"
     local user_choice
 
     is_mounted() {
@@ -638,6 +638,10 @@ mnd() (
         if is_mounted; then
             echo "Drive '$drive_name' is already mounted at $mount_point."
         else
+            if [[ -z "$drive_ip" || -z "$drive_name" ]]; then
+                printf '%s\n' 'Set WINDOWS_SHARE_HOST and WINDOWS_SHARE_NAME before mounting.' >&2
+                return 1
+            fi
             mkdir -p "/$mount_point"
             mount -t drvfs "\\\\$drive_ip\\$drive_name" "/$mount_point" &&
                 echo "Drive '$drive_name' mounted successfully at $mount_point."

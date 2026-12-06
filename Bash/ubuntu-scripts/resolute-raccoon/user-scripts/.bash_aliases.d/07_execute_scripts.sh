@@ -1,3 +1,6 @@
 #!/usr/bin/env bash
 
-alias jdesk='"$HOME/tmp/transfer_to_jdesktop.py"'
+# Define WORKSTATION_TRANSFER_SCRIPT in your local environment to enable this shortcut.
+if [[ -n ${WORKSTATION_TRANSFER_SCRIPT:-} ]]; then
+    alias jdesk='"$WORKSTATION_TRANSFER_SCRIPT"'
+fi

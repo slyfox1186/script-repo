@@ -51,7 +51,7 @@ export GCC_COLORS
 # See /usr/share/doc/bash-doc/examples in the bash-doc package.
 
 if [[ -f "$HOME/.bash_aliases" ]]; then
-    # shellcheck source=/home/jman/.bash_aliases
+    # shellcheck source=.bash_aliases
     source "$HOME/.bash_aliases"
 fi
 
@@ -66,7 +66,7 @@ fi
 ####################
 
 if [[ -f "$HOME/.bash_functions" ]]; then
-    # shellcheck source=/home/jman/.bash_functions
+    # shellcheck source=.bash_functions
     source "$HOME/.bash_functions"
 fi
 
@@ -195,13 +195,13 @@ export PATH
 
 # --- pip-aria2 wrapper (managed) ---
 if [[ -r "$HOME/.bash_functions.d/startup/pip.sh" ]]; then
-    # shellcheck source=/home/jman/.bash_functions.d/startup/pip.sh
+    # shellcheck source=.bash_functions.d/startup/pip.sh
     source "$HOME/.bash_functions.d/startup/pip.sh"
 fi
 # --- end pip-aria2 wrapper ---
 
 if [[ -r "$HOME/.bash_functions.d/startup/reminders.sh" ]]; then
-    # shellcheck source=/home/jman/.bash_functions.d/startup/reminders.sh
+    # shellcheck source=.bash_functions.d/startup/reminders.sh
     source "$HOME/.bash_functions.d/startup/reminders.sh"
 fi
 

@@ -84,7 +84,7 @@ Useful changes:
 `fwa` (in `10_security.sh`, added 2026-12-05) shows whether ufw is running and what it blocked
 today, from `journalctl -k -g "UFW BLOCK" --since today`: the attempt count, the top sources
 with protocol and port, and the five latest. It ends with "No issues." or, when ufw is off, an
-issue line and exit code 1. The same function is on JDESKTOP in `08_security.sh`.
+issue line and exit code 1. The Arch version is in `08_security.sh`.
 
 The `llms` alias runs `llm_status` to show recent and running outside-model
 jobs from local records. `ccs` runs and filters a project's TypeScript

@@ -9,10 +9,12 @@ Use a local console when activating changes. A syntactically valid configuration
 can still have the wrong gateway, DNS servers, or address for your network.
 Successful activation commands do not prove Internet connectivity.
 
+Run the examples below from the repository root.
+
 ## Netplan
 
 ```bash
-sudo bash /home/jman/tmp/github_projects/script-repo/Bash/networking/netplan.sh
+sudo bash ./Bash/networking/netplan.sh
 ```
 
 Requires Netplan with `get`, `set --root-dir`, `generate --root-dir`, and `try`,
@@ -57,7 +59,7 @@ References: [Netplan set](https://netplan.readthedocs.io/en/stable/netplan-set/)
 ## ifupdown
 
 ```bash
-sudo bash /home/jman/tmp/github_projects/script-repo/Bash/networking/set-static-or-dhcp-ip-address.sh
+sudo bash ./Bash/networking/set-static-or-dhcp-ip-address.sh
 ```
 
 Requires `ip`, `ifquery`, `ifup`, `ifdown`, `flock`, `awk`, and standard GNU
@@ -102,10 +104,10 @@ is best effort and cannot guarantee connectivity.
 Check the scripts without changing the host network:
 
 ```bash
-bash -n /home/jman/tmp/github_projects/script-repo/Bash/networking/networking-common.sh
-bash -n /home/jman/tmp/github_projects/script-repo/Bash/networking/netplan.sh
-bash -n /home/jman/tmp/github_projects/script-repo/Bash/networking/set-static-or-dhcp-ip-address.sh
-shellcheck -x /home/jman/tmp/github_projects/script-repo/Bash/networking/*.sh
+bash -n ./Bash/networking/networking-common.sh
+bash -n ./Bash/networking/netplan.sh
+bash -n ./Bash/networking/set-static-or-dhcp-ip-address.sh
+shellcheck -x ./Bash/networking/*.sh
 ```
 
 The repository has no automated tests for these scripts. Real Netplan/ifupdown parsing,

@@ -22,6 +22,7 @@ Usage:
 
 import redis
 import json
+import os
 import time
 from typing import Dict, List, Optional, Tuple, Any
 
@@ -30,7 +31,7 @@ from typing import Dict, List, Optional, Tuple, Any
 REDIS_HOST = "localhost"
 REDIS_PORT = 6379
 REDIS_DB = 0
-REDIS_PASSWORD = None  # Set this if your Redis server requires authentication
+REDIS_PASSWORD = os.environ.get("REDIS_PASSWORD")
 
 # Session ID for persistent memory
 SESSION_ID = "memory_001"

@@ -65,7 +65,6 @@ exec bash -l
 - The `claude` CLI for `claudecmd` and the `codex` CLI for `codexcmd`. `switch_provider` also
   needs `~/.codex/switch_provider_codex.py` and `~/.claude/switch_provider_claude.py`, which are
   not in this repository.
-- Some aliases point at the author's own projects and machines (for example the JDESKTOP transfer
-  script); edit or remove them for your system.
+- For the optional `jdesk` shortcut, set `WORKSTATION_TRANSFER_SCRIPT` to your local transfer script.
 - `.bashrc` sources `~/.claude/secrets.env` when it exists. That file holds API keys and is not
   part of this repository.

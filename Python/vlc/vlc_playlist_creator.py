@@ -479,7 +479,7 @@ Usage Examples:
         python3 vlc_playlist_creator.py -r -p
 
     - Specify a custom output file path:
-        python3 vlc_playlist_creator.py -o /c/home/jman/tmp/mp4/vlc_test_playlist.xspf
+        python3 vlc_playlist_creator.py -o ./vlc_test_playlist.xspf
 
     - Sort the playlist by video quality:
         python3 vlc_playlist_creator.py -q
