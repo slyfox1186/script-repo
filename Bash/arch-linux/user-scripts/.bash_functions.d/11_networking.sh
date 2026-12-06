@@ -26,6 +26,35 @@ myip() {
     echo "WAN: $(curl -fsS "https://checkip.amazonaws.com")"
 }
 
+# Print the current Windows Chrome user agent and its shell assignment.
+getua() {
+    local version ua request_ua=${USER_AGENT:-}
+
+    if [[ -z $request_ua ]]; then
+        request_ua=$(bash -ic 'printf "%s" "$USER_AGENT"' 2>/dev/null) || return 1
+        if [[ -z $request_ua ]]; then
+            printf 'Error: USER_AGENT is unset.\n' >&2
+            return 1
+        fi
+    fi
+
+    version=$(
+        set -o pipefail
+        curl -fsS --connect-timeout 5 --max-time 15 --user-agent "$request_ua" \
+            'https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/stable/versions?order_by=version%20desc' |
+            jq -er '.versions[0].version | split(".")[0]'
+    ) || {
+        echo "Error: Unable to retrieve Chrome version." >&2
+        return 1
+    }
+
+    [[ "$version" =~ ^[0-9]+$ ]] || return 1
+
+    ua="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version}.0.0.0 Safari/537.36"
+
+    printf '%s\nUSER_AGENT="%s"\n' "$ua" "$ua"
+}
+
 dlnow() (
     local url path name temp
     if [[ ${1-} == -h || ${1-} == --help ]]; then
