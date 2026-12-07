@@ -1,6 +1,33 @@
 #!/usr/bin/env bash
-# 14_package_manager.sh
-# Installs, lists, and updates Arch Linux packages.
+#
+# 05_package_management.sh
+#
+# Installs, updates, searches, repairs and lists system packages.
+#
+
+# ==============================================================================
+# INSTALL AND UPDATE
+# ==============================================================================
+
+# Helper: print the installed package whose Provides list contains $1, or nothing.
+# $2 is a pre-fetched `pacman -Qi` snapshot (avoids reparsing per call).
+_install_find_provider() {
+    local target=$1 db=$2
+    awk -v t="$target" '
+        /^Name[[:space:]]*:/ { name=$NF; next }
+        /^Provides[[:space:]]*:/ {
+            line = $0
+            sub(/^Provides[[:space:]]*:[[:space:]]*/, "", line)
+            if (line == "None") next
+            n = split(line, a, /[[:space:]]+/)
+            for (i = 1; i <= n; i++) {
+                p = a[i]
+                sub(/=.*/, "", p)   # strip =version constraint
+                if (p == t) { print name; exit }
+            }
+        }
+    ' <<< "$db"
+}
 
 # Smart package install. Replaces the old `install` alias.
 # Behavior:
@@ -63,25 +90,41 @@ install() {
     return $rc
 }
 
-# Helper: print the installed package whose Provides list contains $1, or nothing.
-# $2 is a pre-fetched `pacman -Qi` snapshot (avoids reparsing per call).
-_install_find_provider() {
-    local target=$1 db=$2
-    awk -v t="$target" '
-        /^Name[[:space:]]*:/ { name=$NF; next }
-        /^Provides[[:space:]]*:/ {
-            line = $0
-            sub(/^Provides[[:space:]]*:[[:space:]]*/, "", line)
-            if (line == "None") next
-            n = split(line, a, /[[:space:]]+/)
-            for (i = 1; i <= n; i++) {
-                p = a[i]
-                sub(/=.*/, "", p)   # strip =version constraint
-                if (p == t) { print name; exit }
-            }
-        }
-    ' <<< "$db"
+# Full system upgrade. The script repairs the usual reasons pacman stops
+# (dropped packages in a conflict, stale lock, keyring, bad downloads, mirrors,
+# stray files, full cache) and explains anything it cannot fix safely.
+update() {
+    sudo /usr/local/sbin/pacman-auto-upgrade.sh "$@"
 }
+
+# The tkapt function is dangerously unsafe and has been removed.
+# Use pacman_unlock_guide for help with locked package managers.
+
+# Guides the user in safely resolving a locked pacman process.
+pacman_unlock_guide() {
+    echo "Checking for processes holding pacman lock..."
+    if [[ -f /var/lib/pacman/db.lck ]]; then
+        echo -e "\nFound pacman lock file: /var/lib/pacman/db.lck"
+        echo "Checking if pacman is running..."
+        if pgrep -x pacman &>/dev/null; then
+            echo "pacman is currently running (PID: $(pgrep -x pacman))."
+            echo -e "\nRecommended Steps:"
+            echo "1. Wait for the current pacman operation to finish."
+            echo "2. If it's stuck, try: 'sudo kill \$(pgrep -x pacman)'"
+            echo "3. As a LAST RESORT: 'sudo kill -9 \$(pgrep -x pacman)'"
+        else
+            echo "No running pacman process found. The lock file may be stale."
+            echo "You can safely remove it: 'sudo rm /var/lib/pacman/db.lck'"
+        fi
+    else
+        echo "No pacman lock file found. Package manager is not locked."
+    fi
+}
+
+
+# ==============================================================================
+# SEARCH
+# ==============================================================================
 
 list() {
     local param
@@ -103,11 +146,4 @@ listd() {
     fi
     clear
     pacman -Ss "(${param}-dev|${param}-devel)" 2>/dev/null | grep -v '^\s' | awk '{print $1}' | sort -fuV
-}
-
-# Full system upgrade. The script repairs the usual reasons pacman stops
-# (dropped packages in a conflict, stale lock, keyring, bad downloads, mirrors,
-# stray files, full cache) and explains anything it cannot fix safely.
-update() {
-    sudo /usr/local/sbin/pacman-auto-upgrade.sh "$@"
 }

@@ -1,17 +1,38 @@
 #!/usr/bin/env bash
+#
 # 03_text_processing.sh
-# Edits, compares, searches, and displays text.
+#
+# Removes duplicate lines, edits with sed, searches text, and views or compares files.
+#
 
-## AWK COMMANDS ##
+# ==============================================================================
+# DUPLICATE LINES
+# ==============================================================================
 
-# Removed all duplicate lines: outputs to terminal
-rmd_lines() {
+# Remove consecutive duplicate lines: output to the terminal.
+dedupe_consecutive_lines() {
+    awk 'f!=$0{print;f=$0}' "$1"
+}
+
+# Remove duplicate lines: output to the terminal.
+dedupe_lines() {
     awk '!seen[$0]++' "$1"
+}
+
+# Remove trailing spaces and duplicate lines in place, then open the result.
+dedupe_trimmed_file() {
+    perl -i -lne "s/\s*$//; print if ! \$x{\$_}++" "$1" || return
+    gnome-text-editor "$1" &>/dev/null &
 }
 
 # Remove consecutive duplicate lines: outputs to terminal
 rmdc() {
     awk 'f!=$0{print;f=$0}' "$1"
+}
+
+# Removed all duplicate lines: outputs to terminal
+rmd_lines() {
+    awk '!seen[$0]++' "$1"
 }
 
 # Remove all duplicate lines and removes trailing spaces before comparing: replaces the file
@@ -20,7 +41,14 @@ rmdl() {
     gnome-text-editor "$1"
 }
 
-## SED COMMANDS ##
+
+# ==============================================================================
+# FIND AND REPLACE
+# ==============================================================================
+
+# Usage: fsed [PATTERN REPLACEMENT]
+# Replaces a sed basic regular expression in every file directly inside the current folder.
+# A "/" in either argument is escaped, so paths work without manual quoting.
 fsed() {
     local answer pattern replacement
     local -a files=() matched=()
@@ -55,307 +83,178 @@ fsed() {
     sed -i -- "s/${pattern//\//\\/}/${replacement//\//\\/}/g" "${matched[@]}"
 }
 
-# REGEX COMMANDS
+mysed() {
+  # Check for help flag when passed as the only argument
+  if [[ "$#" -eq 1 ]] && { [[ "$1" == "--help" ]] || [[ "$1" == "-h" ]]; }; then
+    echo "Usage: mysed 'search_pattern' 'replacement' 'ext1;ext2;...'"
+    echo ""
+    echo "This function recursively finds files with the specified extensions and"
+    echo "performs an in-place substitution of all occurrences of search_pattern"
+    echo "with replacement using sed."
+    echo ""
+    echo "Example:"
+    echo "  mysed 'https://old-site\\.example\\.com' 'https://new-site.example.com/' 'ts;tsx;js'"
+    return 0
+  fi
+
+  if [[ "$#" -ne 3 ]]; then
+    echo "Usage: mysed 'search_pattern' 'replacement' 'ext1;ext2;...'"
+    return 1
+  fi
+
+  local search="$1"
+  local replace="$2"
+  local extList="$3"
+  local i ext
+  local -a exts
+
+  # Convert the semicolon-separated list to an array.
+  IFS=';' read -r -a exts <<< "$extList"
+
+  # Build the find command parameters dynamically.
+  local -a find_args=(.)
+  find_args+=(-type f)
+
+  # Begin the grouped file extension tests.
+  find_args+=( \( )
+  for i in "${!exts[@]}"; do
+    # Trim any whitespace in the extension in case it exists.
+    ext="${exts[$i]//[[:space:]]/}"
+    find_args+=(-name "*.${ext}")
+    if [[ "$i" -lt $(( ${#exts[@]} - 1 )) ]]; then
+      find_args+=(-o)
+    fi
+  done
+  find_args+=( \) )
+
+  # Append the sed command to replace all matches in place.
+  find_args+=(-exec sed -i "s|${search}|${replace}|g" {} +)
+
+  # Execute the find command.
+  find "${find_args[@]}"
+}
+
+rpt() {
+  # usage text
+  local usage="Usage: rpt <find_text> <replace_text> <ext1;ext2;...> [exclude1;exclude2;...]
+
+  Quickly find-and-replace across multiple file extensions.
+
+  Arguments:
+    find_text        The literal (or regex) text to search for
+    replace_text     The text to replace it with (use '' for deletion)
+    ext1;ext2;...    Semicolon-separated list of file extensions (no leading dot)
+    exclude1;...     (Optional) Semicolon-separated list of path patterns to skip
+
+  Examples:
+    # strip all 'foo' in .js/.ts but skip node_modules and dist
+    rpt 'foo' '' 'js;ts' 'node_modules;dist'
+
+    # rename 'oldName'→'newName' in .py
+    rpt 'oldName' 'newName' 'py'
+  "
+
+  # show help
+  if [[ "$1" == "-h" || "$1" == "--help" ]]; then
+    printf "%s\n" "$usage"
+    return 0
+  fi
+
+  # need at least 3 args
+  if [[ $# -lt 3 ]]; then
+    printf "Error: too few arguments.\n\n%s\n" "$usage" >&2
+    return 1
+  fi
+
+  local find_text="$1"
+  local replace_text="$2"
+  local ext_list="$3"
+  local exclude_list="${4:-}"
+  local ext file
+  local -a excludes exts
+
+  # build exclude regex if provided
+  local exclude_regex=""
+  if [[ -n "$exclude_list" ]]; then
+    IFS=';' read -ra excludes <<< "$exclude_list"
+    exclude_regex=$(printf "%s|" "${excludes[@]}")
+    exclude_regex=${exclude_regex%|}
+  fi
+
+  # split extensions
+  IFS=';' read -ra exts <<< "$ext_list"
+
+  # run replace
+  for ext in "${exts[@]}"; do
+    find . -type f -name "*.${ext}" \
+      | {
+          if [[ -n "$exclude_regex" ]]; then
+            grep -Ev "$exclude_regex"
+          else
+            cat
+          fi
+        } \
+      | while IFS= read -r file; do
+          sed -i "s/${find_text}/${replace_text}/g" "$file"
+        done
+  done
+}
+
+# Usage: rm_curly FILE...
+# Rewrites ${name} as $name only where the next character cannot extend the name, so
+# ${name}_suffix, ${10} and every other brace are left untouched.
+rm_curly() {
+    local file status=0
+
+    for file in "$@"; do
+        if [[ -f "$file" ]]; then
+            if perl -i -pe 's/\$\{([A-Za-z_][A-Za-z0-9_]*|[0-9])\}(?![A-Za-z0-9_])/\$$1/g' -- "$file"; then
+                printf 'Modified file: %s\n' "$file"
+            else
+                status=1
+            fi
+        else
+            printf 'File not found: %s\n' "$file" >&2
+            status=1
+        fi
+    done
+    return "$status"
+}
+
+# Usage: bvar [FILE]
+# Shows the effect of rewriting $name and $1 as ${name} and ${1}, then optionally applies it.
 bvar() {
-    local choice fname fname_tmp
-    clear
+    local choice fname="${1-}"
+    local -a expressions=(-e "s/\\\$([A-Za-z_][A-Za-z0-9_]*)/\${\\1}/g" -e "s/\\\$([0-9])/\${\\1}/g")
 
-    if [[ -z "$1" ]]; then
-        read -rp "Please enter the file path: " fname
-        fname_tmp="$fname"
-    else
-        fname="$1"
-        fname_tmp="$fname"
+    if [[ -z "$fname" ]]; then
+        read -r -p "Please enter the file path: " fname || return 1
+    fi
+    if [[ ! -f "$fname" ]]; then
+        printf 'File not found: %s\n' "$fname" >&2
+        return 1
     fi
 
-    if [[ -f "$fname" ]]; then
-        fname+=".txt"
-        mv "${fname_tmp}" "$fname"
+    if sed -E "${expressions[@]}" -- "$fname" | diff -u --label "$fname" --label "$fname (braced)" -- "$fname" -; then
+        printf 'No unbraced variables found.\n'
+        return 0
     fi
 
-    sed -e "s/\(\$\)\([A-Za-z0-9\_]*\)/\1{\2}/g" -e "s/\(\$\)\({}\)/\1/g" -e "s/\(\$\)\({}\)\({\)/\1\3/g" "$fname"
-
-    printf "%s\n\n%s\n%s\n\n" \
+    printf "\n%s\n\n%s\n%s\n\n" \
         "Do you want to permanently change this file?" \
         "[1] Yes" \
         "[2] Exit"
-    read -rp "Your choices are ( 1 or 2): " choice
-    clear
+    read -r -p "Your choices are (1 or 2): " choice || return 1
     case "$choice" in
-        1)
-                sed -i -e "s/\(\$\)\([A-Za-z0-9\_]*\)/\1{\2}/g" -i -e "s/\(\$\)\({}\)/\1/g" -i -e "s/\(\$\)\({}\)\({\)/\1\3/g" "$fname"
-                mv "$fname" "${fname_tmp}"
-                clear
-                cat < "${fname_tmp}"
-                ;;
-        2)
-                mv "$fname" "${fname_tmp}"
-                return 0
-                ;;
-        *)
-                unset choice
-                bvar "${fname_tmp}"
-                ;;
+        1) sed -E -i "${expressions[@]}" -- "$fname" ;;
+        *) return 0 ;;
     esac
 }
 
-rm_curly() {
-    local content file transform_string
-    # FUNCTION TO TRANSFORM THE STRING
-    transform_string() {
-        content=$(cat "$1")
-        echo "${content//\$\{/\$}" | sed "s/\}//g"
-    }
 
-    # LOOP OVER EACH ARGUMENT
-    for file in "$@"; do
-        if [[ -f "$file" ]]; then
-            # PERFORM THE TRANSFORMATION AND OVERWRITE THE FILE
-            transform_string "$file" > "$file.tmp"
-            mv "$file.tmp" "$file"
-            echo "Modified file: $file"
-        else
-            echo "File not found: $file"
-        fi
-    done
-}
-
-# Install colordiff package
-cdiff() {
-    colordiff "$1" "$2"
-}
-
-# COPY ANY TEXT. DOES NOT NEED TO BE IN QUOTES
-# EXAMPLE: ct This is so cool
-# OUTPUT WHEN PASTED: This is so cool
-# USAGE: cp <file name here>
-cc() {
-    local pipe
-    if [[ -z "$*" ]]; then
-        echo
-        echo "The command syntax is shown below"
-        echo "cc INPUT"
-        echo "Example: cc $PWD"
-        echo
-        return 1
-    else
-        pipe="$*"
-    fi
-    echo "$pipe" | xclip -i -rmlastnl -selection clipboard
-}
-
-# COPY A FILE"S FULL PATH
-# USAGE: cp <file name here>
-cfp() {
-    local pipe
-    if [[ -z "$*" ]]; then
-        clear
-        echo "The command syntax is shown below"
-        echo "cfp INPUT"
-        echo "Example: cfp $PWD"
-        echo
-        return 1
-    else
-        pipe="$*"
-    fi
-
-    readlink -fn "$pipe" | xclip -i -selection clipboard
-    clear
-}
-
-# COPY THE CONTENT OF A FILE
-# USAGE: cf <file name here>
-cfc() {
-    clear
-
-    if [[ -z "$1" ]]; then
-        clear
-        echo "The command syntax is shown below"
-        echo "cfc INPUT"
-        echo "Example: cfc $PWD"
-        echo
-        return 1
-    else
-        xclip -i -rmlastnl -select clipboard < "$1"
-    fi
-}
-
-# Search for string in files
-findtext() {
-  # Initialize flag variables and the search pattern
-  local whole_word=0
-  local case_exact=0
-  local pattern=""
-
-  # Iterate over all arguments
-  for arg in "$@"; do
-    case "$arg" in
-      -w|--word)
-        whole_word=1
-        ;;
-      -c|--case|-e|--exact)
-        case_exact=1
-        ;;
-      -*)
-        # If an unknown option is encountered, warn the user.
-        echo "Unknown option: $arg"
-        echo "Usage: findtext [options] \"<search string>\""
-        return 1
-        ;;
-      *)
-        # The first non-option argument is the search pattern
-        if [[ -z "$pattern" ]]; then
-          pattern="$arg"
-        else
-          echo "Unexpected argument: $arg"
-          echo "Usage: findtext [options] \"<search string>\""
-          return 1
-        fi
-        ;;
-    esac
-  done
-
-  # Make sure a pattern was provided
-  if [[ -z "$pattern" ]]; then
-    echo "Usage: findtext [options] \"<search string>\""
-    return 1
-  fi
-
-  # Clear the terminal screen
-  clear
-
-  # Set up the basic grep arguments.
-  # -rn: search recursively and show line numbers.
-  # --color=always: highlight matches.
-  local args=( "-rn" "--color=always" )
-
-  # By default, search is case-insensitive unless a case-exact flag is given.
-  if [[ $case_exact -eq 0 ]]; then
-    args+=( "-i" )
-  fi
-
-  # If whole-word matching is enabled, add the -w flag.
-  if [[ $whole_word -eq 1 ]]; then
-    args+=( "-w" )
-  fi
-
-  local ext exts
-  # Specify file extensions to search: ts, tsx, and js.
-  local ext_list="ts;tsx;js;py"
-  IFS=';' read -ra exts <<< "$ext_list"
-  for ext in "${exts[@]}"; do
-    args+=( "--include=*.$ext" )
-  done
-
-  # Append the search pattern and the current directory.
-  args+=( "$pattern" "." )
-
-  # Execute grep with the constructed arguments,
-  # then filter out unwanted directories (node_modules, dist, disabled).
-  grep "${args[@]}" | grep -Ev 'node_modules/|dist/|disabled/'
-}
-
-# BATCAT COMMANDS
-# `type -P` returns the on-disk binary path, ignoring this function shadow
-bat() {
-    if type -P bat &>/dev/null; then
-        command bat "$@"
-    else
-        echo "Installing bat now."
-        sudo pacman -S --noconfirm bat
-    fi
-}
-
-batn() {
-    if type -P bat &>/dev/null; then
-        command bat -n "$@"
-    else
-        echo "Installing bat now."
-        sudo pacman -S --noconfirm bat
-    fi
-}
-
-# Recursively search for a string, with optional extension filter and path exclusion
-sst() {
-  local usage="Usage: sst [--case] <search_pattern> \
-[avoid_patterns separated by ';'] \
-[extensions separated by ';'] \
-[exclude_patterns separated by ';']
-
-Quickly search files, excluding certain lines and paths.
-
-Options:
-  --case          Case-sensitive match (default is case-insensitive).
-  -h, --help      Show this help and exit.
-
-Arguments:
-  search_pattern      Text (or regex) to find.
-  avoid_patterns      (Optional) Semicolon list of strings; any result line containing these is dropped.
-  extensions          (Optional) Semicolon list of extensions to include, e.g. 'ts;js;py'.
-  exclude_patterns    (Optional) Semicolon list of path substrings to skip files/dirs."
-
-  # Help
-  if [[ "$1" == "-h" || "$1" == "--help" ]]; then
-    printf "%s\n" "$usage"; return 0
-  fi
-
-  # Case flag?
-  local case_sensitive=false
-  if [[ "$1" == "--case" ]]; then
-    case_sensitive=true
-    shift
-  fi
-
-  # Must have at least a pattern
-  if [[ $# -lt 1 ]]; then
-    printf "Error: missing <search_pattern>.\n\n%s\n" "$usage" >&2
-    return 1
-  fi
-
-  local pattern="$1"; shift
-  local avoid_str="$1"; shift || true
-  local extensions="$1"; shift || true
-  local exclude_str="$1"; shift || true
-
-  # Build grep args
-  local args=( -rn --color=always )
-
-  # default to case-insensitive unless --case passed
-  if ! $case_sensitive; then
-    args+=( -i )
-  fi
-
-  # always whole-word match
-  args+=( -w )
-
-  # Include only specified extensions
-  if [[ -n "$extensions" ]]; then
-    IFS=';' read -ra exts <<< "$extensions"
-    for e in "${exts[@]}"; do
-      args+=( --include="*.$e" )
-    done
-  fi
-
-  # Exclude paths
-  if [[ -n "$exclude_str" ]]; then
-    IFS=';' read -ra excls <<< "$exclude_str"
-    for x in "${excls[@]}"; do
-      args+=( --exclude="*${x}*" --exclude-dir="*${x}*" )
-    done
-  fi
-
-  # Run grep, then drop any lines containing avoid_patterns
-  if [[ -n "$avoid_str" ]]; then
-    IFS=';' read -ra avoids <<< "$avoid_str"
-    local vopts=( -vF )
-    for a in "${avoids[@]}"; do
-      vopts+=( -e "$a" )
-    done
-    grep "${args[@]}" -- "$pattern" | grep "${vopts[@]}"
-  else
-    grep "${args[@]}" -- "$pattern"
-  fi
-}
+# ==============================================================================
+# SEARCH
+# ==============================================================================
 
 ripgrep() {
   # --- 1. Pre-flight Checks ---
@@ -397,19 +296,8 @@ ripgrep() {
 # Alias to pass both arguments
 alias _rg='ripgrep'
 
-dedupe_lines() {
-    awk '!seen[$0]++' "$1"
-}
-
-dedupe_consecutive_lines() {
-    awk 'f!=$0{print;f=$0}' "$1"
-}
-
-dedupe_trimmed_file() {
-    perl -i -lne "s/\s*$//; print if ! \$x{\$_}++" "$1" || return
-    gnome-text-editor "$1" &>/dev/null &
-}
-
+# ripgrep_search - A versatile ripgrep function for recursive pattern matching
+# Usage: ripgrep_search [options] pattern1 [pattern2 ...]
 ripgrep_search() {
     local arg pattern
     local -a rg_options=() patterns=()
@@ -504,4 +392,210 @@ HELP
     done
 }
 
+# Alias for quick access
 alias rgs='ripgrep_search'
+
+# Search for string in files
+findtext() {
+  # Initialize flag variables and the search pattern
+  local whole_word=0
+  local case_exact=0
+  local pattern=""
+
+  # Iterate over all arguments
+  for arg in "$@"; do
+    case "$arg" in
+      -w|--word)
+        whole_word=1
+        ;;
+      -c|--case|-e|--exact)
+        case_exact=1
+        ;;
+      -*)
+        # If an unknown option is encountered, warn the user.
+        echo "Unknown option: $arg"
+        echo "Usage: findtext [options] \"<search string>\""
+        return 1
+        ;;
+      *)
+        # The first non-option argument is the search pattern
+        if [[ -z "$pattern" ]]; then
+          pattern="$arg"
+        else
+          echo "Unexpected argument: $arg"
+          echo "Usage: findtext [options] \"<search string>\""
+          return 1
+        fi
+        ;;
+    esac
+  done
+
+  # Make sure a pattern was provided
+  if [[ -z "$pattern" ]]; then
+    echo "Usage: findtext [options] \"<search string>\""
+    return 1
+  fi
+
+  # Clear the terminal screen
+  clear
+
+  # Set up the basic grep arguments.
+  # -rn: search recursively and show line numbers.
+  # --color=always: highlight matches.
+  local args=( "-rn" "--color=always" )
+
+  # By default, search is case-insensitive unless a case-exact flag is given.
+  if [[ $case_exact -eq 0 ]]; then
+    args+=( "-i" )
+  fi
+
+  # If whole-word matching is enabled, add the -w flag.
+  if [[ $whole_word -eq 1 ]]; then
+    args+=( "-w" )
+  fi
+
+  local ext exts
+  # Specify file extensions to search: ts, tsx, and js.
+  local ext_list="ts;tsx;js;py"
+  IFS=';' read -ra exts <<< "$ext_list"
+  for ext in "${exts[@]}"; do
+    args+=( "--include=*.$ext" )
+  done
+
+  # Append the search pattern and the current directory.
+  args+=( "$pattern" "." )
+
+  # Execute grep with the constructed arguments,
+  # then filter out unwanted directories (node_modules, dist, disabled).
+  grep "${args[@]}" | grep -Ev 'node_modules/|dist/|disabled/'
+}
+
+# Recursively search for a string, with optional extension filter and path exclusion
+sst() {
+  local usage="Usage: sst [--case] <search_pattern> \
+[avoid_patterns separated by ';'] \
+[extensions separated by ';'] \
+[exclude_patterns separated by ';']
+
+Quickly search files, excluding certain lines and paths.
+
+Options:
+  --case          Case-sensitive match (default is case-insensitive).
+  -h, --help      Show this help and exit.
+
+Arguments:
+  search_pattern      Text (or regex) to find.
+  avoid_patterns      (Optional) Semicolon list of strings; any result line containing these is dropped.
+  extensions          (Optional) Semicolon list of extensions to include, e.g. 'ts;js;py'.
+  exclude_patterns    (Optional) Semicolon list of path substrings to skip files/dirs."
+
+  # Help
+  if [[ "$1" == "-h" || "$1" == "--help" ]]; then
+    printf "%s\n" "$usage"; return 0
+  fi
+
+  # Case flag?
+  local case_sensitive=false
+  if [[ "$1" == "--case" ]]; then
+    case_sensitive=true
+    shift
+  fi
+
+  # Must have at least a pattern
+  if [[ $# -lt 1 ]]; then
+    printf "Error: missing <search_pattern>.\n\n%s\n" "$usage" >&2
+    return 1
+  fi
+
+  local pattern="$1"; shift
+  local avoid_str="$1"; shift || true
+  local extensions="$1"; shift || true
+  local exclude_str="$1"; shift || true
+
+  # Build grep args
+  local args=( -rn --color=always )
+
+  # default to case-insensitive unless --case passed
+  if ! $case_sensitive; then
+    args+=( -i )
+  fi
+
+  # always whole-word match
+  args+=( -w )
+
+  # Include only specified extensions
+  if [[ -n "$extensions" ]]; then
+    IFS=';' read -ra exts <<< "$extensions"
+    for e in "${exts[@]}"; do
+      args+=( --include="*.$e" )
+    done
+  fi
+
+  # Exclude paths
+  if [[ -n "$exclude_str" ]]; then
+    IFS=';' read -ra excls <<< "$exclude_str"
+    for x in "${excls[@]}"; do
+      args+=( --exclude="*${x}*" --exclude-dir="*${x}*" )
+    done
+  fi
+
+  # Run grep, then drop any lines containing avoid_patterns
+  if [[ -n "$avoid_str" ]]; then
+    IFS=';' read -ra avoids <<< "$avoid_str"
+    local vopts=( -vF )
+    for a in "${avoids[@]}"; do
+      vopts+=( -e "$a" )
+    done
+    grep "${args[@]}" -- "$pattern" | grep "${vopts[@]}"
+  else
+    grep "${args[@]}" -- "$pattern"
+  fi
+}
+
+find_any() {
+  local dirs=(./src/frontend ./src/backend)
+  # 1) find standalone "any" in TS/TSX
+  # 2) feed into awk for filtering and colouring
+  grep -RIn --color=never '\bany\b' "${dirs[@]}" --exclude-dir=node_modules --include='*.ts' --include='*.tsx' | awk -F: '
+  {
+    file=$1; line=$2
+    # Rebuild the code text (fields 3..end)
+    rest = substr($0, length(file)+length(line)+3)
+
+    # Find positions of "//" comment and the first "any"
+    cpos = match(rest, /\/\//)
+    apos = match(rest, /\bany\b/)
+
+    # If "any" is inside a comment, skip it
+    if (cpos && apos > cpos) {
+      next
+    }
+
+    # Highlight "any" in bold red
+    gsub(/\bany\b/, "\033[31;1m&\033[0m", rest)
+
+    # Print file:line:code with colours
+    printf("\033[34m%s\033[0m:\033[33m%s\033[0m:%s\n",
+           file, line, rest)
+  }
+  '
+}
+
+
+# ==============================================================================
+# VIEW AND COMPARE
+# ==============================================================================
+
+# `type -P` returns the on-disk binary path, ignoring this function shadow
+bat() {
+    if type -P bat &>/dev/null; then
+        command bat "$@"
+    else
+        echo "Installing bat now."
+        sudo pacman -S --noconfirm bat
+    fi
+}
+
+batn() {
+    bat -n "$@"
+}

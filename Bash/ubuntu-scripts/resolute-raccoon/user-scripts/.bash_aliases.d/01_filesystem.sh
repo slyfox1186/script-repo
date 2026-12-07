@@ -1,14 +1,63 @@
 #!/usr/bin/env bash
+#
+# 01_filesystem.sh
+#
+# Filesystem navigation, directory listings, file management,
+# directory bookmarks, and directory trees.
+#
+
+# ==============================================================================
+# TERMINAL & DIRECTORY LISTINGS
+# ==============================================================================
 
 alias c='clear'
+alias cl='clear && ls'
+
 alias ls='ls -1AFhv --color=auto --group-directories-first'
-alias cl='clear; ls'
+alias ld='ls -ld -- */ 2>/dev/null'
 alias dir='dir --color=auto'
 alias vdir='vdir --color=auto'
-alias cd..='cd ../; cl'
-alias cd...='cd ../..; cl'
-alias cd....='cd ../../..; cl'
-alias cd.....='cd ../../../..; cl'
-alias cdd='pushd ~/Downloads; cl'
-alias cde='pushd ~/Desktop; cl'
-alias cdt='pushd ~/tmp; cl'
+
+
+# ==============================================================================
+# DIRECTORY NAVIGATION
+# ==============================================================================
+
+# Navigate upward through parent directories.
+alias cd..='cd .. && cl'
+alias cd...='cd ../.. && cl'
+alias cd....='cd ../../.. && cl'
+alias cd.....='cd ../../../.. && cl'
+
+
+# ==============================================================================
+# DIRECTORY BOOKMARKS
+# ==============================================================================
+
+# Personal & system directories
+# ------------------------------------------------------------------------------
+alias cdd='pushd ~/Downloads && cl'
+alias cdt='pushd ~/tmp && cl'
+alias cde='pushd /etc && cl'
+
+# AI development tools
+# ------------------------------------------------------------------------------
+alias cdclaude='pushd ~/.claude && cl'
+alias cdcodex='pushd ~/.codex && cl'
+
+
+# ==============================================================================
+# FILE & DIRECTORY MANAGEMENT
+# ==============================================================================
+
+alias mkdir='mkdir -p'                    # Create missing parent directories
+alias rm='rm -I --preserve-root'          # Guard against dangerous deletions
+
+
+# ==============================================================================
+# DIRECTORY TREE
+# ==============================================================================
+
+alias tree1='tree -L 1'                   # Display one level
+alias tree2='tree -L 2'                   # Display two levels
+alias tree3='tree -L 3'                   # Display three levels

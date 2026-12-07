@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
+#
 # 02_network.sh
-# Edits SSH settings, checks connectivity and ports, and toggles the VPN.
+#
+# Connectivity checks, open ports, and the NordVPN connection.
+#
 
-# SSH control (Arch uses systemd; the unit is sshd.service)
-alias nsshd='c; sudo nano /etc/ssh/sshd_config; cl'
+# ==============================================================================
+# CONNECTIVITY & PORTS
+# ==============================================================================
 
-# Network status and monitoring
-alias ping='c; ping -c 10 -s 3'
-alias ports='c; sudo ss -tulanp'
+alias ping100='clear; ping -c 100'
+alias ports='clear; sudo ss -tulanp'
 
-# NordVPN
+
+# ==============================================================================
+# NORDVPN
+# ==============================================================================
+
 alias vpn_on='nordvpn connect'
 alias vpn_off='nordvpn disconnect'
-

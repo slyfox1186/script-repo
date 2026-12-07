@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
-# SSH Key and Permission Functions
+#
+# 10_security.sh
+#
+# Creates SSH keys, fixes key permissions, and reports on the firewall.
+#
 
-## SSH-KEYGEN ##
+# ==============================================================================
+# SSH KEYS
+# ==============================================================================
 
 # Create a new SSH key pair in ~/.ssh. ssh-keygen asks for the passphrase itself, so it is
 # never echoed to the screen or visible in the process list.
@@ -44,7 +50,7 @@ new_key() {
         return 1
     fi
 
-    install -d -m 700 -- "$HOME/.ssh" || return
+    command install -d -m 700 -- "$HOME/.ssh" || return
     ssh-keygen "${keygen_args[@]}" -C "$comment" -f "$key_path" || return
     printf '\nPrivate key: %s\nPublic key:  %s.pub\n\n' "$key_path" "$key_path"
     cat -- "$key_path.pub"
@@ -81,7 +87,7 @@ keytopub() {
 
     read -r -p "Allow this key to log in to $USER on this machine? [y/N] " answer || return 1
     [[ $answer == [yY] || $answer == [yY][eE][sS] ]] || return 0
-    install -d -m 700 -- "$HOME/.ssh" || return
+    command install -d -m 700 -- "$HOME/.ssh" || return
     if [[ -f "$authorized" ]] && grep -qF -- "$(cut -d' ' -f1,2 <<< "$pub_line")" "$authorized"; then
         printf 'The key is already in %s\n' "$authorized"
         return 0
@@ -93,7 +99,6 @@ keytopub() {
     printf 'Added the key to %s\n' "$authorized"
 }
 
-## FIX USER FOLDER PERMISSIONS up = user permissions
 # Public keys stay readable; every other file in ~/.ssh and ~/.gnupg becomes private to you.
 fix_up() {
     local file status=0
@@ -115,7 +120,10 @@ fix_up() {
     return "$status"
 }
 
-## FIREWALL ##
+
+# ==============================================================================
+# FIREWALL
+# ==============================================================================
 
 # Show whether ufw is running and what it has blocked today. Uses the loader's shared colors.
 fwa() {

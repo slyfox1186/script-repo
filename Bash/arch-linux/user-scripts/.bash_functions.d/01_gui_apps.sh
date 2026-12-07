@@ -1,102 +1,108 @@
 #!/usr/bin/env bash
+#
 # 01_gui_apps.sh
-# Launches desktop apps and refreshes desktop icons.
+#
+# Launches text editors, browsers and Nautilus, and refreshes desktop caches.
+#
 
-## WHEN LAUNCHING CERTAIN PROGRAMS FROM THE TERMINAL, SUPPRESS ANY WARNING MESSAGES ##
+# ==============================================================================
+# TEXT EDITORS
+# ==============================================================================
+
 gedit() {
     command gedit "$@" &>/dev/null
 }
 
+# Edit root-owned files through sudoedit so the editor itself never runs as root.
 geds() {
-    sudo -Hu root "$(command -v gedit)" "$@" &>/dev/null
+    SUDO_EDITOR='gedit -w' sudoedit -- "$@"
 }
 
 gted() {
-    [[ ! -e /usr/bin/gted ]] && sudo ln -s /usr/bin/gnome-text-editor /usr/bin/gted
     command gnome-text-editor "$@" &>/dev/null
 }
 
 gteds() {
-    [[ ! -e /usr/bin/gted ]] && sudo ln -s /usr/bin/gnome-text-editor /usr/bin/gted
-    sudo -Hu root "$(command -v gnome-text-editor)" "$@" &>/dev/null
+    SUDO_EDITOR='gnome-text-editor --standalone' sudoedit -- "$@"
+}
+
+
+# ==============================================================================
+# BROWSERS
+# ==============================================================================
+
+# Usage: gch [URL]
+gch() {
+    local url="${1-}"
+    if [[ -z "$url" ]]; then
+        read -r -p "Enter a URL: " url || return 1
+    fi
+    nohup google-chrome "$url" &>/dev/null &
 }
 
 # Open a browser and search the string passed to the function
 www() {
-    local browser input keyword url urlRegex
-    if [[ "$#" -eq 0 ]]; then
+    local browser input url
+    local url_regex='^(https?://)?[a-z0-9]+([.-][a-z0-9]+)*\.[a-z]{2,63}(:[0-9]{1,5})?(/.*)?$'
+
+    if (($# == 0)); then
         echo "Usage: www <url or keywords>"
         return 1
     fi
+    input="$*"
 
-    # Regex to check if the input is a valid URL
-    urlRegex='^(https?://)?[a-z0-9]+([\-\.]{1}[a-z0-9]+)*\.[a-z]{2,5}(:[0-9]{1,5})?(/.*)?$'
-
-    # Join all arguments to form the input
-    input="${*}"
-
-    # Check if the system is WSL and set the appropriate browser executable
-    if [[ $(grep -i "microsoft" /proc/version) ]]; then
-        browser="/c/Program Files/Google/Chrome Beta/Application/chrome.exe"
+    if grep -qi microsoft /proc/version; then
+        browser="/mnt/c/Program Files/Google/Chrome/Application/chrome.exe"
         if [[ ! -f "$browser" ]]; then
             echo "No supported WSL browsers found."
             return 1
         fi
     else
-        if command -v chrome &>/dev/null; then
-            browser="chrome"
-        elif command -v firefox &>/dev/null; then
-            browser="firefox"
-        elif command -v chromium &>/dev/null; then
-            browser="chromium"
-        elif command -v firefox-esr &>/dev/null; then
-            browser="firefox-esr"
-        else
+        for browser in google-chrome chrome firefox chromium firefox-esr ''; do
+            [[ -n $browser ]] && command -v "$browser" &>/dev/null && break
+        done
+        if [[ -z $browser ]]; then
             echo "No supported Native Linux browsers found."
             return 1
         fi
     fi
 
-    # Determine if input is a URL or a search query
-    if [[ $input =~ $urlRegex ]]; then
-        # If it is a URL, open it directly
+    if [[ ${input,,} =~ $url_regex ]]; then
         url=$input
-        # Ensure the URL starts with http:// or https://
-        [[ $url =~ ^https?:// ]] || url="http://$url"
-        "$browser" --new-tab "$url"
+        [[ $url =~ ^https?:// ]] || url="https://$url"
     else
-        # If it is not a URL, search Google
-        keyword="${input// /+}"
-        "$browser" --new-tab "https://www.google.com/search?q=$keyword"
+        url="https://www.google.com/search?q=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote_plus(sys.argv[1]))' "$input")" || return 1
     fi
+    nohup "$browser" --new-tab "$url" &>/dev/null &
 }
 
-# Google Chrome function
-function gc {
-    local url
-    if [[ -n "$1" ]]; then
-        nohup google-chrome "$1"
-    else
-        read -rp "Enter a URL: " url
-        nohup google-chrome "$url" 2>&1
-    fi
-}
 
-## NAUTILUS COMMANDS
+# ==============================================================================
+# NAUTILUS
+# ==============================================================================
+
 nopen() {
-    nohup nautilus -w "$1" &>/dev/null &
-    return
+    nohup nautilus -w "${1:-.}" &>/dev/null &
 }
 
+# Restart Nautilus for this user and reopen the current directory.
 tkan() {
     local parent_dir=$PWD
-    sudo killall -9 nautilus
+    nautilus -q &>/dev/null
     sleep 1
     nohup nautilus -w "$parent_dir" &>/dev/null &
-    return
 }
 
-## UPDATE ICON CACHE ##
+
+# ==============================================================================
+# THUMBNAIL AND ICON CACHES
+# ==============================================================================
+
+rftn() {
+    rm -rf -- "$HOME/.cache/thumbnails"
+    echo "Thumbnail cache cleared."
+}
+
 update_icons() {
     local pkg pkgs
     pkgs=(gtk-update-icon-cache hicolor-icon-theme)

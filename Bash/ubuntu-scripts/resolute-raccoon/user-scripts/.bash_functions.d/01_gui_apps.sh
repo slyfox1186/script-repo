@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# GUI Application Functions
+#
+# 01_gui_apps.sh
+#
+# Launches text editors, browsers and Nautilus, and refreshes desktop caches.
+#
 
-## WHEN LAUNCHING CERTAIN PROGRAMS FROM THE TERMINAL, SUPPRESS ANY WARNING MESSAGES ##
+# ==============================================================================
+# TEXT EDITORS
+# ==============================================================================
+
 gedit() {
     command gedit "$@" &>/dev/null
-}
-
-gted() {
-    command gnome-text-editor "$@" &>/dev/null
 }
 
 # Edit root-owned files through sudoedit so the editor itself never runs as root.
@@ -15,9 +18,18 @@ geds() {
     SUDO_EDITOR='gedit -w' sudoedit -- "$@"
 }
 
+gted() {
+    command gnome-text-editor "$@" &>/dev/null
+}
+
 gteds() {
     SUDO_EDITOR='gnome-text-editor --standalone' sudoedit -- "$@"
 }
+
+
+# ==============================================================================
+# BROWSERS
+# ==============================================================================
 
 # Usage: gch [URL]
 gch() {
@@ -26,19 +38,6 @@ gch() {
         read -r -p "Enter a URL: " url || return 1
     fi
     nohup google-chrome "$url" &>/dev/null &
-}
-
-## NAUTILUS COMMANDS
-nopen() {
-    nohup nautilus -w "${1:-.}" &>/dev/null &
-}
-
-# Restart Nautilus for this user and reopen the current directory.
-tkan() {
-    local parent_dir=$PWD
-    nautilus -q &>/dev/null
-    sleep 1
-    nohup nautilus -w "$parent_dir" &>/dev/null &
 }
 
 # Open a browser and search the string passed to the function
@@ -77,13 +76,33 @@ www() {
     nohup "$browser" --new-tab "$url" &>/dev/null &
 }
 
-## Refresh thumbnail cache
+
+# ==============================================================================
+# NAUTILUS
+# ==============================================================================
+
+nopen() {
+    nohup nautilus -w "${1:-.}" &>/dev/null &
+}
+
+# Restart Nautilus for this user and reopen the current directory.
+tkan() {
+    local parent_dir=$PWD
+    nautilus -q &>/dev/null
+    sleep 1
+    nohup nautilus -w "$parent_dir" &>/dev/null &
+}
+
+
+# ==============================================================================
+# THUMBNAIL AND ICON CACHES
+# ==============================================================================
+
 rftn() {
     rm -rf -- "$HOME/.cache/thumbnails"
     echo "Thumbnail cache cleared."
 }
 
-## UPDATE ICON CACHE ##
 update_icons() {
     local pkg
     local -a missing=()

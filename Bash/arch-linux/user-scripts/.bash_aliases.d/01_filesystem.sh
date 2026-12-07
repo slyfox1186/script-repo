@@ -1,31 +1,67 @@
 #!/usr/bin/env bash
+#
 # 01_filesystem.sh
-# Lists directories and provides navigation and directory creation shortcuts.
+#
+# Filesystem navigation, directory listings, file management,
+# directory bookmarks, and directory trees.
+#
 
-# Directory listing and navigation
-alias ls='ls -1AhFSv --color=always --group-directories-first'
+# ==============================================================================
+# TERMINAL & DIRECTORY LISTINGS
+# ==============================================================================
+
 alias c='clear'
-alias cl='c; ls'
-alias cls='c'
-alias dir='dir --color=always'
-alias vdir='vdir --color=always'
-alias dir_size='clear; ncdu -q'
+alias cl='clear && ls'
 
-# Change directory shortcuts
-alias cdd='pushd ~/Downloads/; cl'
-alias cde='pushd ~/Desktop/; cl'
-alias cdetc='pushd /etc/; cl'
-alias cdf='pushd ~/Documents/; cl'
-alias cdp='pushd ~/Pictures/; cl'
-alias cdt='pushd ~/tmp/; cl'
-alias cdv='pushd ~/Videos/; cl'
-alias cd.='cd ..'
-alias cd..='cd ..'
-alias cd...='cd ..'
-alias cd2='cd ../..'
-alias cd3='cd ../../..'
-alias cd4='cd ../../../..'
-alias cd5='cd ../../../../..'
+alias ls='ls -1AFhv --color=auto --group-directories-first'
+alias ld='ls -ld -- */ 2>/dev/null'
+alias dir='dir --color=auto'
+alias vdir='vdir --color=auto'
 
-# Directory and file creation
-alias mkdir='mkdir -p'
+
+# ==============================================================================
+# DIRECTORY NAVIGATION
+# ==============================================================================
+
+# Navigate upward through parent directories.
+alias cd..='cd .. && cl'
+alias cd...='cd ../.. && cl'
+alias cd....='cd ../../.. && cl'
+alias cd.....='cd ../../../.. && cl'
+
+
+# ==============================================================================
+# DIRECTORY BOOKMARKS
+# ==============================================================================
+
+# Personal & system directories
+# ------------------------------------------------------------------------------
+alias cdd='pushd ~/Downloads && cl'
+alias cdt='pushd ~/tmp && cl'
+alias cde='pushd /etc && cl'
+
+# AI development tools
+# ------------------------------------------------------------------------------
+alias cdclaude='pushd ~/.claude && cl'
+alias cdcodex='pushd ~/.codex && cl'
+
+# Application projects
+# ------------------------------------------------------------------------------
+alias cdg='pushd ~/tmp/thatsgemma && cl'
+
+
+# ==============================================================================
+# FILE & DIRECTORY MANAGEMENT
+# ==============================================================================
+
+alias mkdir='mkdir -p'                    # Create missing parent directories
+alias rm='rm -I --preserve-root'          # Guard against dangerous deletions
+
+
+# ==============================================================================
+# DIRECTORY TREE
+# ==============================================================================
+
+alias tree1='tree -L 1'                   # Display one level
+alias tree2='tree -L 2'                   # Display two levels
+alias tree3='tree -L 3'                   # Display three levels

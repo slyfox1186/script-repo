@@ -1,23 +1,37 @@
 #!/usr/bin/env bash
+#
 # 04_system_control.sh
-# Provides session and power controls, process signals, and hardware monitoring.
+#
+# Session and power control, process signals, and hardware monitoring.
+#
 
-# System shutdown/reboot commands
+# ==============================================================================
+# SESSION
+# ==============================================================================
+
 alias logout='gnome-session-quit --no-prompt'
-# alias poweroff='sudo systemctl poweroff -i'
+
+# ==============================================================================
+# POWER
+# ==============================================================================
+
 alias shutdown='sudo systemctl poweroff -i'
-# alias shutdown='sudo shutdown -h now'
 alias reboot='sudo systemctl reboot -i'
 alias rebootu='sudo systemctl reboot --firmware-setup'
 
-# Process and resource monitoring
-alias kill='sudo kill -9'
-alias killall='sudo killall -9'
 
-# Temperature and system monitoring
-alias wgpu='watch nvidia-smi'
-alias wmem='watch free -m'
-alias wtemp='watch sensors'
+# ==============================================================================
+# PROCESSES
+# ==============================================================================
 
-# Grub customizer
-alias gc='sudo grub-customizer'
+alias k9='sudo kill -9'
+alias ka9='sudo killall -9'
+
+
+# ==============================================================================
+# HARDWARE MONITORING
+# ==============================================================================
+
+alias wgpu='watch -n 0.5 nvidia-smi'
+alias wmem='watch -n 0.5 free -m'
+alias wtemp='watch -n 0.5 sensors'

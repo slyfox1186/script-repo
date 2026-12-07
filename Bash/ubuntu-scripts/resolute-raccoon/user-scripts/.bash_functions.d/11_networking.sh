@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
-# Networking and Download Functions
+#
+# 11_networking.sh
+#
+# Downloads files and checks addresses and ports.
+#
 
-## ARIA2 COMMANDS ##
+# ==============================================================================
+# DOWNLOADS
+# ==============================================================================
 
 # Start the aria2 daemon in the background.
 aria2_on() {
@@ -21,38 +27,222 @@ aria2_off() {
     killall aria2c
 }
 
-myip() {
-    echo "LAN: $(ip route get 1.2.3.4 | awk '{ for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit } }')"
-    echo "WAN: $(curl -fsS "https://checkip.amazonaws.com")"
-}
+aria2_download() {
+    local output_path="" url="" user_agent="" rc=""
 
-# Print the current Windows Chrome user agent and its shell assignment.
-getua() {
-    local version ua request_ua=${USER_AGENT:-}
+    if [[ -z "${USER_AGENT:-}" ]]; then
+        printf 'Error: USER_AGENT is not set (it is exported in ~/.bashrc)\n' >&2
+        return 1
+    fi
+    user_agent="$USER_AGENT"
 
-    if [[ -z $request_ua ]]; then
-        request_ua=$(bash -ic 'printf "%s" "$USER_AGENT"' 2>/dev/null) || return 1
-        if [[ -z $request_ua ]]; then
-            printf 'Error: USER_AGENT is unset.\n' >&2
+    while (( $# > 0 )); do
+        case "$1" in
+            -o)
+                if [[ -z "${2:-}" || "${2:0:1}" == "-" ]]; then
+                    printf 'Error: -o requires a path argument\n' >&2
+                    printf 'Usage: aria2_download -o <output_path> <URL>\n' >&2
+                    return 1
+                fi
+                output_path="$2"
+                shift 2
+                ;;
+            -o*)
+                output_path="${1#-o}"
+                shift
+                ;;
+            -h|--help)
+                printf 'Usage: aria2_download -o <output_path> <URL>\n'
+                printf '  -o <path>   Output file (relative or absolute). Required.\n'
+                printf '  <URL>       Source URL. Required.\n'
+                printf '  Existing output files are overwritten; partial downloads restart.\n'
+                return 0
+                ;;
+            --)
+                shift
+                if [[ -z "$url" && $# -gt 0 ]]; then
+                    url="$1"
+                    shift
+                fi
+                ;;
+            -*)
+                printf 'Error: unknown option: %s\n' "$1" >&2
+                printf 'Usage: aria2_download -o <output_path> <URL>\n' >&2
+                return 1
+                ;;
+            *)
+                if [[ -z "$url" ]]; then
+                    url="$1"
+                else
+                    printf 'Error: unexpected extra argument: %s\n' "$1" >&2
+                    printf 'Usage: aria2_download -o <output_path> <URL>\n' >&2
+                    return 1
+                fi
+                shift
+                ;;
+        esac
+    done
+
+    if [[ -z "$output_path" ]]; then
+        printf 'Error: missing required argument -o <output_path>\n' >&2
+        printf 'Usage: aria2_download -o <output_path> <URL>\n' >&2
+        return 1
+    fi
+
+    if [[ -z "$url" ]]; then
+        if [[ -t 0 ]]; then
+            # Paste-safe: input read here is never shell-parsed, so '&' in URLs is harmless
+            read -rep "Enter the URL: " url
+        fi
+        if [[ -z "$url" ]]; then
+            printf 'Error: missing required URL argument\n' >&2
+            printf 'Usage: aria2_download -o <output_path> <URL>\n' >&2
             return 1
         fi
     fi
 
-    version=$(
-        set -o pipefail
-        curl -fsS --connect-timeout 5 --max-time 15 --user-agent "$request_ua" \
-            'https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/stable/versions?order_by=version%20desc' |
-            jq -er '.versions[0].version | split(".")[0]'
-    ) || {
-        echo "Error: Unable to retrieve Chrome version." >&2
+    # Detect being launched as a background job: an unquoted URL containing '&'
+    # makes bash split the command there, backgrounding adl with a truncated URL.
+    local bg_job=0
+    if [[ -t 2 ]]; then
+        local self_pgid fg_pgid
+        self_pgid=$(ps -o pgid= -p "$BASHPID" 2>/dev/null | tr -d ' ')
+        fg_pgid=$(ps -o tpgid= -p "$BASHPID" 2>/dev/null | tr -d ' ')
+        if [[ -n "$self_pgid" && -n "$fg_pgid" && "$self_pgid" != "$fg_pgid" ]]; then
+            bg_job=1
+            printf '\nWARNING: adl is running as a BACKGROUND job.\n' >&2
+            printf 'Your URL likely contained an unquoted "&" and bash split the command there.\n' >&2
+            printf 'URL as received (possibly truncated): %s\n' "$url" >&2
+            printf 'Tip: wrap the URL in single quotes, or run plain "adl -o <file>" and paste the URL at the prompt.\n\n' >&2
+        fi
+    fi
+
+    if ! command -v aria2c >/dev/null 2>&1; then
+        printf 'Error: aria2c is not installed or not in PATH\n' >&2
         return 1
-    }
+    fi
 
-    [[ "$version" =~ ^[0-9]+$ ]] || return 1
+    local out_dir out_file
+    if [[ "$output_path" == */* ]]; then
+        out_dir="$(dirname -- "$output_path")"
+        out_file="$(basename -- "$output_path")"
+    else
+        out_dir="."
+        out_file="$output_path"
+    fi
 
-    ua="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version}.0.0.0 Safari/537.36"
+    if [[ ! -d "$out_dir" ]]; then
+        if ! mkdir -p -- "$out_dir"; then
+            printf 'Error: failed to create output directory: %s\n' "$out_dir" >&2
+            return 1
+        fi
+    fi
 
-    printf '%s\nUSER_AGENT="%s"\n' "$ua" "$ua"
+    local -a cookie_args=()
+    if [[ -f "$HOME/.aria2/cookies.txt" ]]; then
+        cookie_args=(--load-cookies="$HOME/.aria2/cookies.txt")
+    fi
+
+    clear
+
+    # Keep the original aggressive splitting settings for large single-file downloads.
+    # Removing the control file prevents aria2 from resuming despite allow-overwrite.
+    aria2c \
+        --no-conf=true \
+        "${cookie_args[@]}" \
+        --dir="$out_dir" \
+        --out="$out_file" \
+        --max-connection-per-server=16 \
+        --split=16 \
+        --min-split-size=1M \
+        --file-allocation=falloc \
+        --enable-mmap=true \
+        --disk-cache=64M \
+        --continue=false \
+        --max-tries=3 \
+        --retry-wait=10 \
+        --connect-timeout=30 \
+        --timeout=60 \
+        --max-file-not-found=3 \
+        --auto-file-renaming=false \
+        --allow-overwrite=true \
+        --remove-control-file=true \
+        --check-certificate=true \
+        --remote-time=true \
+        --summary-interval=0 \
+        --show-console-readout=true \
+        --console-log-level=warn \
+        --user-agent="$user_agent" \
+        -- "$url"
+
+    rc=$?
+
+    if (( bg_job )); then
+        printf '\n[adl] Background download finished (exit %d). Your prompt is free - press Enter.\n' "$rc" >&2
+    fi
+    return "$rc"
+}
+
+# Usage: adl FILENAME URL
+# Downloads URL with the aria2 configuration in ~/.aria2. A FILENAME without an extension
+# gets .mp4.
+adl() {
+    local file url
+
+    if (($# != 2)); then
+        echo "Error: Two arguments are required: output file and download URL"
+        return 1
+    fi
+    if ! command -v aria2c &>/dev/null; then
+        echo "aria2c is not installed. Install it with: sudo apt -y install aria2"
+        return 1
+    fi
+    if [[ ! -f "$HOME/.aria2/aria2.conf" ]]; then
+        echo "The aria2 configuration is missing: $HOME/.aria2/aria2.conf"
+        return 1
+    fi
+
+    file="$1"
+    url="$2"
+    [[ "${file##*/}" == *.* ]] || file+=".mp4"
+    aria2c --conf-path="$HOME/.aria2/aria2.conf" --out="$file" "$url"
+}
+
+padl() {
+    local clipboard output_file url
+    local -a args
+
+    # Get the clipboard contents (clipboard text is never shell-parsed, so URLs
+    # containing '&' or '?' are safe here - no quoting needed)
+    if [[ -n "$WAYLAND_DISPLAY" ]] && command -v wl-paste >/dev/null 2>&1; then
+        clipboard=$(wl-paste --no-newline 2>/dev/null)
+    elif command -v xclip >/dev/null 2>&1; then
+        clipboard=$(xclip -o -selection clipboard 2>/dev/null)
+    elif command -v pwsh.exe >/dev/null 2>&1; then
+        clipboard=$(pwsh.exe -Command "Get-Clipboard")
+    else
+        echo "Error: no clipboard tool found (need wl-paste, xclip, or pwsh.exe)"
+        return 1
+    fi
+
+    # Split the clipboard contents into an array using whitespace as the delimiter
+    IFS=' ' read -r -a args <<< "$clipboard"
+
+    # Check if the number of arguments is less than 2
+    if [[ ${#args[@]} -lt 2 ]]; then
+        echo "Error: Two arguments are required: output file and download URL"
+        echo "Clipboard should contain: <output_file> <url>"
+        return 1
+    fi
+
+    # Extract the first argument as the output file
+    output_file="${args[0]}"
+
+    # Extract the remaining arguments as the download URL and remove trailing whitespace
+    url=$(echo "${args[@]:1}" | tr -d '[:space:]')
+
+    # Call aria2_download with the output file and URL as separate arguments
+    aria2_download -o "$output_file" "$url"
 }
 
 dlnow() (
@@ -133,54 +323,26 @@ mywget() {
     fi
 }
 
-############
-## ARIA2C ##
-############
+# The master script download menu for github repository script-repo
+dlmaster() {
+    local script_path="/usr/local/bin/download-master.py"
+    local script_url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/download_master.py"
 
-# Usage: adl FILENAME URL
-# Downloads URL with the aria2 configuration in ~/.aria2. A FILENAME without an extension
-# gets .mp4.
-adl() {
-    local file url
-
-    if (($# != 2)); then
-        echo "Error: Two arguments are required: output file and download URL"
-        return 1
-    fi
-    if ! command -v aria2c &>/dev/null; then
-        echo "aria2c is not installed. Install it with: sudo apt -y install aria2"
-        return 1
-    fi
-    if [[ ! -f "$HOME/.aria2/aria2.conf" ]]; then
-        echo "The aria2 configuration is missing: $HOME/.aria2/aria2.conf"
-        return 1
+    # Check if the script exists
+    if [[ ! -f "$script_path" ]]; then
+        echo "The required script does not exist. Downloading now."
+        # Download the script
+        sudo wget --user-agent="${USER_AGENT:?USER_AGENT is not set}" --show-progress -cqO "$script_path" "$script_url"
+        # Set the owner to root and permissions to 755
+        sudo chown root:root "$script_path"
+        sudo chmod 755 "$script_path"
+        echo "The required script was successfully installed."
+        sleep 3
+        clear
     fi
 
-    file="$1"
-    url="$2"
-    [[ "${file##*/}" == *.* ]] || file+=".mp4"
-    aria2c --conf-path="$HOME/.aria2/aria2.conf" --out="$file" "$url"
-}
-
-padl() {
-    local clipboard
-    local -a args
-
-    if command -v xclip &>/dev/null; then
-        clipboard=$(xclip -o -selection clipboard) || return
-    elif command -v pwsh.exe &>/dev/null; then
-        clipboard=$(pwsh.exe -NoProfile -Command 'Get-Clipboard -Raw') || return
-    else
-        printf 'padl requires xclip (Linux) or pwsh.exe (Windows).\n' >&2
-        return 1
-    fi
-    clipboard=${clipboard//$'\r'/}
-    read -r -a args <<< "${clipboard//$'\n'/ }"
-    if ((${#args[@]} != 2)); then
-        printf 'Clipboard must contain: FILENAME URL (filename cannot contain spaces).\n' >&2
-        return 1
-    fi
-    adl "${args[0]}" "${args[1]}"
+    # Run the script
+    python3 "$script_path"
 }
 
 # Domain Lookup
@@ -213,6 +375,50 @@ dlu() {
     python3 "$script" "${domain_list[@]}"
 }
 
+
+# ==============================================================================
+# ADDRESSES AND PORTS
+# ==============================================================================
+
+my_ip() {
+    # Efficiently retrieve WAN (public) and LAN (local) IP addresses in Bash.
+    # Prioritizes DNS-based methods for WAN to reduce dependencies (e.g., no curl/wget needed if dig is available).
+    # Falls back to HTTP if DNS fails, with timeouts for reliability.
+    # Uses 'ip' for LAN to target the active outbound interface, avoiding deprecated 'ifconfig'.
+    # Handles errors and edge cases like no connectivity or multiple interfaces.
+
+    local wan_ip
+    # Try DNS query first (faster, no HTTP overhead; uses OpenDNS for reliability).
+    wan_ip=$(dig +short myip.opendns.com @resolver1.opendns.com 2>/dev/null)
+    if [[ -z "$wan_ip" ]]; then
+        # Fallback to HTTP with curl (common alternative service).
+        wan_ip=$(curl --user-agent "${USER_AGENT:?USER_AGENT is not set}" -s --max-time 5 ifconfig.me 2>/dev/null)
+    fi
+    if [[ -z "$wan_ip" ]]; then
+        wan_ip="Unavailable (no internet connectivity or resolution failure)"
+    fi
+
+    local lan_ip
+    # Get LAN IP from the source address of the default route (efficient for primary interface).
+    lan_ip=$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if ($i=="src") {print $(i+1); exit}}')
+    if [[ -z "$lan_ip" ]]; then
+        # Fallback: First global-scope IPv4 address (excludes loopback).
+        lan_ip=$(ip -4 addr show scope global 2>/dev/null | grep -oP '(?<=inet\s)\d+(\.\d+){3}' | head -n1)
+        if [[ -z "$lan_ip" ]]; then
+            lan_ip="Unavailable (no active interfaces found)"
+        fi
+    fi
+
+    # Structured output for easy parsing (e.g., by scripts) while remaining human-readable.
+    printf "WAN IP: %s\n" "$wan_ip"
+    printf "LAN IP: %s\n" "$lan_ip"
+}
+
+myip() {
+    echo "LAN: $(ip route get 1.2.3.4 | awk '{ for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit } }')"
+    echo "WAN: $(curl -fsS "https://checkip.amazonaws.com")"
+}
+
 # Usage: check_port [PORT]
 # Lists the processes listening on PORT and offers to stop them.
 check_port() {
@@ -240,6 +446,33 @@ check_port() {
     echo
     mapfile -t pids < <(printf '%s\n' "${pids[@]}" | sort -un)
     _terminate_pids --sudo "${pids[@]}"
+}
+
+kill_ports() {
+    local port pid
+    # Check if at least one port number is provided.
+    if [[ ${#} -eq 0 ]]; then
+        echo "Usage: kill_ports <port1> [port2] [port3] ..."
+        return 1
+    fi
+
+    # Loop through all the port numbers provided as arguments.
+    for port in "${@}"; do
+        echo "--> Checking for process on port: ${port}"
+
+        # Find the PID of the process using the specified port.
+        # The '-t' option for lsof outputs only the PID.
+        pid=$(lsof -t -i:"${port}" 2>/dev/null)
+
+        # Check if a PID was found.
+        if [[ -n "$pid" ]]; then
+            echo "    Process with PID ${pid} found on port ${port}. Terminating..."
+            kill -9 "$pid"
+            echo "    Process ${pid} terminated."
+        else
+            echo "    No process found running on port ${port}."
+        fi
+    done
 }
 
 port_manager() (
@@ -535,158 +768,124 @@ port_manager() (
     main "$@"
 )
 
-aria2_download() {
-    local output_path="" url="" user_agent="" rc=""
+# Quick port scanner
+port_scan() {
+    local target="${1:-localhost}"
+    local port_range="${2:-1-1000}"
 
-    if [[ -z "${USER_AGENT:-}" ]]; then
-        printf 'Error: USER_AGENT is not set (it is exported in ~/.bashrc)\n' >&2
-        return 1
-    fi
-    user_agent="$USER_AGENT"
+    echo "Scanning ports on $target"
+    echo "Port range: $port_range"
+    echo "=========================="
+    echo
 
-    while (( $# > 0 )); do
-        case "$1" in
-            -o)
-                if [[ -z "${2:-}" || "${2:0:1}" == "-" ]]; then
-                    printf 'Error: -o requires a path argument\n' >&2
-                    printf 'Usage: aria2_download -o <output_path> <URL>\n' >&2
-                    return 1
-                fi
-                output_path="$2"
-                shift 2
-                ;;
-            -o*)
-                output_path="${1#-o}"
-                shift
-                ;;
-            -h|--help)
-                printf 'Usage: aria2_download -o <output_path> <URL>\n'
-                printf '  -o <path>   Output file (relative or absolute). Required.\n'
-                printf '  <URL>       Source URL. Required.\n'
-                printf '  Existing output files are overwritten; partial downloads restart.\n'
-                return 0
-                ;;
-            --)
-                shift
-                if [[ -z "$url" && $# -gt 0 ]]; then
-                    url="$1"
-                    shift
-                fi
-                ;;
-            -*)
-                printf 'Error: unknown option: %s\n' "$1" >&2
-                printf 'Usage: aria2_download -o <output_path> <URL>\n' >&2
-                return 1
-                ;;
-            *)
-                if [[ -z "$url" ]]; then
-                    url="$1"
-                else
-                    printf 'Error: unexpected extra argument: %s\n' "$1" >&2
-                    printf 'Usage: aria2_download -o <output_path> <URL>\n' >&2
-                    return 1
-                fi
-                shift
-                ;;
-        esac
+    IFS='-' read -r start_port end_port <<< "$port_range"
+
+    for port in $(seq "$start_port" "$end_port"); do
+        if timeout 1 bash -c "echo >/dev/tcp/$target/$port" 2>/dev/null; then
+            echo "Port $port: OPEN"
+        fi
+    done 2>/dev/null
+
+    echo "Scan completed"
+}
+
+# Enhanced network information
+net_info() {
+    echo "Network Information"
+    echo "====================="
+    echo
+
+    # IP addresses
+    echo "IP ADDRESSES:"
+    ip addr show | awk '/inet / && !/127.0.0.1/ {
+        iface = $NF
+        ip = $2
+        printf "  %-10s %s\n", iface ":", ip
+    }'
+    echo
+
+    # Default gateway
+    echo "DEFAULT GATEWAY:"
+    ip route | awk '/default/ {printf "  Gateway: %s via %s\n", $3, $5}'
+    echo
+
+    # DNS servers
+    echo "DNS SERVERS:"
+    grep nameserver /etc/resolv.conf | awk '{printf "  DNS: %s\n", $2}'
+    echo
+
+    # Active connections
+    echo "ACTIVE CONNECTIONS:"
+    ss -tunH state established 2>/dev/null | wc -l | awk '{printf "  TCP connections: %s\n", $1}'
+
+    # Listening ports
+    echo
+    echo "LISTENING PORTS:"
+    ss -tlnpH 2>/dev/null | awk '{
+        n = split($4, addr, ":"); port = addr[n]
+        proc = ""
+        for (i = 6; i <= NF; i++) proc = proc (i > 6 ? " " : "") $i
+        printf "  Port %s: %s\n", port, (proc == "" ? "-" : proc)
+    }' | sort -n
+}
+
+# Network speed test (using curl)
+speed_test() {
+    echo "Network Speed Test"
+    echo "===================="
+    echo
+
+    # Test download speed
+    echo "Testing download speed..."
+    local download_url="http://speedtest.tele2.net/10MB.zip"
+    curl -o /dev/null -s -w "Download: %{speed_download} bytes/sec (%.2f KB/s)\n" "$download_url" | \
+    awk '{printf "Download: %.2f KB/s (%.2f Mbps)\n", $2/1024, ($2*8)/(1024*1024)}'
+
+    echo
+    echo "Testing connectivity..."
+
+    # Test connectivity to common sites
+    local sites=("google.com" "github.com" "stackoverflow.com")
+    for site in "${sites[@]}"; do
+        local response_time=$(ping -c 1 "$site" 2>/dev/null | awk -F'time=' 'NR==2{print $2}' | awk '{print $1}')
+        if [[ -n "$response_time" ]]; then
+            echo "  $site: ${response_time}ms"
+        else
+            echo "  $site: unreachable"
+        fi
     done
+}
 
-    if [[ -z "$output_path" ]]; then
-        printf 'Error: missing required argument -o <output_path>\n' >&2
-        printf 'Usage: aria2_download -o <output_path> <URL>\n' >&2
-        return 1
-    fi
 
-    if [[ -z "$url" ]]; then
-        if [[ -t 0 ]]; then
-            # Paste-safe: input read here is never shell-parsed, so '&' in URLs is harmless
-            read -rep "Enter the URL: " url
-        fi
-        if [[ -z "$url" ]]; then
-            printf 'Error: missing required URL argument\n' >&2
-            printf 'Usage: aria2_download -o <output_path> <URL>\n' >&2
+# ==============================================================================
+# USER AGENT
+# ==============================================================================
+
+# Print the current Windows Chrome user agent and its shell assignment.
+getua() {
+    local version ua request_ua=${USER_AGENT:-}
+
+    if [[ -z $request_ua ]]; then
+        request_ua=$(bash -ic 'printf "%s" "$USER_AGENT"' 2>/dev/null) || return 1
+        if [[ -z $request_ua ]]; then
+            printf 'Error: USER_AGENT is unset.\n' >&2
             return 1
         fi
     fi
 
-    # Detect being launched as a background job: an unquoted URL containing '&'
-    # makes bash split the command there, backgrounding adl with a truncated URL.
-    local bg_job=0
-    if [[ -t 2 ]]; then
-        local self_pgid fg_pgid
-        self_pgid=$(ps -o pgid= -p "$BASHPID" 2>/dev/null | tr -d ' ')
-        fg_pgid=$(ps -o tpgid= -p "$BASHPID" 2>/dev/null | tr -d ' ')
-        if [[ -n "$self_pgid" && -n "$fg_pgid" && "$self_pgid" != "$fg_pgid" ]]; then
-            bg_job=1
-            printf '\nWARNING: adl is running as a BACKGROUND job.\n' >&2
-            printf 'Your URL likely contained an unquoted "&" and bash split the command there.\n' >&2
-            printf 'URL as received (possibly truncated): %s\n' "$url" >&2
-            printf 'Tip: wrap the URL in single quotes, or run plain "adl -o <file>" and paste the URL at the prompt.\n\n' >&2
-        fi
-    fi
-
-    if ! command -v aria2c >/dev/null 2>&1; then
-        printf 'Error: aria2c is not installed or not in PATH\n' >&2
+    version=$(
+        set -o pipefail
+        curl -fsS --connect-timeout 5 --max-time 15 --user-agent "$request_ua" \
+            'https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/stable/versions?order_by=version%20desc' |
+            jq -er '.versions[0].version | split(".")[0]'
+    ) || {
+        echo "Error: Unable to retrieve Chrome version." >&2
         return 1
-    fi
+    }
 
-    local out_dir out_file
-    if [[ "$output_path" == */* ]]; then
-        out_dir="$(dirname -- "$output_path")"
-        out_file="$(basename -- "$output_path")"
-    else
-        out_dir="."
-        out_file="$output_path"
-    fi
+    [[ "$version" =~ ^[0-9]+$ ]] || return 1
 
-    if [[ ! -d "$out_dir" ]]; then
-        if ! mkdir -p -- "$out_dir"; then
-            printf 'Error: failed to create output directory: %s\n' "$out_dir" >&2
-            return 1
-        fi
-    fi
+    ua="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version}.0.0.0 Safari/537.36"
 
-    local -a cookie_args=()
-    if [[ -f "$HOME/.aria2/cookies.txt" ]]; then
-        cookie_args=(--load-cookies="$HOME/.aria2/cookies.txt")
-    fi
-
-    clear
-
-    # Keep the original aggressive splitting settings for large single-file downloads.
-    # Removing the control file prevents aria2 from resuming despite allow-overwrite.
-    aria2c \
-        --no-conf=true \
-        "${cookie_args[@]}" \
-        --dir="$out_dir" \
-        --out="$out_file" \
-        --max-connection-per-server=16 \
-        --split=16 \
-        --min-split-size=1M \
-        --file-allocation=falloc \
-        --enable-mmap=true \
-        --disk-cache=64M \
-        --continue=false \
-        --max-tries=3 \
-        --retry-wait=10 \
-        --connect-timeout=30 \
-        --timeout=60 \
-        --max-file-not-found=3 \
-        --auto-file-renaming=false \
-        --allow-overwrite=true \
-        --remove-control-file=true \
-        --check-certificate=true \
-        --remote-time=true \
-        --summary-interval=0 \
-        --show-console-readout=true \
-        --console-log-level=warn \
-        --user-agent="$user_agent" \
-        -- "$url"
-
-    rc=$?
-
-    if (( bg_job )); then
-        printf '\n[adl] Background download finished (exit %d). Your prompt is free - press Enter.\n' "$rc" >&2
-    fi
-    return "$rc"
+    printf '%s\nUSER_AGENT="%s"\n' "$ua" "$ua"
 }

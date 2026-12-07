@@ -2,10 +2,11 @@
 
 `~/.bash_functions` is the loader for this directory. `.bashrc` sources it once, after `.bash_aliases`.
 
-- The loader disables alias expansion while the function files are parsed, exports the shared ANSI colors, sources every first-level `*.sh` file in filename order, then restores the caller's alias-expansion setting.
-- Each numbered file groups functions by type: `01_gui_apps.sh`, `02_filesystem.sh`, `03_text_processing.sh`, `04_compression.sh`, `05_package_management.sh`, `06_system_admin.sh`, `07_process_management.sh`, `08_dev_tools.sh`, `09_file_analysis.sh`, `10_security.sh`, `11_networking.sh`, `12_multimedia.sh`, `13_ai_tools.sh`, `14_utilities.sh`. Nested helpers stay inside their parent function.
+- The loader disables alias expansion while the function files are parsed, sets the shared ANSI colors (`BLUE`, `CYAN`, `GREEN`, `RED`, `YELLOW`, `NC`), sources every first-level `*.sh` file in filename order, then restores the caller's alias-expansion setting.
+- Each numbered file groups functions by type, with a banner over each group: `01_gui_apps.sh`, `02_filesystem.sh`, `03_text_processing.sh`, `04_compression.sh`, `05_package_management.sh`, `06_system_admin.sh`, `07_process_management.sh`, `08_dev_tools.sh`, `09_file_analysis.sh`, `10_security.sh`, `11_networking.sh`, `12_multimedia.sh`, `13_ai_tools.sh`, `14_utilities.sh`. Nested helpers stay inside their parent function.
 - Functions resolve each other when called, not when loaded, so a function may call one defined in a later file.
-- `.bashrc` sources `startup/pip.sh` and `startup/reminders.sh` explicitly because the loader only reads first-level files. The pyenv wrapper `startup/pyenv.sh` was removed on 2026-11-14 along with pyenv's shell setup: pyenv had no Python versions installed, and Conda provides every environment.
+- `.bashrc` sources `startup/pip.sh` and `startup/reminders.sh` explicitly because the loader only reads first-level files.
+- This is the Ubuntu (apt) copy. `update`, `list`, `listd`, `bat`, `update_icons` and `c_cmake` use apt here, and `05_package_management.sh` holds the apt helpers.
 
 To reload the functions in the current terminal:
 
@@ -84,10 +85,4 @@ Useful changes:
 `fwa` (in `10_security.sh`, added 2026-12-05) shows whether ufw is running and what it blocked
 today, from `journalctl -k -g "UFW BLOCK" --since today`: the attempt count, the top sources
 with protocol and port, and the five latest. It ends with "No issues." or, when ufw is off, an
-issue line and exit code 1. The Arch version is in `08_security.sh`.
-
-The `llms` alias runs `llm_status` to show recent and running outside-model
-jobs from local records. `ccs` runs and filters a project's TypeScript
-type-check script. `aria2_download -o FILE URL` accepts the desktop
-download syntax. The `adl FILENAME URL` command uses this server's aria2
-configuration.
+issue line and exit code 1. The Arch version is the same.

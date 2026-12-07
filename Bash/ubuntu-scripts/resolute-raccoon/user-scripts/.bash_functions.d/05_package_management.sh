@@ -1,32 +1,13 @@
 #!/usr/bin/env bash
-# APT and DPKG Package Management Functions
+#
+# 05_package_management.sh
+#
+# Installs, updates, searches, repairs and lists system packages.
+#
 
-# Usage: dl_apt PACKAGE
-# Downloads PACKAGE and its complete dependency closure into ./PACKAGE-debs, for installing on
-# a machine without network access. Resolving against an empty dpkg status makes APT include
-# dependencies that are already installed here.
-dl_apt() {
-    local package="${1-}" empty_status target
-    local -a urls
-
-    if [[ -z "$package" ]]; then
-        printf 'Usage: dl_apt PACKAGE\n' >&2
-        return 1
-    fi
-
-    empty_status=$(mktemp) || return
-    mapfile -t urls < <(apt-get -o Dir::State::status="$empty_status" --print-uris -qq install -- "$package" | cut -d"'" -f2)
-    rm -f -- "$empty_status"
-    if ((${#urls[@]} == 0)); then
-        printf 'APT found nothing to download for: %s\n' "$package" >&2
-        return 1
-    fi
-
-    target="$PWD/$package-debs"
-    mkdir -p -- "$target" || return
-    wget --show-progress -cq -P "$target" -- "${urls[@]}" || return
-    printf '%d package files saved in %s\n' "${#urls[@]}" "$target"
-}
+# ==============================================================================
+# INSTALL AND UPDATE
+# ==============================================================================
 
 # Update OS, then confirm the upgrade did not leave the box in a state that only
 # breaks at the next boot. apt exits 0 for both failures that `health` guards.
@@ -45,69 +26,10 @@ update() {
     health
 }
 
-showlist() {
-    sudo apt list --upgradable
-}
 
-# Post-upgrade sanity check. Safe to run on its own at any time. Catches:
-#   - new kernels that get installed but never actually booted
-#   - an NVIDIA userspace upgrade that leaves no matching kernel module behind,
-#     which kills the GPU at the next boot without apt reporting anything
-health() {
-    local running newest rc=0
-    local -a kernels
-    running=$(uname -r)
-
-    # A glob lists kernel directories without depending on `ls` formatting. It matches version
-    # directories only: linux-modules-nvidia-* also installs /lib/modules/kernel.
-    kernels=(/lib/modules/[0-9]*/)
-    kernels=("${kernels[@]%/}")
-    kernels=("${kernels[@]##*/}")
-    if [[ ${kernels[0]} == "[0-9]*" ]]; then
-        newest=$running
-    else
-        newest=$(printf '%s\n' "${kernels[@]}" | sort -V | tail -n1)
-    fi
-
-    if ! command dpkg -s linux-generic &>/dev/null; then
-        echo -e "${RED}Kernel: linux-generic is not installed - no new kernels will arrive.${NC}"
-        echo "  Fix: sudo apt -y install linux-generic"
-        rc=1
-    elif [[ $running != "$newest" ]]; then
-        echo -e "${YELLOW}Kernel: running $running but $newest is installed. Reboot to use it.${NC}"
-        rc=1
-    fi
-
-    if command grep -qs 0x10de /sys/bus/pci/devices/*/vendor; then
-        # DKMS builds land in updates/dkms; Ubuntu's prebuilt signed modules live under kernel/.
-        if [[ -z $(find "/lib/modules/$newest" -name 'nvidia.ko*' -print -quit 2>/dev/null) ]]; then
-            echo -e "${RED}GPU: no NVIDIA kernel module built for $newest.${NC}"
-            echo "  Fix: sudo apt -y install nvidia-driver-620-open linux-modules-nvidia-620-open-generic && sudo reboot"
-            rc=1
-        elif ! nvidia-smi &> /dev/null; then
-            echo -e "${YELLOW}GPU: NVIDIA module built but not loaded. Reboot to activate it.${NC}"
-            rc=1
-        fi
-    fi
-
-    ((rc)) || echo -e "${GREEN}OK: running newest kernel ($running); nothing needs attention.${NC}"
-    return $rc
-}
-
-# Fix broken APT packages
-fix() {
-    local retry_configuration=false
-
-    # Missing dependencies can prevent configuration until APT repairs them.
-    if ! sudo dpkg --configure -a; then
-        retry_configuration=true
-        printf 'Package configuration failed; attempting dependency repair.\n' >&2
-    fi
-    sudo apt --fix-broken -y install || return
-    if [[ "$retry_configuration" == true ]]; then
-        sudo dpkg --configure -a || return
-    fi
-}
+# ==============================================================================
+# SEARCH
+# ==============================================================================
 
 list() {
     local param
@@ -131,27 +53,24 @@ listd() {
     apt list -- "*$param*-dev*" 2>/dev/null | awk -F'/' '{print $1}' | sort -fuV
 }
 
-# Use dpkg to search for all apt packages by passing a name to the function
-function dl() {
-    local input="$1"
 
-    if [[ -z "$input" ]]; then
-        read -r -p "Enter the string to search: " input
+# ==============================================================================
+# REPAIR
+# ==============================================================================
+
+# Fix broken APT packages
+fix() {
+    local retry_configuration=false
+
+    # Missing dependencies can prevent configuration until APT repairs them.
+    if ! sudo dpkg --configure -a; then
+        retry_configuration=true
+        printf 'Package configuration failed; attempting dependency repair.\n' >&2
     fi
-
-    echo "Searching installed packages for: $input"
-    dpkg -l | grep "$input"
-}
-
-dL() {
-    local input="$1"
-
-    if [[ -z "$input" ]]; then
-        read -r -p "Enter the string to search: " input
+    sudo apt --fix-broken -y install || return
+    if [[ "$retry_configuration" == true ]]; then
+        sudo dpkg --configure -a || return
     fi
-
-    echo "Searching installed packages for: $input"
-    dpkg -L "$input"
 }
 
 # Usage: fix_key NAME.gpg URL
@@ -200,22 +119,174 @@ fix_key() {
     printf 'Add signed-by=/etc/apt/keyrings/%s to the matching repository entry.\n' "$file"
 }
 
-# DPKG COMMANDS #
+# Shows which processes hold the APT and dpkg locks and offers to stop the APT front ends.
+# dpkg itself is never signalled: interrupting it mid-write leaves packages half-installed.
+tkapt() {
+    local pid
+    local -a dpkg_pids=() frontends=() holders=() others=()
+    local -a locks=(/var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock /var/cache/apt/archives/lock)
 
-## Show all installed packages
+    mapfile -t holders < <(sudo fuser -- "${locks[@]}" 2>/dev/null | tr -s ' ' '\n' | grep -E '^[0-9]+$' | sort -un)
+    if ((${#holders[@]} == 0)); then
+        printf 'No process holds the APT or dpkg locks.\n'
+        return 0
+    fi
+
+    for pid in "${holders[@]}"; do
+        case "$(ps -o comm= -p "$pid")" in
+            dpkg*) dpkg_pids+=("$pid") ;;
+            apt|apt-get|aptitude|unattended-upgr*|packagekitd) frontends+=("$pid") ;;
+            *) others+=("$pid") ;;
+        esac
+    done
+
+    if ((${#dpkg_pids[@]})); then
+        printf 'dpkg is running and must be left to finish:\n'
+        ps -o pid=,user=,args= -p "$(IFS=,; printf '%s' "${dpkg_pids[*]}")"
+    fi
+    if ((${#others[@]})); then
+        printf 'Other lock holders, left untouched:\n'
+        ps -o pid=,user=,args= -p "$(IFS=,; printf '%s' "${others[*]}")"
+    fi
+    if ((${#frontends[@]})); then
+        printf 'APT front ends holding the locks:\n'
+        _terminate_pids --sudo "${frontends[@]}" || return
+        printf "Run 'fix' to finish any interrupted package configuration.\n"
+    fi
+    ((${#dpkg_pids[@]} == 0))
+}
+
+
+# ==============================================================================
+# DOWNLOAD PACKAGES
+# ==============================================================================
+
+# Use dpkg to search for all apt packages by passing a name to the function
+function dl() {
+    local input="$1"
+
+    if [[ -z "$input" ]]; then
+        read -r -p "Enter the string to search: " input
+    fi
+
+    echo "Searching installed packages for: $input"
+    dpkg -l | grep "$input"
+}
+
+dL() {
+    local input="$1"
+
+    if [[ -z "$input" ]]; then
+        read -r -p "Enter the string to search: " input
+    fi
+
+    echo "Searching installed packages for: $input"
+    dpkg -L "$input"
+}
+
+# Usage: dl_apt PACKAGE
+# Downloads PACKAGE and its complete dependency closure into ./PACKAGE-debs, for installing on
+# a machine without network access. Resolving against an empty dpkg status makes APT include
+# dependencies that are already installed here.
+dl_apt() {
+    local package="${1-}" empty_status target
+    local -a urls
+
+    if [[ -z "$package" ]]; then
+        printf 'Usage: dl_apt PACKAGE\n' >&2
+        return 1
+    fi
+
+    empty_status=$(mktemp) || return
+    mapfile -t urls < <(apt-get -o Dir::State::status="$empty_status" --print-uris -qq install -- "$package" | cut -d"'" -f2)
+    rm -f -- "$empty_status"
+    if ((${#urls[@]} == 0)); then
+        printf 'APT found nothing to download for: %s\n' "$package" >&2
+        return 1
+    fi
+
+    target="$PWD/$package-debs"
+    mkdir -p -- "$target" || return
+    wget --show-progress -cq -P "$target" -- "${urls[@]}" || return
+    printf '%d package files saved in %s\n' "${#urls[@]}" "$target"
+}
+
+rm_deb() {
+    local fname
+
+    if [[ -n "$1" ]]; then
+        sudo dpkg -r "$(dpkg -f "$1" Package)"
+    else
+        read -r -p "Please enter the Debian FILE name: " fname
+        clear
+        sudo dpkg -r "$(dpkg -f "$fname" Package)"
+    fi
+}
+
+
+# ==============================================================================
+# INVENTORY
+# ==============================================================================
+
+# Post-upgrade sanity check. Safe to run on its own at any time. Catches:
+#   - new kernels that get installed but never actually booted
+#   - an NVIDIA userspace upgrade that leaves no matching kernel module behind,
+#     which kills the GPU at the next boot without apt reporting anything
+health() {
+    local running newest rc=0
+    local -a kernels
+    running=$(uname -r)
+
+    # A glob lists kernel directories without depending on `ls` formatting. It matches version
+    # directories only: linux-modules-nvidia-* also installs /lib/modules/kernel.
+    kernels=(/lib/modules/[0-9]*/)
+    kernels=("${kernels[@]%/}")
+    kernels=("${kernels[@]##*/}")
+    if [[ ${kernels[0]} == "[0-9]*" ]]; then
+        newest=$running
+    else
+        newest=$(printf '%s\n' "${kernels[@]}" | sort -V | tail -n1)
+    fi
+
+    if ! command dpkg -s linux-generic &>/dev/null; then
+        echo -e "${RED}Kernel: linux-generic is not installed - no new kernels will arrive.${NC}"
+        echo "  Fix: sudo apt -y install linux-generic"
+        rc=1
+    elif [[ $running != "$newest" ]]; then
+        echo -e "${YELLOW}Kernel: running $running but $newest is installed. Reboot to use it.${NC}"
+        rc=1
+    fi
+
+    if command grep -qs 0x10de /sys/bus/pci/devices/*/vendor; then
+        # DKMS builds land in updates/dkms; Ubuntu's prebuilt signed modules live under kernel/.
+        if [[ -z $(find "/lib/modules/$newest" -name 'nvidia.ko*' -print -quit 2>/dev/null) ]]; then
+            echo -e "${RED}GPU: no NVIDIA kernel module built for $newest.${NC}"
+            echo "  Fix: sudo apt -y install nvidia-driver-620-open linux-modules-nvidia-620-open-generic && sudo reboot"
+            rc=1
+        elif ! nvidia-smi &> /dev/null; then
+            echo -e "${YELLOW}GPU: NVIDIA module built but not loaded. Reboot to activate it.${NC}"
+            rc=1
+        fi
+    fi
+
+    ((rc)) || echo -e "${GREEN}OK: running newest kernel ($running); nothing needs attention.${NC}"
+    return $rc
+}
+
+showlist() {
+    sudo apt list --upgradable
+}
+
 showpkgs() {
     mkdir -p -- "$HOME/tmp" || return
     dpkg --get-selections | grep -v deinstall > "$HOME/tmp/packages.list"
     gnome-text-editor "$HOME/tmp/packages.list"
 }
 
-# Pipe all development packages names to file
-save_apt_dev() {
-    apt-cache search dev | grep '\-dev' | cut -d " " -f1 | sort > dev-packages.list
-    gnome-text-editor dev-packages.list
+list_pkgs() {
+    dpkg-query -Wf '${Package;-40}${Priority}\n' | sort -b -k2,2 -k1,1
 }
 
-## LIST PPA REPOS
 # Prints an add-apt-repository command for every enabled binary repository, read from both
 # one-line .list files and deb822 .sources files.
 list_ppa() {
@@ -263,63 +334,17 @@ list_ppa() {
     done
 }
 
-## LIST INSTALLED PACKAGES BY ORDER OF IMPORTANCE
-list_pkgs() {
-    dpkg-query -Wf '${Package;-40}${Priority}\n' | sort -b -k2,2 -k1,1
+# Pipe all development packages names to file
+save_apt_dev() {
+    apt-cache search dev | grep '\-dev' | cut -d " " -f1 | sort > dev-packages.list
+    gnome-text-editor dev-packages.list
 }
 
-## UNINSTALL DEBIAN FILES ##
-rm_deb() {
-    local fname
 
-    if [[ -n "$1" ]]; then
-        sudo dpkg -r "$(dpkg -f "$1" Package)"
-    else
-        read -r -p "Please enter the Debian FILE name: " fname
-        clear
-        sudo dpkg -r "$(dpkg -f "$fname" Package)"
-    fi
-}
+# ==============================================================================
+# NVIDIA
+# ==============================================================================
 
-## APT LOCK HOLDERS ##
-# Shows which processes hold the APT and dpkg locks and offers to stop the APT front ends.
-# dpkg itself is never signalled: interrupting it mid-write leaves packages half-installed.
-tkapt() {
-    local pid
-    local -a dpkg_pids=() frontends=() holders=() others=()
-    local -a locks=(/var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock /var/cache/apt/archives/lock)
-
-    mapfile -t holders < <(sudo fuser -- "${locks[@]}" 2>/dev/null | tr -s ' ' '\n' | grep -E '^[0-9]+$' | sort -un)
-    if ((${#holders[@]} == 0)); then
-        printf 'No process holds the APT or dpkg locks.\n'
-        return 0
-    fi
-
-    for pid in "${holders[@]}"; do
-        case "$(ps -o comm= -p "$pid")" in
-            dpkg*) dpkg_pids+=("$pid") ;;
-            apt|apt-get|aptitude|unattended-upgr*|packagekitd) frontends+=("$pid") ;;
-            *) others+=("$pid") ;;
-        esac
-    done
-
-    if ((${#dpkg_pids[@]})); then
-        printf 'dpkg is running and must be left to finish:\n'
-        ps -o pid=,user=,args= -p "$(IFS=,; printf '%s' "${dpkg_pids[*]}")"
-    fi
-    if ((${#others[@]})); then
-        printf 'Other lock holders, left untouched:\n'
-        ps -o pid=,user=,args= -p "$(IFS=,; printf '%s' "${others[*]}")"
-    fi
-    if ((${#frontends[@]})); then
-        printf 'APT front ends holding the locks:\n'
-        _terminate_pids --sudo "${frontends[@]}" || return
-        printf "Run 'fix' to finish any interrupted package configuration.\n"
-    fi
-    ((${#dpkg_pids[@]} == 0))
-}
-
-## CUDA TOOLKIT ##
 cuda_purge() {
     local choice
 

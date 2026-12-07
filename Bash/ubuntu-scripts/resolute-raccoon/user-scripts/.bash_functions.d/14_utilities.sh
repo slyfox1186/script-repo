@@ -1,5 +1,579 @@
 #!/usr/bin/env bash
-# Shell Utility Functions
+#
+# 14_utilities.sh
+#
+# Lists these functions, reloads shell files, copies to the clipboard, and other small tools.
+#
+
+# ==============================================================================
+# FUNCTION HELP
+# ==============================================================================
+
+# Helper function to show category
+_show_category() {
+    local category="$1"
+    local bash_func_dir="$HOME/.bash_functions.d"
+
+    # Find the file matching the category
+    local _nullglob_state
+    _nullglob_state=$(shopt -p nullglob)
+    shopt -s nullglob
+    for script in "$bash_func_dir"/*.sh; do
+        local filename
+        filename=$(basename "$script")
+        if [[ "$filename" =~ $category ]] || [[ "${categories[$filename]}" =~ $category ]]; then
+            echo "Functions in $filename:"
+            echo
+
+            while IFS= read -r func_name; do
+                local desc="${func_descriptions[$func_name]:-Function: $func_name}"
+                printf "  %-20s %s\n" "$func_name" "$desc"
+            done < <(grep -oP '^(?:function\s+)?\s*[\w-]+\s*\(\)' "$script" | sed -E 's/^(function[[:space:]]+)?\s*([a-zA-Z0-9_-]+)\s*\(\)/\2/' | sort)
+
+            eval "$_nullglob_state"
+            return 0
+        fi
+    done
+    eval "$_nullglob_state"
+
+    echo "Category '$category' not found"
+}
+
+# Helper function to search functions
+_search_functions() {
+    local search_term="$1"
+    local bash_func_dir="$HOME/.bash_functions.d"
+    local found=0
+
+    local _nullglob_state
+    _nullglob_state=$(shopt -p nullglob)
+    shopt -s nullglob
+    for script in "$bash_func_dir"/*.sh; do
+        local filename
+        filename=$(basename "$script")
+
+        # Search function names
+        while IFS= read -r func_name; do
+            if [[ "$func_name" =~ $search_term ]]; then
+                local desc="${func_descriptions[$func_name]:-Function in $filename}"
+                printf "  %-20s %s\n" "$func_name" "$desc"
+                ((found++))
+            fi
+        done < <(grep -oP '^(?:function\s+)?\s*[\w-]+\s*\(\)' "$script" | sed -E 's/^(function[[:space:]]+)?\s*([a-zA-Z0-9_-]+)\s*\(\)/\2/')
+
+        # Search function content if function name doesn't match
+        if grep -q "$search_term" "$script" 2>/dev/null; then
+            while IFS= read -r func_name; do
+                if ! [[ "$func_name" =~ $search_term ]]; then
+                    local func_body
+                    func_body=$(sed -n "/^$func_name()/,/^}/p" "$script" 2>/dev/null)
+                    if [[ "$func_body" =~ $search_term ]]; then
+                        local desc="${func_descriptions[$func_name]:-Contains '$search_term' in $filename}"
+                        printf "  %-20s %s\n" "$func_name" "$desc"
+                        ((found++))
+                    fi
+                fi
+            done < <(grep -oP '^(?:function\s+)?\s*[\w-]+\s*\(\)' "$script" | sed -E 's/^(function[[:space:]]+)?\s*([a-zA-Z0-9_-]+)\s*\(\)/\2/')
+        fi
+    done
+    eval "$_nullglob_state"
+
+    if [[ $found -eq 0 ]]; then
+        echo "No functions found matching '$search_term'"
+    else
+        echo
+        echo "Found $found function(s) matching '$search_term'"
+    fi
+}
+
+# Enhanced function listing with categories, search, and better UX
+func_help() {
+    local search_term="$1"
+    local show_category="$2"
+    local show_definitions=""
+    local -A categories
+    local -A func_descriptions
+
+    # Function categories and descriptions
+    categories=(
+        ["01_gui_apps.sh"]="GUI Applications"
+        ["02_filesystem.sh"]="File System"
+        ["03_text_processing.sh"]="Text Processing"
+        ["04_compression.sh"]="Archives and Compression"
+        ["05_package_management.sh"]="Package Management"
+        ["06_system_admin.sh"]="System Administration"
+        ["07_process_management.sh"]="Process Management"
+        ["08_dev_tools.sh"]="Development Tools"
+        ["09_file_analysis.sh"]="File Analysis"
+        ["10_security.sh"]="Security"
+        ["11_networking.sh"]="Networking"
+        ["12_multimedia.sh"]="Multimedia"
+        ["13_ai_tools.sh"]="AI Tools"
+        ["14_utilities.sh"]="Utilities"
+    )
+
+    # Function descriptions (comprehensive list)
+    func_descriptions=(
+        # Master functions
+        ["func_help"]="Enhanced function discovery and help system"
+        ["func_search"]="Quick function search by term"
+        ["func_cat"]="Show functions by category"
+        ["func_list"]="List all available functions"
+        ["func_info"]="Detailed information about specific function"
+        ["func_stats"]="Statistics about function library"
+
+        # System monitoring & diagnostics
+        ["sys_monitor"]="Real-time system monitoring dashboard"
+        ["find_large"]="Find large files consuming disk space"
+        ["file_size"]="Line/word/byte counts for specific target files"
+        ["sys_cleanup"]="Comprehensive system cleanup"
+        ["sys_info"]="Advanced system information display"
+        ["perf_snapshot"]="System performance snapshot"
+        ["monitor_process"]="Monitor specific process in real-time"
+
+        # Backup & recovery
+        ["quick_backup"]="Quick file/directory backup utility"
+        ["list_backups"]="List all available backups"
+
+        # Network utilities
+        ["net_info"]="Enhanced network information display"
+        ["port_scan"]="Quick port scanner with range support"
+        ["speed_test"]="Network speed and connectivity test"
+
+        # Git utilities
+        ["git_status_all"]="Git status for all repositories in directory"
+        ["git_quick_commit"]="Quick git commit with auto-generated messages"
+        ["git_utils"]="Comprehensive git utility functions"
+
+        # Docker utilities
+        ["docker_cleanup"]="Enhanced Docker cleanup (containers, images, volumes)"
+        ["docker_manager"]="Interactive Docker container manager"
+
+        # Log analysis
+        ["analyze_logs"]="Analyze system logs for errors and patterns"
+        ["watch_log"]="Watch log files in real-time with color coding"
+
+        # Enhanced file operations
+        ["mf_enhanced"]="Enhanced file creation with templates"
+        ["mdir_enhanced"]="Smart directory creation with git init option"
+        ["ffind_enhanced"]="Advanced find with better features and UI"
+        ["search_files"]="Smart file search with content preview"
+
+        # Project management
+        ["create_project"]="Create new projects with templates (bash/python/node/html)"
+        ["proc_manager"]="Enhanced process management utility"
+
+        # Existing system utilities
+        ["sbrc"]="Refresh bash configuration and display directory"
+        ["fs_info"]="Display filesystem usage with color coding and options"
+        ["test_gcc"]="Test GCC compiler installation"
+        ["test_clang"]="Test Clang compiler installation"
+        ["sc"]="Shellcheck validation with enhanced output"
+        ["ffind"]="Safe find command with interactive prompts"
+        ["mf"]="Create file with proper permissions"
+        ["mdir"]="Create directory and navigate to it"
+        ["town"]="Take ownership of files/directories"
+        ["toa"]="Take ownership of all files in current directory"
+        ["fix_up"]="Fix user folder permissions (SSH, GPG)"
+        ["count_dir"]="Count files in directory (non-recursive)"
+        ["count_dirr"]="Count files in directory (recursive)"
+        ["countf"]="Count items in current folder"
+        ["rmd"]="Remove directory with confirmation"
+        ["rmf"]="Remove file with confirmation"
+        ["cpf"]="Copy file to ~/tmp with proper ownership"
+        ["mvf"]="Move file to ~/tmp with proper ownership"
+        ["ls_interactive"]="Interactive directory listing with sort options"
+
+        # Development tools
+        ["gcc_native"]="Check GCC native compilation settings"
+        ["c_cmake"]="CMake configuration with curses GUI"
+        ["pkg-config-path"]="Show pkg-config search paths"
+        ["show_rpath"]="Show binary runpath information"
+        ["pipu"]="Update all pip packages"
+
+        # Utility functions
+        ["rdvc"]="Reddit downvote calculator"
+        ["airules"]="AI helper rules for bash scripting"
+        ["script_repo"]="GitHub script repository installer menu"
+        ["rftn"]="Refresh thumbnail cache"
+    )
+
+    # Display usage if no arguments
+    if [[ $# -eq 0 ]]; then
+        echo "Function Help - Enhanced Bash Function Discovery"
+        echo "=================================================="
+        echo
+        echo "Usage: func_help [search_term] [category]"
+        echo
+        echo "Examples:"
+        echo "  func_help                    # Show all functions by category"
+        echo "  func_help git               # Search for functions containing 'git'"
+        echo "  func_help '' dev_tools      # Show all development tools"
+        echo "  func_help docker            # Search for docker-related functions"
+        echo
+        echo "Available categories:"
+        for file in "${!categories[@]}"; do
+            echo "  • ${categories[$file]}"
+        done
+        echo
+        echo "Quick shortcuts:"
+        echo "  • func_list          # Simple function list"
+        echo "  • func_search <term> # Quick search"
+        echo "  • func_cat <category># Show category"
+        return 0
+    fi
+
+    # Parse arguments
+    case "$1" in
+        -d|--definitions) show_definitions="true"; shift ;;
+    esac
+
+    # Header
+    echo "Bash Function Library"
+    echo "========================"
+    echo
+
+    # If searching for specific term
+    if [[ -n "$search_term" && "$search_term" != "''" ]]; then
+        echo "Search results for: '$search_term'"
+        echo "-----------------------------------"
+        _search_functions "$search_term"
+        return 0
+    fi
+
+    # If showing specific category
+    if [[ -n "$show_category" ]]; then
+        echo "Category: $show_category"
+        echo "------------------------"
+        _show_category "$show_category"
+        return 0
+    fi
+
+    # Show all functions by category
+    echo "All Functions by Category"
+    echo "----------------------------"
+
+    local bash_func_dir="$HOME/.bash_functions.d"
+    [[ ! -d "$bash_func_dir" ]] && { echo "Bash functions directory not found"; return 1; }
+
+    local _nullglob_state
+    _nullglob_state=$(shopt -p nullglob)
+    shopt -s nullglob
+    for script in "$bash_func_dir"/*.sh; do
+        local filename
+        filename=$(basename "$script")
+        local category="${categories[$filename]:-Unknown Category}"
+
+        echo
+        echo "$category ($filename)"
+        echo "$(printf '─%.0s' {1..50})"
+
+        # Extract function names and show with descriptions
+        while IFS= read -r func_name; do
+            local desc="${func_descriptions[$func_name]:-Function: $func_name}"
+            printf "  %-20s %s\n" "$func_name" "$desc"
+        done < <(grep -oP '^(?:function\s+)?\s*[\w-]+\s*\(\)' "$script" | sed -E 's/^(function[[:space:]]+)?\s*([a-zA-Z0-9_-]+)\s*\(\)/\2/' | sort)
+    done
+    eval "$_nullglob_state"
+
+    echo
+    echo "Tip: Use 'func_help <search_term>' to find specific functions"
+    echo "Tip: Use 'func_help '' <category>' to show specific category"
+}
+
+# Alias for backward compatibility
+alias list_func='func_help'
+
+# Simple function list (replaces list_loaded_functions)
+func_list() {
+    echo "All Available Functions"
+    echo "========================="
+    declare -F | awk '{print $3}' | sort | nl -w3 -s'. '
+    echo
+    echo "Total functions: $(declare -F | wc -l)"
+}
+
+alias list_loaded_functions='func_list'
+
+# Quick function search
+func_search() {
+    local search_term="$1"
+    [[ -z "$search_term" ]] && { echo "Usage: func_search <search_term>"; return 1; }
+
+    func_help "$search_term"
+}
+
+# Function to show detailed information about a specific function
+func_info() {
+    local func_name="$1"
+    [[ -z "$func_name" ]] && { echo "Usage: func_info <function_name>"; return 1; }
+
+    # Check if function exists
+    if ! declare -F "$func_name" &>/dev/null; then
+        echo "Function '$func_name' not found"
+        return 1
+    fi
+
+    echo "Function Information: $func_name"
+    echo "=================================="
+    echo
+
+    # Find the source file
+    local bash_func_dir="$HOME/.bash_functions.d"
+    local source_file=""
+
+    local _nullglob_state
+    _nullglob_state=$(shopt -p nullglob)
+    shopt -s nullglob
+    for script in "$bash_func_dir"/*.sh; do
+        if grep -q "^$func_name()" "$script" 2>/dev/null; then
+            source_file="$script"
+            break
+        fi
+    done
+    eval "$_nullglob_state"
+
+    if [[ -n "$source_file" ]]; then
+        echo "Source file: $(basename "$source_file")"
+        echo "Full path: $source_file"
+        echo
+
+        # Show function definition
+        echo "Function definition:"
+        echo "----------------------"
+        declare -f "$func_name"
+        echo
+
+        # Show description if available
+        local desc="${func_descriptions[$func_name]}"
+        if [[ -n "$desc" ]]; then
+            echo "Description: $desc"
+        fi
+    else
+        echo "Source file not found in $bash_func_dir"
+        echo "Function definition:"
+        echo "----------------------"
+        declare -f "$func_name"
+    fi
+}
+
+# Quick stats about the function library
+func_stats() {
+    echo "Bash Function Library Statistics"
+    echo "==================================="
+    echo
+
+    local bash_func_dir="$HOME/.bash_functions.d"
+    local total_files=0
+    local total_functions=0
+    # Declare local associative array so non-numeric filename keys work in this scope
+    local -A stats_categories=(
+        ["01_gui_apps.sh"]="GUI Applications"
+        ["02_filesystem.sh"]="File System"
+        ["03_text_processing.sh"]="Text Processing"
+        ["04_compression.sh"]="Archives and Compression"
+        ["05_package_management.sh"]="Package Management"
+        ["06_system_admin.sh"]="System Administration"
+        ["07_process_management.sh"]="Process Management"
+        ["08_dev_tools.sh"]="Development Tools"
+        ["09_file_analysis.sh"]="File Analysis"
+        ["10_security.sh"]="Security"
+        ["11_networking.sh"]="Networking"
+        ["12_multimedia.sh"]="Multimedia"
+        ["13_ai_tools.sh"]="AI Tools"
+        ["14_utilities.sh"]="Utilities"
+    )
+
+    local _nullglob_state
+    _nullglob_state=$(shopt -p nullglob)
+    shopt -s nullglob
+    for script in "$bash_func_dir"/*.sh; do
+        ((total_files++))
+        local func_count
+        func_count=$(grep -c '^[[:space:]]*[a-zA-Z_][a-zA-Z0-9_]*[[:space:]]*()' "$script" 2>/dev/null || echo 0)
+        total_functions=$((total_functions + func_count))
+
+        local filename
+        filename=$(basename "$script")
+        local category="${stats_categories[$filename]:-Unknown}"
+        printf "  %-30s %2d functions\n" "$category" "$func_count"
+    done
+    eval "$_nullglob_state"
+
+    echo
+    echo "Summary:"
+    echo "  • Total files: $total_files"
+    echo "  • Total functions: $total_functions"
+    echo "  • Average functions per file: $((total_functions / total_files))"
+    echo
+    echo "Use 'func_help' to explore available functions"
+}
+
+# Show functions by category
+func_cat() {
+    local category="$1"
+    [[ -z "$category" ]] && { echo "Usage: func_cat <category>"; return 1; }
+
+    func_help "" "$category"
+}
+
+
+# ==============================================================================
+# SHELL FILES
+# ==============================================================================
+
+sbrc() {
+    # Sourcing ~/.bashrc can cd to $HOME, so put the cwd back afterwards.
+    local _pwd="$PWD"
+    source "$HOME/.bashrc"
+    [[ "$PWD" != "$_pwd" && -d "$_pwd" ]] && { cd "$_pwd" || return; }
+    clear; ls -1AhFv --color --group-directories-first
+}
+
+spro() {
+    # shellcheck source=/dev/null
+    if source "$HOME/.profile"; then
+        clear; ls -1AhFv --color --group-directories-first
+        echo "The command was a success!"
+    else
+        echo "The command failed!"
+        return 1
+    fi
+}
+
+# Clear Bash History, in memory and in the history file.
+clearh() {
+    history -c && history -w
+    clear; ls -1AhFv
+    echo -e "\n${GREEN}Bash History Cleared${NC}"
+}
+
+
+# ==============================================================================
+# CLIPBOARD
+# ==============================================================================
+
+# USAGE: cfc <file name here>
+cfc() {
+    clear
+
+    if [[ -z "$1" ]]; then
+        clear
+        echo "The command syntax is shown below"
+        echo "cfc INPUT"
+        echo "Example: cfc $PWD"
+        echo
+        return 1
+    else
+        xclip -i -rmlastnl -selection clipboard < "$1"
+    fi
+}
+
+# USAGE: cfp <file name here>
+cfp() {
+    local pipe
+    if [[ -z "$*" ]]; then
+        clear
+        echo "The command syntax is shown below"
+        echo "cfp INPUT"
+        echo "Example: cfp $PWD"
+        echo
+        return 1
+    else
+        pipe="$*"
+    fi
+
+    readlink -fn "$pipe" | xclip -i -selection clipboard
+    clear
+}
+
+# EXAMPLE: ct This is so cool
+# OUTPUT WHEN PASTED: This is so cool
+ct() {
+    local pipe
+    if [[ -z "$*" ]]; then
+        echo
+        echo "The command syntax is shown below"
+        echo "ct INPUT"
+        echo "Example: ct $PWD"
+        echo
+        return 1
+    else
+        pipe="$*"
+    fi
+    echo "$pipe" | xclip -i -rmlastnl -selection clipboard
+}
+
+
+# ==============================================================================
+# TIME
+# ==============================================================================
+
+# Get current time
+st() {
+    date +%r
+}
+
+# Add this to ~/.bashrc or ~/.bash_aliases, then run `source ~/.bashrc`
+gettime() {
+  # Color setup
+  local CYAN=$(tput setaf 6) RESET=$(tput sgr0)
+
+  # Time & date
+  local local_time=$(date +"%H:%M:%S")
+  local date_full=$(date +"%A, %d %B %Y")
+  local utc_time=$(date -u +"%H:%M:%S")
+  local epoch=$(date +%s)
+
+  # Day-of-year and ISO week
+  local day_year=$(date +"%j")
+  local week_num=$(date +"%V")
+
+  # Timezone detection
+  if command -v timedatectl &>/dev/null; then
+    local tz_name=$(timedatectl show -p Timezone --value)
+  else
+    local tz_name=$(date +"%Z")
+  fi
+  local tz_offset=$(date +"%:::z")
+
+  # Uptime
+  local up=$(uptime -p | sed 's/up //')
+
+  # Output
+  echo -e "${CYAN}Local Time:${RESET}    ${local_time}"
+  echo -e "${CYAN}Date:${RESET}          ${date_full}"
+  echo -e "${CYAN}Timezone:${RESET}      ${tz_name} (UTC${tz_offset})"
+  echo -e "${CYAN}UTC Time:${RESET}      ${utc_time}"
+  echo -e "${CYAN}Epoch:${RESET}         ${epoch}"
+  echo -e "${CYAN}Day of Year:${RESET}   ${day_year}"
+  echo -e "${CYAN}ISO Week #:${RESET}    ${week_num}"
+  echo -e "${CYAN}Uptime:${RESET}        ${up}"
+}
+
+# Optional shortcut:
+alias ti='gettime'
+
+
+# ==============================================================================
+# SCRIPT DOWNLOADS
+# ==============================================================================
+
+aie() {
+    local arg1="$1" arg2="$2"
+
+    [[ ! -f $HOME/custom-scripts/instructions-existing.sh ]] && {
+        echo "Please create or install the bash script: $HOME/custom-scripts/instructions-existing.sh"
+        return 1
+    }
+
+    bash "$HOME/custom-scripts/instructions-existing.sh" "$arg1" "$arg2"
+}
+
+
+# ==============================================================================
+# MISCELLANEOUS
+# ==============================================================================
 
 box_out_banner() {
     local line message space width
@@ -26,94 +600,20 @@ box_out_banner() {
     fi
 }
 
-# Get current time
-st() {
-    date +%r
-}
+display_help() {
+    cat <<EOF
+Usage: ${FUNCNAME[0]} [OPTIONS]
 
-## SOURCE FILES ##
-sbrc() {
-    source "$HOME/.bashrc"
-    clear; ls -1AhFv --color --group-directories-first
-}
+Calculate the number of downvotes on a Reddit post.
 
-spro() {
-    # shellcheck source=/dev/null
-    if source "$HOME/.profile"; then
-        clear; ls -1AhFv --color --group-directories-first
-        echo "The command was a success!"
-    else
-        echo "The command failed!"
-        return 1
-    fi
-}
+Options:
+  -u, --upvotes <number>         Total number of upvotes on the post
+  -p, --percentage <number>      Upvote percentage (without the % sign)
+  -h, --help                     Display this help message and exit
 
-# Clear Bash History, in memory and in the history file.
-clearh() {
-    history -c && history -w
-    clear; ls -1AhFv
-    echo -e "\n${GREEN}Bash History Cleared${NC}"
-}
-
-###############
-## CLIPBOARD ##
-###############
-
-# COPY ANY TEXT. DOES NOT NEED TO BE IN QUOTES
-# EXAMPLE: ct This is so cool
-# OUTPUT WHEN PASTED: This is so cool
-
-ct() {
-    local pipe
-    if [[ -z "$*" ]]; then
-        echo
-        echo "The command syntax is shown below"
-        echo "ct INPUT"
-        echo "Example: ct $PWD"
-        echo
-        return 1
-    else
-        pipe="$*"
-    fi
-    echo "$pipe" | xclip -i -rmlastnl -selection clipboard
-}
-
-# COPY A FILE'S FULL PATH
-# USAGE: cfp <file name here>
-
-cfp() {
-    local pipe
-    if [[ -z "$*" ]]; then
-        clear
-        echo "The command syntax is shown below"
-        echo "cfp INPUT"
-        echo "Example: cfp $PWD"
-        echo
-        return 1
-    else
-        pipe="$*"
-    fi
-
-    readlink -fn "$pipe" | xclip -i -selection clipboard
-    clear
-}
-
-# COPY THE CONTENT OF A FILE
-# USAGE: cfc <file name here>
-
-cfc() {
-    clear
-
-    if [[ -z "$1" ]]; then
-        clear
-        echo "The command syntax is shown below"
-        echo "cfc INPUT"
-        echo "Example: cfc $PWD"
-        echo
-        return 1
-    else
-        xclip -i -rmlastnl -selection clipboard < "$1"
-    fi
+Examples:
+  ${FUNCNAME[0]} --upvotes 8 --percentage 83
+EOF
 }
 
 # Reddit Downvote Calculator
@@ -176,39 +676,6 @@ rdvc() {
     echo "Calculated downvotes: $downvotes"
 }
 
-# Expand common Conda, Git, and Pip shortcuts at the start of a command line.
-_command_shortcut_completion() {
-    case "${COMP_WORDS[0]}" in
-        ca)    COMPREPLY=('conda activate ') ;;
-        ci)    COMPREPLY=('conda install ') ;;
-        cel)   COMPREPLY=('conda env list ') ;;
-        cc)    COMPREPLY=('conda create --name ') ;;
-        crm)   COMPREPLY=('conda env remove --name ') ;;
-        cr)    COMPREPLY=('conda run --name ') ;;
-        cu)    COMPREPLY=('conda update ') ;;
-        gad)   COMPREPLY=('git add ') ;;
-        gc)    COMPREPLY=('git clone ') ;;
-        gcm)   COMPREPLY=('git commit --message ') ;;
-        gp)    COMPREPLY=('git pull ') ;;
-        gps)   COMPREPLY=('git push ') ;;
-        gst)   COMPREPLY=('git status --short --branch ') ;;
-        pipc)  COMPREPLY=('pip check ') ;;
-        pipf)  COMPREPLY=('pip freeze ') ;;
-        pipi)  COMPREPLY=('pip install ') ;;
-        plist) COMPREPLY=('pip list ') ;;
-        preq)  COMPREPLY=('pip install --requirement ') ;;
-        pshow) COMPREPLY=('pip show ') ;;
-        pipun) COMPREPLY=('pip uninstall ') ;;
-        pipiu) COMPREPLY=('pip install --upgrade ') ;;
-        *)     COMPREPLY=(); return 0 ;;
-    esac
-
-    compopt -o noquote -o nospace
-}
-
-# Keep Bash's normal command and filename completion as the fallback.
-complete -o bashdefault -o default -F _command_shortcut_completion -I
-
 perf_snapshot() {
     echo "System Performance Snapshot"
     echo "==============================="
@@ -270,3 +737,36 @@ watch_log() {
         fi
     done
 }
+
+# Expand common Conda, Git, and Pip shortcuts at the start of a command line.
+_command_shortcut_completion() {
+    case "${COMP_WORDS[0]}" in
+        ca)    COMPREPLY=('conda activate ') ;;
+        ci)    COMPREPLY=('conda install ') ;;
+        cel)   COMPREPLY=('conda env list ') ;;
+        cc)    COMPREPLY=('conda create --name ') ;;
+        crm)   COMPREPLY=('conda env remove --name ') ;;
+        cr)    COMPREPLY=('conda run --name ') ;;
+        cu)    COMPREPLY=('conda update ') ;;
+        gad)   COMPREPLY=('git add ') ;;
+        gc)    COMPREPLY=('git clone ') ;;
+        gcm)   COMPREPLY=('git commit --message ') ;;
+        gp)    COMPREPLY=('git pull ') ;;
+        gps)   COMPREPLY=('git push ') ;;
+        gst)   COMPREPLY=('git status --short --branch ') ;;
+        pipc)  COMPREPLY=('pip check ') ;;
+        pipf)  COMPREPLY=('pip freeze ') ;;
+        pipi)  COMPREPLY=('pip install ') ;;
+        plist) COMPREPLY=('pip list ') ;;
+        preq)  COMPREPLY=('pip install --requirement ') ;;
+        pshow) COMPREPLY=('pip show ') ;;
+        pipun) COMPREPLY=('pip uninstall ') ;;
+        pipiu) COMPREPLY=('pip install --upgrade ') ;;
+        *)     COMPREPLY=(); return 0 ;;
+    esac
+
+    compopt -o noquote -o nospace
+}
+
+# Keep Bash's normal command and filename completion as the fallback.
+complete -o bashdefault -o default -F _command_shortcut_completion -I

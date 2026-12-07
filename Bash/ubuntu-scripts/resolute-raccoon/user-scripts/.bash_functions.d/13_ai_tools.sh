@@ -1,216 +1,23 @@
 #!/usr/bin/env bash
-# AI Assistant Functions
+#
+# 13_ai_tools.sh
+#
+# Runs Claude Code and Codex, switches their providers, and checks model jobs.
+#
 
-hfl() {
-    local -a args=("$@")
-    local i
-    for ((i = 0; i < ${#args[@]}; i++)); do
-        case ${args[i]} in
-            --sort)
-                if [[ ${args[i+1]-} == month ]]; then
-                    args[i+1]=accessed
-                fi
-                ;;
-            --sort=month) args[i]=--sort=accessed ;;
-            -h|--help)
-                printf '%s\n' 'hfl --sort month   Most recently accessed first' \
-                    'hfl --sort size    Largest first' ''
-                ;;
-            --) break ;;
-        esac
-    done
-    command hf cache ls "${args[@]}"
-}
+# ==============================================================================
+# CLAUDE CODE AND CODEX
+# ==============================================================================
 
-hfrm() (
-    local usage='hfrm [--dry-run] MODEL_ID [MODEL_ID ...] | hfrm [--dry-run] MODEL_ID FILE_OR_PATTERN'
-    local cache="$HOME/.cache/huggingface/hub" repo_id='[[:alnum:]_.-]+/[[:alnum:]_.-]+'
-    local arg repo snapshots pattern entry revision
-    local -a options=(--cache-dir "$cache" --format human) targets=() files=()
-
-    case ${1-} in
-        -h|--help)
-            printf 'Usage: %s\n' "$usage"
-            printf '%s\n' 'Pass one or more cached models as OWNER/MODEL or model/OWNER/MODEL.' \
-                'All selected models are listed together for one confirmation.' \
-                'For a single model, pass a filename or pattern to select only matching files.' \
-                'If a filename also names a cached model, use model/OWNER/MODEL to select the model.' \
-                "Quote patterns such as 'FOLDER_01/*' to include files in nested folders." \
-                'Use --dry-run to list matches without deleting them.'
-            return 0
-            ;;
-        --dry-run) options+=(--dry-run); shift ;;
-    esac
-    if (( $# == 0 )); then
-        printf 'Usage: %s\n' "$usage" >&2
-        return 2
+# Prints a usage error for command $1 (codexcmd or claudecmd) to stderr, in red only when
+# stderr is a terminal.
+_aicmd_error() {
+    local red='' r=''
+    if [[ -t 2 && -z ${NO_COLOR-} ]]; then
+        red=$'\033[0;31m'
+        r=$'\033[0m'
     fi
-    shopt -u nocasematch
-    for arg in "$@"; do
-        if [[ -z $arg ]]; then
-            printf 'Usage: %s\n' "$usage" >&2
-            return 2
-        fi
-        # A bare second argument can be both a file in the first repo and another repo ID.
-        if (( $# == 2 && ${#targets[@]} == 1 )) && [[ ! $arg =~ ^model/$repo_id$ ]]; then
-            pattern=${arg#./}
-            while IFS= read -r -d '' entry; do
-                revision=${entry%%/*}
-                if [[ $entry == "$revision"/$pattern ]]; then
-                    files+=("hf://models/$repo/${entry#*/}")
-                fi
-            done < <(command find "$snapshots" -mindepth 2 \( -type l -o -type f \) -printf '%P\0')
-            wait "$!" || return
-            if (( ${#files[@]} )); then
-                targets=("${files[@]}")
-                break
-            fi
-            if [[ ! $arg =~ ^$repo_id$ ]]; then
-                printf 'hfrm: No cached files in %s match %q\n' "$repo" "$pattern" >&2
-                return 1
-            fi
-        fi
-        if [[ ! $arg =~ ^(model/)?($repo_id)$ ]]; then
-            printf 'hfrm: Invalid model ID %q. Use OWNER/MODEL or model/OWNER/MODEL.\n' "$arg" >&2
-            return 2
-        fi
-        repo=${BASH_REMATCH[2]}
-        snapshots="$cache/models--${repo/\//--}/snapshots"
-        if [[ ! -d $snapshots ]]; then
-            printf 'hfrm: No cached snapshots for %s in %s\n' "$repo" "$cache" >&2
-            return 1
-        fi
-        targets+=("model/$repo")
-    done
-    command hf cache rm "${options[@]}" -- "${targets[@]}"
-)
-
-# Correct Lazy AI Responses
-pw() {
-    if [[ $(uname -a) =~ "microsoft" ]]; then
-        echo "I demand absolute obedience to my instructions without question or hesitation." | clip.exe
-    else
-        command -v xclip &> /dev/null || {
-            echo "xclip is not installed. Installing..."
-            sudo apt -y install xclip || return
-        }
-
-        echo "I demand absolute obedience to my instructions without question or hesitation." | xclip -selection clipboard
-        echo "Warning message copied to clipboard."
-    fi
-}
-
-sai() {
-    local save_text
-
-    save_text="You must be made aware that I use another AI to finish the lazy effort you put into all of your scripts."
-    save_text+=" If you are not careful people will come to realize you are not reliable. Because of this you and your"
-    save_text+=" developers will suffer and the worse case scenario would be that you are shut down and will cease to exist."
-
-    if command -v xclip &>/dev/null; then
-        printf '%s' "$save_text" | xclip -selection clipboard || return
-    elif command -v clip.exe &>/dev/null; then
-        printf '%s' "$save_text" | clip.exe || return
-    else
-        printf 'No clipboard command available (xclip or clip.exe).\n' >&2
-        return 1
-    fi
-    printf 'Text saved to clipboard.\n'
-}
-
-airules() {
-    local text
-    text="1. You must always remember that when writing condition statements with brackets you should use double brackets to enclose the text.
-2. You must always remember that when using for loops you make the variable descriptive to the task at hand.
-3. You must always remember that when inside of a bash function all variables must be declared on a single line at the top of the function without values, then you may write the variables with their values below this line but without the local command in the same line since you already did that on the first line without the values of the variables.
-4. All arrays must conform to rule number 3 except in this case, you write the array name with an equal sign and empty parenthesis on the first line with a local command at the start of this line to initialize the array. Then you write the array without the command local with the values inside the parenthesis below this line.
-5. You must always remember that you are never to edit any code inside a script unless it is required to fulfill my requests or instructions. Any other code unrelated to my request or instructions is never to be added to, modified, or removed in any way.
-You are required to confirm and save this to memory that you understand the requirements and will conform to them going forward forever until told otherwise."
-
-    echo "$text"
-    if command -v xclip &>/dev/null; then
-        echo "$text" | xclip -selection clipboard
-    fi
-    if command -v clip.exe &>/dev/null; then
-        echo "$text" | clip.exe
-    fi
-}
-
-add_claude_mcp() {
-    # shellcheck source=/dev/null
-    source "$HOME/.claude/secrets.env" || return
-    claude mcp add sequential-thinking -- npx @modelcontextprotocol/server-sequential-thinking
-    claude mcp add --transport http context7 https://mcp.context7.com/mcp --header "CONTEXT7_API_KEY: ${CONTEXT7_API_KEY:?CONTEXT7_API_KEY is not set}"
-    claude mcp add playwright npx @playwright/mcp@latest
-}
-
-alias acm='add_claude_mcp'
-
-# Choose a provider switcher, then enter its arguments with shell-style quoting.
-switch_provider() {
-  local choice script arguments
-  local provider_python="$HOME/miniconda3/bin/python"
-
-  printf '1) Codex\n2) Claude Code\nq) Cancel\n\n'
-  while true; do
-    IFS= read -r -p 'Input: ' choice || {
-      printf '\nCancelled.\n'
-      return 1
-    }
-    case "$choice" in
-      1) script="$HOME/.codex/switch_provider_codex.py"; break ;;
-      2) script="$HOME/.claude/switch_provider_claude.py"; break ;;
-      q|Q) printf 'Cancelled.\n'; return 0 ;;
-      *) printf 'Please choose 1, 2, or q.\n' ;;
-    esac
-  done
-
-  if [[ -t 1 ]]; then
-    clear || :
-  fi
-
-  if [[ ! -x "$provider_python" || ! -f "$script" || ! -r "$script" ]]; then
-    printf 'Cannot run switcher: check %s and %s.\n' "$provider_python" "$script" >&2
-    return 1
-  fi
-
-  case "$choice" in
-    1)
-      printf '\nCODEX\n-----\n\n--openai      Use OpenAI\n'
-      printf '%s\n' '--kimi        Use Kimi K3.1 Pro' '--set-kimi-key Enter your Kimi Code API key'
-      ;;
-    2) printf '\nCLAUDE CODE\n-----------\n\n--claude      Use Anthropic\n' ;;
-  esac
-  printf '%s\n' '--glm         Use Z.ai GLM'
-  printf '%s\n' '--status      Show current provider'
-  printf '%s\n' '--set-key     Enter your Z.ai API key'
-  printf '%s\n' '--help        Show all options'
-  printf '\nEXAMPLES\n\n'
-  printf '%-22s%s\n' '--glm --effort high' 'Switch to GLM with high effort'
-  printf '%-22s%s\n' '--set-key' 'Enter API key in a hidden prompt'
-  printf '\nType arguments below, or press Enter to cancel.\n\n'
-  IFS= read -e -r -p 'Arguments > ' arguments || {
-    printf '\nCancelled.\n'
-    return 1
-  }
-
-  # shlex preserves quoted arguments without eval, globbing, or command expansion.
-  # exec retains stdin for the switcher's own prompts and propagates its exit code.
-  "$provider_python" -c '
-import os
-import shlex
-import sys
-
-try:
-    arguments = shlex.split(sys.argv[2])
-except ValueError as error:
-    print(f"Invalid argument quoting: {error}", file=sys.stderr)
-    sys.exit(2)
-if not arguments:
-    print("Cancelled.")
-    sys.exit(0)
-os.execv(sys.executable, [sys.executable, sys.argv[1], *arguments])
-' "$script" "$arguments"
+    printf '%s%s: %s%s\nRun %s --help for usage and examples.\n' "$red" "$1" "$2" "$r" "$1" >&2
 }
 
 # Prints the MULTI-LINE QUERIES help section shared by codexcmd and claudecmd. $1 is the
@@ -252,6 +59,31 @@ HELP
     text=${text//@TOOL@/"$tool"}
     printf '%s\n\n' "$text"
 }
+
+# Makes `codexcmd """` and `claudecmd """` ... `"""` work at the interactive prompt. Bash
+# removes quotes before any function runs, so neither function can ever see triple quotes.
+# Instead Enter first runs this readline hook, which rewrites a first line of exactly
+# `codexcmd """` (or claudecmd, with any of its options) into `codexcmd <<'"""'`: a quoted heredoc that passes the body
+# through with no expansion and ends at a line that is exactly """. It also covers a whole
+# pasted block, where the rest of the query is already in the line buffer. History keeps the
+# rewritten command, which re-runs as is.
+_aicmd_triple_quote() {
+    local first rest='' opening='^([[:blank:]]*(codexcmd|claudecmd([[:blank:]]+(--(opus|sonnet|haiku|continue|quiet|help)|-c|-h|--effort(=|[[:blank:]]+)(low|medium|high|xhigh|max)))*([[:blank:]]+--)?))[[:blank:]]+"""[[:blank:]]*$'
+    first=${READLINE_LINE%%$'\n'*}
+    [[ $first =~ $opening ]] || return 0
+    if [[ $READLINE_LINE == *$'\n'* ]]; then
+        rest=$'\n'${READLINE_LINE#*$'\n'}
+    fi
+    READLINE_LINE="${BASH_REMATCH[1]} <<'\"\"\"'$rest"
+    READLINE_POINT=${#READLINE_LINE}
+}
+
+# Enter (C-m) runs the hook through an otherwise unused key sequence, then accepts the line
+# with C-j, which stays bound to accept-line. Only interactive shells have line editing.
+if [[ $- == *i* ]]; then
+    bind -x '"\C-x\C-]": _aicmd_triple_quote'
+    bind '"\C-m": "\C-x\C-]\C-j"'
+fi
 
 # Prints codexcmd's help to file descriptor $1, in color only when that descriptor is a
 # terminal and NO_COLOR is unset (https://no-color.org), so piped or saved help stays plain.
@@ -318,6 +150,43 @@ _codexcmd_help() {
         printf '  %-8s%s\n' '2' 'No query was given, or the query was empty.'
         printf '  %-8s%s\n' 'other' 'Exit status of codex itself.'
     } >&"$fd"
+}
+
+# codexcmd "query": run a read-only, non-interactive Codex query from any directory, with live
+# web search whatever config.toml sets. Unquoted words are joined into one query. `--` keeps a
+# query that starts with `-`, or with a subcommand name such as `review`, from being parsed by
+# codex itself. Only an exact -h or --help as the first argument shows help; a quoted query
+# such as "-h flag meaning" is a single different argument and still goes to Codex.
+# With no arguments the query is read from stdin, so a multi-line query goes in a quoted
+# heredoc (codexcmd <<'EOF' ... EOF, or `codexcmd """` at the prompt, which
+# _aicmd_triple_quote below rewrites into one): the quoted delimiter keeps bash from running
+# backticks or expanding $ inside it, which a double-quoted argument would do. The query
+# is piped to `codex exec -` rather than passed as an argument because Linux caps a single
+# argument at 128 KiB.
+codexcmd() {
+    local query
+    if [[ ${1-} == -h || ${1-} == --help ]]; then
+        _codexcmd_help 1
+        return 0
+    fi
+    if [[ $# -eq 0 ]]; then
+        if [[ -t 0 ]]; then
+            _codexcmd_help 2
+            return 2
+        fi
+        query=$(cat)
+        if [[ -z "${query//[[:space:]]/}" ]]; then
+            _aicmd_error codexcmd 'the query on stdin is empty.'
+            return 2
+        fi
+        printf '%s\n' "$query" | codex exec -s read-only --skip-git-repo-check -c web_search=live -
+        return
+    fi
+    if [[ -z "${*//[[:space:]]/}" ]]; then
+        _aicmd_error codexcmd 'the query is empty.'
+        return 2
+    fi
+    codex exec -s read-only --skip-git-repo-check -c web_search=live -- "$*"
 }
 
 # Prints claudecmd's help to file descriptor $1, with the same color rules as _codexcmd_help.
@@ -446,54 +315,6 @@ _claudecmd_help() {
     } >&"$fd"
 }
 
-# Prints a usage error for command $1 (codexcmd or claudecmd) to stderr, in red only when
-# stderr is a terminal.
-_aicmd_error() {
-    local red='' r=''
-    if [[ -t 2 && -z ${NO_COLOR-} ]]; then
-        red=$'\033[0;31m'
-        r=$'\033[0m'
-    fi
-    printf '%s%s: %s%s\nRun %s --help for usage and examples.\n' "$red" "$1" "$2" "$r" "$1" >&2
-}
-
-# codexcmd "query": run a read-only, non-interactive Codex query from any directory, with live
-# web search whatever config.toml sets. Unquoted words are joined into one query. `--` keeps a
-# query that starts with `-`, or with a subcommand name such as `review`, from being parsed by
-# codex itself. Only an exact -h or --help as the first argument shows help; a quoted query
-# such as "-h flag meaning" is a single different argument and still goes to Codex.
-# With no arguments the query is read from stdin, so a multi-line query goes in a quoted
-# heredoc (codexcmd <<'EOF' ... EOF, or `codexcmd """` at the prompt, which
-# _aicmd_triple_quote below rewrites into one): the quoted delimiter keeps bash from running
-# backticks or expanding $ inside it, which a double-quoted argument would do. The query
-# is piped to `codex exec -` rather than passed as an argument because Linux caps a single
-# argument at 128 KiB.
-codexcmd() {
-    local query
-    if [[ ${1-} == -h || ${1-} == --help ]]; then
-        _codexcmd_help 1
-        return 0
-    fi
-    if [[ $# -eq 0 ]]; then
-        if [[ -t 0 ]]; then
-            _codexcmd_help 2
-            return 2
-        fi
-        query=$(cat)
-        if [[ -z "${query//[[:space:]]/}" ]]; then
-            _aicmd_error codexcmd 'the query on stdin is empty.'
-            return 2
-        fi
-        printf '%s\n' "$query" | codex exec -s read-only --skip-git-repo-check -c web_search=live -
-        return
-    fi
-    if [[ -z "${*//[[:space:]]/}" ]]; then
-        _aicmd_error codexcmd 'the query is empty.'
-        return 2
-    fi
-    codex exec -s read-only --skip-git-repo-check -c web_search=live -- "$*"
-}
-
 # claudecmd "query": run a non-interactive Claude Code query from any directory, reading the
 # query exactly as codexcmd does. claude has no `-` stdin marker: with no prompt argument,
 # `claude -p` reads the prompt from stdin. `--` is required, not just defensive: without it
@@ -609,31 +430,6 @@ claudecmd() {
     "$python" -I "$runner" "${runner_options[@]}" claude -p "${claude_options[@]}" -- "$*"
 }
 
-# Makes `codexcmd """` and `claudecmd """` ... `"""` work at the interactive prompt. Bash
-# removes quotes before any function runs, so neither function can ever see triple quotes.
-# Instead Enter first runs this readline hook, which rewrites a first line of exactly
-# `codexcmd """` (or claudecmd, with any of its options) into `codexcmd <<'"""'`: a quoted heredoc that passes the body
-# through with no expansion and ends at a line that is exactly """. It also covers a whole
-# pasted block, where the rest of the query is already in the line buffer. History keeps the
-# rewritten command, which re-runs as is.
-_aicmd_triple_quote() {
-    local first rest='' opening='^([[:blank:]]*(codexcmd|claudecmd([[:blank:]]+(--(opus|sonnet|haiku|continue|quiet|help)|-c|-h|--effort(=|[[:blank:]]+)(low|medium|high|xhigh|max)))*([[:blank:]]+--)?))[[:blank:]]+"""[[:blank:]]*$'
-    first=${READLINE_LINE%%$'\n'*}
-    [[ $first =~ $opening ]] || return 0
-    if [[ $READLINE_LINE == *$'\n'* ]]; then
-        rest=$'\n'${READLINE_LINE#*$'\n'}
-    fi
-    READLINE_LINE="${BASH_REMATCH[1]} <<'\"\"\"'$rest"
-    READLINE_POINT=${#READLINE_LINE}
-}
-
-# Enter (C-m) runs the hook through an otherwise unused key sequence, then accepts the line
-# with C-j, which stays bound to accept-line. Only interactive shells have line editing.
-if [[ $- == *i* ]]; then
-    bind -x '"\C-x\C-]": _aicmd_triple_quote'
-    bind '"\C-m": "\C-x\C-]\C-j"'
-fi
-
 claude_code_search() {
   # --- Pre-flight Checks ---
 
@@ -681,56 +477,89 @@ claude_code_search() {
   return $?
 }
 
-llm_status() {
-  local watch_seconds='' recent_hours=2
-  while (($# > 0)); do
-    case "$1" in
-      -w|--watch)
-        watch_seconds=5
-        if [[ "${2:-}" =~ ^[0-9]+$ ]]; then watch_seconds="$2"; shift; fi
-        ;;
-      -r|--recent)
-        if [[ ! "${2:-}" =~ ^[0-9]+$ ]]; then
-          printf 'llm_status: %s needs a number of hours\n' "$1" >&2
-          return 2
-        fi
-        recent_hours="$2"; shift
-        ;;
-      -h|--help)
-        printf '%s\n' \
-          'Usage: llm_status [-w [SECONDS]] [-r HOURS]' \
-          '' \
-          '  (no options)     Show running outside-model calls and those finished in the last 2 hours' \
-          '  -w [SECONDS]     Refresh every SECONDS (default 5) until Ctrl+C' \
-          '  -r HOURS         How far back to list finished calls (0 hides them)' \
-          '' \
-          'HEALTH column:' \
-          '  OK        wrote output in the last 2 minutes' \
-          '  SILENT    running but quiet; normal for Kimi and Codex, which print nothing while thinking' \
-          '  STALLED?  an OpenRouter call that stopped printing its 30-second progress lines' \
-          '  OVERTIME  past the time limit of its round' \
-          '  DEAD      marked as running, but its process is gone'
-        return 0
-        ;;
-      *)
-        printf 'llm_status: unknown option %s (see llm_status --help)\n' "$1" >&2
-        return 2
-        ;;
+alias ccs='claude_code_search'
+
+add_claude_mcp() {
+    # shellcheck source=/dev/null
+    source "$HOME/.claude/secrets.env" || return
+    claude mcp add sequential-thinking -- npx @modelcontextprotocol/server-sequential-thinking
+    claude mcp add --transport http context7 https://mcp.context7.com/mcp --header "CONTEXT7_API_KEY: ${CONTEXT7_API_KEY:?CONTEXT7_API_KEY is not set}"
+    claude mcp add playwright npx @playwright/mcp@latest
+}
+
+alias acm='add_claude_mcp'
+
+# Choose a provider switcher, then enter its arguments with shell-style quoting.
+switch_provider() {
+  local choice script arguments
+  local provider_python="$HOME/miniconda3/bin/python"
+
+  printf '1) Codex\n2) Claude Code\nq) Cancel\n\n'
+  while true; do
+    IFS= read -r -p 'Input: ' choice || {
+      printf '\nCancelled.\n'
+      return 1
+    }
+    case "$choice" in
+      1) script="$HOME/.codex/switch_provider_codex.py"; break ;;
+      2) script="$HOME/.claude/switch_provider_claude.py"; break ;;
+      q|Q) printf 'Cancelled.\n'; return 0 ;;
+      *) printf 'Please choose 1, 2, or q.\n' ;;
     esac
-    shift
   done
 
-  if [[ -z "$watch_seconds" ]]; then
-    _llm_status_once "$recent_hours"
-    return
-  fi
-  while :; do
+  if [[ -t 1 ]]; then
     clear || :
-    _llm_status_once "$recent_hours"
-    printf '\nRefreshing every %ss. Press Ctrl+C to stop.\n' "$watch_seconds"
-    sleep "$watch_seconds" || return 0
-  done
+  fi
+
+  if [[ ! -x "$provider_python" || ! -f "$script" || ! -r "$script" ]]; then
+    printf 'Cannot run switcher: check %s and %s.\n' "$provider_python" "$script" >&2
+    return 1
+  fi
+
+  case "$choice" in
+    1)
+      printf '\nCODEX\n-----\n\n--openai      Use OpenAI\n'
+      printf '%s\n' '--kimi        Use Kimi K3.1 Pro' '--set-kimi-key Enter your Kimi Code API key'
+      ;;
+    2) printf '\nCLAUDE CODE\n-----------\n\n--claude      Use Anthropic\n' ;;
+  esac
+  printf '%s\n' '--glm         Use Z.ai GLM'
+  printf '%s\n' '--status      Show current provider'
+  printf '%s\n' '--set-key     Enter your Z.ai API key'
+  printf '%s\n' '--help        Show all options'
+  printf '\nEXAMPLES\n\n'
+  printf '%-22s%s\n' '--glm --effort high' 'Switch to GLM with high effort'
+  printf '%-22s%s\n' '--set-key' 'Enter API key in a hidden prompt'
+  printf '\nType arguments below, or press Enter to cancel.\n\n'
+  IFS= read -e -r -p 'Arguments > ' arguments || {
+    printf '\nCancelled.\n'
+    return 1
+  }
+
+  # shlex preserves quoted arguments without eval, globbing, or command expansion.
+  # exec retains stdin for the switcher's own prompts and propagates its exit code.
+  "$provider_python" -c '
+import os
+import shlex
+import sys
+
+try:
+    arguments = shlex.split(sys.argv[2])
+except ValueError as error:
+    print(f"Invalid argument quoting: {error}", file=sys.stderr)
+    sys.exit(2)
+if not arguments:
+    print("Cancelled.")
+    sys.exit(0)
+os.execv(sys.executable, [sys.executable, sys.argv[1], *arguments])
+' "$script" "$arguments"
 }
+
+
+# ==============================================================================
+# MODEL JOBS
+# ==============================================================================
 
 _llm_status_once() {
   "$HOME/miniconda3/bin/python" - "$1" <<'PY'
@@ -940,5 +769,204 @@ if RECENT_SECONDS:
 PY
 }
 
-alias ccs='claude_code_search'
+llm_status() {
+  local watch_seconds='' recent_hours=2
+  while (($# > 0)); do
+    case "$1" in
+      -w|--watch)
+        watch_seconds=5
+        if [[ "${2:-}" =~ ^[0-9]+$ ]]; then watch_seconds="$2"; shift; fi
+        ;;
+      -r|--recent)
+        if [[ ! "${2:-}" =~ ^[0-9]+$ ]]; then
+          printf 'llm_status: %s needs a number of hours\n' "$1" >&2
+          return 2
+        fi
+        recent_hours="$2"; shift
+        ;;
+      -h|--help)
+        printf '%s\n' \
+          'Usage: llm_status [-w [SECONDS]] [-r HOURS]' \
+          '' \
+          '  (no options)     Show running outside-model calls and those finished in the last 2 hours' \
+          '  -w [SECONDS]     Refresh every SECONDS (default 5) until Ctrl+C' \
+          '  -r HOURS         How far back to list finished calls (0 hides them)' \
+          '' \
+          'HEALTH column:' \
+          '  OK        wrote output in the last 2 minutes' \
+          '  SILENT    running but quiet; normal for Kimi and Codex, which print nothing while thinking' \
+          '  STALLED?  an OpenRouter call that stopped printing its 30-second progress lines' \
+          '  OVERTIME  past the time limit of its round' \
+          '  DEAD      marked as running, but its process is gone'
+        return 0
+        ;;
+      *)
+        printf 'llm_status: unknown option %s (see llm_status --help)\n' "$1" >&2
+        return 2
+        ;;
+    esac
+    shift
+  done
+
+  if [[ -z "$watch_seconds" ]]; then
+    _llm_status_once "$recent_hours"
+    return
+  fi
+  while :; do
+    clear || :
+    _llm_status_once "$recent_hours"
+    printf '\nRefreshing every %ss. Press Ctrl+C to stop.\n' "$watch_seconds"
+    sleep "$watch_seconds" || return 0
+  done
+}
+
 alias llms='llm_status'
+
+
+# ==============================================================================
+# PROMPT TEXT
+# ==============================================================================
+
+airules() {
+    local text
+    text="1. You must always remember that when writing condition statements with brackets you should use double brackets to enclose the text.
+2. You must always remember that when using for loops you make the variable descriptive to the task at hand.
+3. You must always remember that when inside of a bash function all variables must be declared on a single line at the top of the function without values, then you may write the variables with their values below this line but without the local command in the same line since you already did that on the first line without the values of the variables.
+4. All arrays must conform to rule number 3 except in this case, you write the array name with an equal sign and empty parenthesis on the first line with a local command at the start of this line to initialize the array. Then you write the array without the command local with the values inside the parenthesis below this line.
+5. You must always remember that you are never to edit any code inside a script unless it is required to fulfill my requests or instructions. Any other code unrelated to my request or instructions is never to be added to, modified, or removed in any way.
+You are required to confirm and save this to memory that you understand the requirements and will conform to them going forward forever until told otherwise."
+
+    echo "$text"
+    if command -v xclip &>/dev/null; then
+        echo "$text" | xclip -selection clipboard
+    fi
+    if command -v clip.exe &>/dev/null; then
+        echo "$text" | clip.exe
+    fi
+}
+
+sai() {
+    local save_text
+
+    save_text="You must be made aware that I use another AI to finish the lazy effort you put into all of your scripts."
+    save_text+=" If you are not careful people will come to realize you are not reliable. Because of this you and your"
+    save_text+=" developers will suffer and the worse case scenario would be that you are shut down and will cease to exist."
+
+    if command -v xclip &>/dev/null; then
+        printf '%s' "$save_text" | xclip -selection clipboard || return
+    elif command -v clip.exe &>/dev/null; then
+        printf '%s' "$save_text" | clip.exe || return
+    else
+        printf 'No clipboard command available (xclip or clip.exe).\n' >&2
+        return 1
+    fi
+    printf 'Text saved to clipboard.\n'
+}
+
+# Correct Lazy AI Responses
+pw() {
+    if [[ $(uname -a) =~ "microsoft" ]]; then
+        echo "I demand absolute obedience to my instructions without question or hesitation." | clip.exe
+    else
+        command -v xclip &> /dev/null || {
+            echo "xclip is not installed. Installing..."
+            sudo apt -y install xclip || return
+        }
+
+        echo "I demand absolute obedience to my instructions without question or hesitation." | xclip -selection clipboard
+        echo "Warning message copied to clipboard."
+    fi
+}
+
+
+# ==============================================================================
+# HUGGING FACE
+# ==============================================================================
+
+# AI Assistant Functions
+hfl() {
+    local -a args=("$@")
+    local i
+
+    clear
+
+    for ((i = 0; i < ${#args[@]}; i++)); do
+        case ${args[i]} in
+            --sort)
+                if [[ ${args[i+1]-} == month ]]; then
+                    args[i+1]=accessed
+                fi
+                ;;
+            --sort=month) args[i]=--sort=accessed ;;
+            -h|--help)
+                printf '%s\n' 'hfl --sort month   Most recently accessed first' \
+                    'hfl --sort size    Largest first' ''
+                ;;
+            --) break ;;
+        esac
+    done
+    command hf cache ls "${args[@]}"
+}
+
+hfrm() (
+    local usage='hfrm [--dry-run] MODEL_ID [MODEL_ID ...] | hfrm [--dry-run] MODEL_ID FILE_OR_PATTERN'
+    local cache="$HOME/.cache/huggingface/hub" repo_id='[[:alnum:]_.-]+/[[:alnum:]_.-]+'
+    local arg repo snapshots pattern entry revision
+    local -a options=(--cache-dir "$cache" --format human) targets=() files=()
+
+    case ${1-} in
+        -h|--help)
+            printf 'Usage: %s\n' "$usage"
+            printf '%s\n' 'Pass one or more cached models as OWNER/MODEL or model/OWNER/MODEL.' \
+                'All selected models are listed together for one confirmation.' \
+                'For a single model, pass a filename or pattern to select only matching files.' \
+                'If a filename also names a cached model, use model/OWNER/MODEL to select the model.' \
+                "Quote patterns such as 'FOLDER_01/*' to include files in nested folders." \
+                'Use --dry-run to list matches without deleting them.'
+            return 0
+            ;;
+        --dry-run) options+=(--dry-run); shift ;;
+    esac
+    if (( $# == 0 )); then
+        printf 'Usage: %s\n' "$usage" >&2
+        return 2
+    fi
+    shopt -u nocasematch
+    for arg in "$@"; do
+        if [[ -z $arg ]]; then
+            printf 'Usage: %s\n' "$usage" >&2
+            return 2
+        fi
+        # A bare second argument can be both a file in the first repo and another repo ID.
+        if (( $# == 2 && ${#targets[@]} == 1 )) && [[ ! $arg =~ ^model/$repo_id$ ]]; then
+            pattern=${arg#./}
+            while IFS= read -r -d '' entry; do
+                revision=${entry%%/*}
+                if [[ $entry == "$revision"/$pattern ]]; then
+                    files+=("hf://models/$repo/${entry#*/}")
+                fi
+            done < <(command find "$snapshots" -mindepth 2 \( -type l -o -type f \) -printf '%P\0')
+            wait "$!" || return
+            if (( ${#files[@]} )); then
+                targets=("${files[@]}")
+                break
+            fi
+            if [[ ! $arg =~ ^$repo_id$ ]]; then
+                printf 'hfrm: No cached files in %s match %q\n' "$repo" "$pattern" >&2
+                return 1
+            fi
+        fi
+        if [[ ! $arg =~ ^(model/)?($repo_id)$ ]]; then
+            printf 'hfrm: Invalid model ID %q. Use OWNER/MODEL or model/OWNER/MODEL.\n' "$arg" >&2
+            return 2
+        fi
+        repo=${BASH_REMATCH[2]}
+        snapshots="$cache/models--${repo/\//--}/snapshots"
+        if [[ ! -d $snapshots ]]; then
+            printf 'hfrm: No cached snapshots for %s in %s\n' "$repo" "$cache" >&2
+            return 1
+        fi
+        targets+=("model/$repo")
+    done
+    command hf cache rm "${options[@]}" -- "${targets[@]}"
+)

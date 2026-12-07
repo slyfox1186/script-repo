@@ -1,8 +1,63 @@
 #!/usr/bin/env bash
-# 07_file_analysis.sh
-# Finds large files and directories and reports image sizes and media metadata.
+#
+# 09_file_analysis.sh
+#
+# Finds the largest files, images and videos.
+#
 
-## UNIFIED FILE SIZE FINDER ##
+# ==============================================================================
+# LARGE FILES
+# ==============================================================================
+
+big_file() (
+    local count="${1:-20}"
+
+    [[ "$count" =~ ^[1-9][0-9]*$ ]] || {
+        printf 'Usage: big_file [POSITIVE_COUNT]\n' >&2
+        return 1
+    }
+    set -o pipefail
+    find . -type f -print0 | du -h --null --files0-from=- | LC_ALL=C sort -zrh | sed -z -n "1,${count}p" | tr '\0' '\n'
+)
+
+big_files() {
+    local count="${1-}"
+    if [[ -z "$count" ]]; then
+        read -r -p 'Number of results: ' count || return 1
+    fi
+    [[ "$count" =~ ^[1-9][0-9]*$ ]] || {
+        printf 'Usage: big_files [POSITIVE_COUNT]\n' >&2
+        return 1
+    }
+    printf 'Largest Folders:\n'
+    (
+        set -o pipefail
+        du -h --max-depth=1 --null . | LC_ALL=C sort -zrh | sed -z -n "1,${count}p" | tr '\0' '\n'
+    ) || return
+    printf '\nLargest Files:\n'
+    big_file "$count"
+}
+
+# Usage: large_files [EXTENSION]
+# Lists every file with EXTENSION under the current folder, largest first, with full paths.
+large_files() {
+    local choice="${1-}"
+
+    if [[ -z "$choice" ]]; then
+        read -r -p "Enter the file extension to search for (without a dot): " choice || return 1
+    fi
+    choice=${choice#.}
+    if [[ -z "$choice" ]]; then
+        printf 'Usage: large_files EXTENSION\n' >&2
+        return 1
+    fi
+
+    find "$PWD" -type f -iname "*.$choice" -printf '%s\t%p\n' |
+        sort -t $'\t' -k1,1nr |
+        numfmt -d $'\t' --field=1 --to=iec |
+        less -FRX
+}
+
 # A unified function to find large files or directories with flexible options.
 # Replaces big_files, big_file, big_vids, big_img, jpgsize, large_files.
 find_large() {
@@ -60,7 +115,6 @@ find_large() {
     fi
 }
 
-## TARGETED LINE COUNT ##
 # Count lines (and optionally words / chars / bytes) of one or more *specific*
 # files passed via -f/--file or as positional arguments. Unlike find_large
 # (which searches), this operates only on the files you hand it.
@@ -253,120 +307,9 @@ EOF
     } | column -t -s $'\t'
 }
 
-## DEPRECATED FILE SIZE FUNCTIONS ##
-# The functions below are deprecated - use find_large instead
-big_files() {
-    local count="${1-}"
-    if [[ -z "$count" ]]; then
-        read -r -p 'Number of results: ' count || return 1
-    fi
-    [[ "$count" =~ ^[1-9][0-9]*$ ]] || {
-        printf 'Usage: big_files [POSITIVE_COUNT]\n' >&2
-        return 1
-    }
-    printf 'Largest Folders:\n'
-    (
-        set -o pipefail
-        du -h --max-depth=1 --null . | LC_ALL=C sort -zrh | sed -z -n "1,${count}p" | tr '\0' '\n'
-    ) || return
-    printf '\nLargest Files:\n'
-    big_file "$count"
-}
-
-big_file() (
-    local count="${1:-20}"
-
-    [[ "$count" =~ ^[1-9][0-9]*$ ]] || {
-        printf 'Usage: big_file [POSITIVE_COUNT]\n' >&2
-        return 1
-    }
-    set -o pipefail
-    find . -type f -print0 | du -h --null --files0-from=- | LC_ALL=C sort -zrh | sed -z -n "1,${count}p" | tr '\0' '\n'
-)
-
-big_vids() {
-    local count
-    if [[ -n "$1" ]]; then
-        count=$1
-    else
-        read -rp "Enter the max number of results: " count
-        echo
-    fi
-    echo "Listing the $count largest videos"
-    echo
-    sudo find "$PWD" -type f \( -iname "*.mkv" -o -iname "*.mp4" \) -exec du -Sh {} + | grep -Ev "\(x265\)" | sort -hr | head -n "$count"
-}
-
-big_img() {
-    _jpg_files_over_size "${1:-10}"
-}
-
-jpgsize() {
-    local size="${1-}"
-    if [[ -z "$size" ]]; then
-        read -r -p 'Minimum image size (MiB): ' size || return 1
-    fi
-    _jpg_files_over_size "$size"
-}
-
-##########################
-## SORT IMAGES BY WIDTH ##
-##########################
-
-jpgs() {
-    local random_dir
-    random_dir=$(mktemp -d)
-    # shellcheck disable=SC2024 # writing to the user-owned mktemp dir is intentional; only find needs sudo
-    sudo find . -type f -iname "*.jpg" -exec identify -format " $PWD/%f: %wx%h " {} \; > "$random_dir/img-sizes.txt"
-    sed 's/\s\//\n\//g' "$random_dir/img-sizes.txt" | sort -h
-    rm -fr "$random_dir"
-}
-
-###################################
-## FFPROBE LIST IMAGE DIMENSIONS ##
-###################################
-
-ffp() {
-    [[ -f 00-pic-sizes.txt ]] && sudo rm 00-pic-sizes.txt
-    sudo find "$PWD" -type f -iname "*.jpg" -exec bash -c 'identify -format "%wx%h" "$1"; echo "$1"' _ {} \; | sudo tee 00-pic-sizes.txt >/dev/null
-}
-
-## List large files by type
-large_files() {
-    local choice
-    clear
-
-    if [[ -z "$1" ]]; then
-        echo "Input the FILE extension to search for without a dot: "
-        read -rp "Enter your choice: " choice
-        clear
-    else
-        choice=$1
-    fi
-
-    sudo find "$PWD" -type f -name "*.$choice" -printf "%s %h\n" | sort -ru -o "large-files.txt"
-
-    if [[ -f "large-files.txt" ]]; then
-        sudo gnome-text-editor "large-files.txt"
-        sudo rm "large-files.txt"
-    fi
-}
-
-## MediaInfo
-mi() {
-    local file
-
-    if [[ -z "$1" ]]; then
-        ls -1AhFv --color --group-directories-first
-        echo
-        read -rp "Please enter the relative FILE path: " file
-        echo
-        mediainfo "$file"
-    else
-        mediainfo "$1"
-    fi
-}
-
+# Sizes are disk usage, matching du: each hard-linked file counts once toward a total.
+# When stderr is a terminal, a progress bar shows percent done, elapsed time and time left.
+# A first pass counts entries without reading their metadata so that the bar has an end.
 dsize() (
     local recurse=0 show=0 cols=${COLUMNS:-80} path abs status=0 errors skipped entries began
     local opt value kib min_kib='' max_kib=''
@@ -535,6 +478,11 @@ BEGIN {
     return "$status"
 )
 
+
+# ==============================================================================
+# IMAGES AND VIDEOS
+# ==============================================================================
+
 _jpg_files_over_size() {
     local size="$1"
     [[ "$size" =~ ^[0-9]+$ ]] || {
@@ -542,4 +490,31 @@ _jpg_files_over_size() {
         return 1
     }
     find "$PWD" -type f \( -iname '*.jpg' -o -iname '*.jpeg' \) -size "+${size}M"
+}
+
+big_img() {
+    _jpg_files_over_size "${1:-10}"
+}
+
+jpgsize() {
+    local size="${1-}"
+    if [[ -z "$size" ]]; then
+        read -r -p 'Minimum image size (MiB): ' size || return 1
+    fi
+    _jpg_files_over_size "$size"
+}
+
+big_vids() {
+    local count="${1-}"
+    if [[ -z "$count" ]]; then
+        read -r -p "Enter the max number of results: " count || return 1
+        echo
+    fi
+    if [[ ! "$count" =~ ^[1-9][0-9]*$ ]]; then
+        printf 'Usage: big_vids [POSITIVE_COUNT]\n' >&2
+        return 1
+    fi
+    echo "Listing the $count largest videos"
+    echo
+    find "$PWD" -type f \( -iname '*.mkv' -o -iname '*.mp4' \) -exec du -h -- {} + | grep -Ev '\(x265\)' | sort -hr | head -n "$count"
 }

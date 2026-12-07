@@ -1,33 +1,42 @@
 #!/usr/bin/env bash
+#
 # 05_package_management.sh
-# Provides shortcuts for pacman, Mamba, GCC, Firefox, and Wine.
+#
+# Pacman shortcuts, build tools, installer scripts, and Wine.
+#
 
-# Pacman commands
-# `install` is now a function (see ~/.bash_functions.d/14_package_manager.sh)
+# ==============================================================================
+# PACMAN
+# ==============================================================================
+
+# `install` is a function in ~/.bash_functions.d/05_package_management.sh.
 alias remove='c; sudo pacman -Rns'
 alias search='c; pacman -Ss'
 alias clean='c; sudo pacman -Rns $(pacman -Qdtq) 2>/dev/null; sudo pacman -Scc --noconfirm'
 
-# File format conversion
-alias d2u='dos2unix'
 
-# Kernel management
-alias ml='mainline'
-alias mll='mainline list | sort -h'
-alias mli='mainline install'
-alias mlu='mainline uninstall'
+# ==============================================================================
+# BUILD TOOLS
+# ==============================================================================
 
-# GitHub scripts
-alias gus="bash <(curl -fsSL https://user-scripts.optimizethis.net)"
-alias gdl="bash <(curl -fsSL https://mirrors.optimizethis.net)"
-
-# GCC and compilation
 alias show_gcc='c; gcc -pipe -fno-plt -march=native -E -v - </dev/null 2>&1 | grep cc1'
-alias runff='bash ~/tmp/test.sh --build --enable-gpl-and-non-free --latest'
 alias fft='c; ./repo.sh'
 alias ffc='c; ./configure --help'
 
-# Wine (a function, not an alias: aliases cannot forward "$@" arguments)
+
+# ==============================================================================
+# INSTALLER SCRIPTS
+# ==============================================================================
+
+alias gus="bash <(curl -fsSL https://user-scripts.optimizethis.net)"
+alias gdl="bash <(curl -fsSL https://mirrors.optimizethis.net)"
+
+
+# ==============================================================================
+# WINE
+# ==============================================================================
+
+# A function, because an alias cannot pass "$@" through an environment prefix.
 wine32() {
     WINEARCH=win32 WINEPREFIX="$HOME/.wine32" wine "$@"
 }

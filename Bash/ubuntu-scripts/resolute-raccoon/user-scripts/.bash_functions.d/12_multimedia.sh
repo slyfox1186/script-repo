@@ -1,29 +1,13 @@
 #!/usr/bin/env bash
-# FFmpeg, ImageMagick and Media Functions
+#
+# 12_multimedia.sh
+#
+# Builds and downloads FFmpeg, inspects media, and resizes images.
+#
 
-ffs() {
-    local repo_dir="$HOME/.local/share/ffmpeg-build-script" repo_status
-    local repo_url='https://github.com/slyfox1186/ffmpeg-build-script.git'
-
-    if [[ -e "$repo_dir" ]]; then
-        if [[ ! -d "$repo_dir/.git" ]] || [[ $(git -C "$repo_dir" remote get-url origin) != "$repo_url" ]]; then
-            printf 'Refusing to replace an unrelated directory: %s\n' "$repo_dir" >&2
-            return 1
-        fi
-        repo_status=$(git -C "$repo_dir" status --porcelain) || return
-        if [[ -n "$repo_status" ]]; then
-            printf 'Local changes exist in %s; leaving them untouched.\n' "$repo_dir" >&2
-            return 1
-        fi
-        git -C "$repo_dir" pull --ff-only || return
-    else
-        mkdir -p -- "${repo_dir%/*}" || return
-        git clone -- "$repo_url" "$repo_dir" || return
-    fi
-    ffr "$repo_dir/build-ffmpeg.py" "$@"
-}
-
-## FFMPEG COMMANDS ##
+# ==============================================================================
+# FFMPEG
+# ==============================================================================
 
 _run_ffmpeg_builder() {
     local mode="$1" script="${2-}"
@@ -57,39 +41,44 @@ _run_ffmpeg_builder() {
 }
 
 ffr() { _run_ffmpeg_builder normal "$@"; }
+
 ffrv() { _run_ffmpeg_builder verbose "$@"; }
 
-## IMAGEMAGICK ##
+ffs() {
+    local repo_dir="$HOME/.local/share/ffmpeg-build-script" repo_status
+    local repo_url='https://github.com/slyfox1186/ffmpeg-build-script.git'
 
-# Downsample image to 50% of the original dimensions using sharper settings
-magick50() (
-    local pic
-
-    shopt -s nullglob
-    for pic in *.jpg; do
-        [[ "$pic" == *-50.jpg ]] && continue
-        magick "$pic" -colorspace sRGB -filter LanczosRadius -distort Resize 50% -colorspace sRGB "${pic%.jpg}-50.jpg" || return
-    done
-)
-
-##########################
-## SORT IMAGES BY WIDTH ##
-##########################
-
-# Prints WIDTHxHEIGHT and the full path of every JPG below the current folder, narrowest first.
-jpgs() {
-    find "$PWD" -type f -iname '*.jpg' -exec identify -format '%w\t%wx%h\t%d/%f\n' {} + | sort -t $'\t' -k1,1n | cut -f2-
+    if [[ -e "$repo_dir" ]]; then
+        if [[ ! -d "$repo_dir/.git" ]] || [[ $(git -C "$repo_dir" remote get-url origin) != "$repo_url" ]]; then
+            printf 'Refusing to replace an unrelated directory: %s\n' "$repo_dir" >&2
+            return 1
+        fi
+        repo_status=$(git -C "$repo_dir" status --porcelain) || return
+        if [[ -n "$repo_status" ]]; then
+            printf 'Local changes exist in %s; leaving them untouched.\n' "$repo_dir" >&2
+            return 1
+        fi
+        git -C "$repo_dir" pull --ff-only || return
+    else
+        mkdir -p -- "${repo_dir%/*}" || return
+        git clone -- "$repo_url" "$repo_dir" || return
+    fi
+    ffr "$repo_dir/build-ffmpeg.py" "$@"
 }
 
-#######################################
-## IMAGEMAGICK LIST IMAGE DIMENSIONS ##
-#######################################
-
-ffp() {
-    find "$PWD" -type f -iname '*.jpg' -exec sh -c 'for image do identify -format "%wx%h" "$image"; printf " %s\n" "$image"; done' sh {} + > 00-pic-sizes.txt
+ffdl() {
+    clear
+    wget --show-progress -cqO "ff.sh" "https://ffdl.optimizethis.net"
+    ./ff.sh
+    sudo rm ff.sh
+    clear; ls -1AhFv --color --group-directories-first
 }
 
-## MediaInfo
+
+# ==============================================================================
+# MEDIA INFORMATION
+# ==============================================================================
+
 mi() {
     local file
 
@@ -103,3 +92,28 @@ mi() {
         mediainfo "$1"
     fi
 }
+
+ffp() {
+    find "$PWD" -type f -iname '*.jpg' -exec sh -c 'for image do identify -format "%wx%h" "$image"; printf " %s\n" "$image"; done' sh {} + > 00-pic-sizes.txt
+}
+
+# Prints WIDTHxHEIGHT and the full path of every JPG below the current folder, narrowest first.
+jpgs() {
+    find "$PWD" -type f -iname '*.jpg' -exec identify -format '%w\t%wx%h\t%d/%f\n' {} + | sort -t $'\t' -k1,1n | cut -f2-
+}
+
+
+# ==============================================================================
+# IMAGEMAGICK
+# ==============================================================================
+
+# Downsample image to 50% of the original dimensions using sharper settings
+magick50() (
+    local pic
+
+    shopt -s nullglob
+    for pic in *.jpg; do
+        [[ "$pic" == *-50.jpg ]] && continue
+        magick "$pic" -colorspace sRGB -filter LanczosRadius -distort Resize 50% -colorspace sRGB "${pic%.jpg}-50.jpg" || return
+    done
+)

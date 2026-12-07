@@ -1,7 +1,7 @@
 # shellcheck shell=bash
-# Sources the category files in .bash_functions.d. This file is sourced after .bash_aliases,
-# so alias expansion is disabled while Bash parses the function bodies; otherwise aliases such
-# as `ls`, `cat`, and `chmod` are captured inside them with duplicated options or sudo.
+# Sources the category files in .bash_functions.d. Alias expansion is disabled while Bash parses
+# the function bodies: when .bashrc has already loaded the aliases, aliases such as `ls`, `cat`,
+# and `chmod` would otherwise be captured inside them with duplicated options or sudo.
 __bash_functions_restore_alias_expansion=false
 if shopt -q expand_aliases; then
     __bash_functions_restore_alias_expansion=true

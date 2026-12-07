@@ -1,133 +1,399 @@
 #!/usr/bin/env bash
+#
 # 02_filesystem.sh
-# Navigates, copies, moves, removes, and inspects files and directories.
+#
+# Navigates, creates, finds, lists, copies, deletes, syncs and backs up files.
+#
 
-# NOTE: ffind, mf, and mdir used to live here but were shadowed at the prompt by
-# aliases in 20_optimized_functions.sh (alias ffind='ffind_enhanced', etc.).
-# The enhanced versions are the ones that actually run, so the old duplicates
-# were removed to avoid alias/function name collisions.
+# ==============================================================================
+# NAVIGATION
+# ==============================================================================
 
-# Change directory, then refresh the terminal view on success.
+# cd wrapper: every successful directory change is also recorded on the directory stack, so
+# `dirs -v` lists where you have been and `popd` returns to the previous folder. Options such
+# as -P, -L and -- reach the builtin unchanged.
+# Lists the new folder only when typed at the prompt, so functions that call cd, or
+# capture its output, get a plain directory change.
 cd() {
     builtin cd "$@" || return
-
-    if alias cl &>/dev/null; then
-        eval cl
-    else
+    builtin pushd -n "$OLDPWD" > /dev/null
+    if [[ -t 1 && ${#FUNCNAME[@]} -eq 1 ]]; then
         clear
-        ls -1AhFSv --color=auto --group-directories-first
+        ls -1AhFv --color=auto --group-directories-first
     fi
+    return 0
 }
 
-# Copy file
-cpf() {
-    [[ ! -d "$HOME/tmp" ]] && mkdir -p "$HOME/tmp"
-    cp "$1" "$HOME/tmp/$1"
-    chown -R "$USER:$USER" "$HOME/tmp/$1"
-    chmod -R 744 "$HOME/tmp/$1"
-    clear
-    ls -1AhFv --color --group-directories-first
+
+# ==============================================================================
+# CREATE FILES AND FOLDERS
+# ==============================================================================
+
+mf() {
+    local file="${1-}"
+
+    if [[ -z "$file" ]]; then
+        read -r -p "Enter filename: " file || return 1
+    fi
+    [[ -n "$file" ]] || return 1
+    touch -- "$file" || return
+    clear; ls -1AhFv --color --group-directories-first
 }
 
-# Move file
-mvf() {
-    [[ ! -d "$HOME/tmp" ]] && mkdir -p "$HOME/tmp"
-    mv "$1" "$HOME/tmp/$1"
-    chown -R "$USER:$USER" "$HOME/tmp/$1"
-    chmod -R 744 "$HOME/tmp/$1"
-    clear
-    ls -1AhFv --color --group-directories-first
+mdir() {
+    local dir="${1-}"
+
+    if [[ -z "$dir" ]]; then
+        read -r -p "Enter directory name: " dir || return 1
+    fi
+    [[ -n "$dir" ]] || return 1
+    mkdir -p -- "$dir" && cd -- "$dir" || return
+    clear; ls -1AhFv --color --group-directories-first
 }
 
-# RM COMMANDS ##
+# Enhanced file creation with templates
+mf_enhanced() {
+    local file="$1"
+    local template="$2"
+    local -A templates
 
-# Remove directory (optimized version - combines the duplicate functions)
-rmd() {
-    local path
-    local -a dirs
+    # Define file templates
+    templates=(
+        ["bash"]="#!/usr/bin/env bash\n\n# Description: \n# Author: $(whoami)\n# Date: $(date +%Y-%m-%d)\n\n"
+        ["python"]="#!/usr/bin/env python3\n\n\"\"\"\nDescription: \nAuthor: $(whoami)\nDate: $(date +%Y-%m-%d)\n\"\"\"\n\n"
+        ["html"]="<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"UTF-8\">\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n    <title>Document</title>\n</head>\n<body>\n    \n</body>\n</html>"
+        ["js"]="/**\n * Description: \n * Author: $(whoami)\n * Date: $(date +%Y-%m-%d)\n */\n\n"
+    )
+
+    if [[ -z "$file" ]]; then
+        read -rp "Enter filename: " file
+        echo "Available templates: ${!templates[*]}"
+        read -rp "Enter template type (or press Enter for none): " template
+    fi
+
+    if [[ -f "$file" ]]; then
+        echo "File already exists: $file"
+        read -rp "Overwrite? (y/N): " confirm
+        [[ "$confirm" != "y" ]] && return 1
+    fi
+
+    # Create file with template if specified
+    if [[ -n "$template" && -n "${templates[$template]}" ]]; then
+        echo -e "${templates[$template]}" > "$file"
+        echo "Created $file with $template template"
+    else
+        touch "$file"
+        echo "Created empty file: $file"
+    fi
+
+    chmod 755 "$file"
+    clear; ls -1AhFv --color --group-directories-first
+}
+
+# Smart directory creation with git init option
+mdir_enhanced() {
+    local dir="$1"
+    local init_git="$2"
+
+    if [[ -z "$dir" ]]; then
+        read -rp "Enter directory name: " dir
+        read -rp "Initialize git repository? (y/N): " init_git
+    fi
+
+    if [[ -d "$dir" ]]; then
+        echo "Directory already exists: $dir"
+        read -rp "Continue anyway? (y/N): " confirm
+        [[ "$confirm" != "y" ]] && return 1
+    fi
+
+    mkdir -p "$dir"
+    cd "$dir" || return 1
+
+    if [[ "$init_git" == "y" ]]; then
+        git init
+        echo "# $(basename "$PWD")" > README.md
+        echo "Created README.md"
+
+        # Create basic .gitignore
+        cat > .gitignore << 'EOF'
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Editor files
+*.swp
+*.swo
+*~
+
+# Log files
+*.log
+
+# Temporary files
+*.tmp
+*.temp
+EOF
+        echo "Created .gitignore"
+    fi
+
+    echo "Created directory: $dir"
+    clear; ls -1AhFv --color --group-directories-first
+}
+
+
+# ==============================================================================
+# FIND FILES
+# ==============================================================================
+
+ffind() {
+    local fname="${1-}" ftype="${2-}" fpath="${3-}"
+    local -a find_args
 
     if (($# == 0)); then
-        clear
-        ls -1AvhF --color --group-directories-first
-        echo
-        read -r -a dirs -p "Enter the directory path(s) to delete: "
-    else
-        dirs=("$@")
+        read -r -p "Enter the name to search for: " fname
+        read -r -p "Enter a type of FILE (d|f|blank for any): " ftype
+        read -r -p "Enter the starting path (blank for current directory): " fpath
     fi
-
-    ((${#dirs[@]} > 0)) || return 1
-    for path in "${dirs[@]}"; do
-        if [[ -z "$path" ]] || _is_protected_path "$path"; then
-            printf 'Refusing unsafe directory target: %q\n' "$path" >&2
-            return 1
-        fi
-    done
-    _confirm_delete "${dirs[@]}" || return 1
-    sudo rm -rf -- "${dirs[@]}" || return
-    echo
-    ls -1AvhF --color --group-directories-first
-}
-
-# Remove file
-rmf() {
-    local -a files
-
-    if (($# == 0)); then
-        clear
-        ls -1AvhF --color --group-directories-first
-        echo
-        read -r -a files -p "Enter the file path(s) to delete: "
-    else
-        files=("$@")
+    if [[ -z "$fname" ]]; then
+        echo "A name to search for is required."
+        return 1
     fi
+    fpath=${fpath:-.}
 
-    ((${#files[@]} > 0)) || return 1
-    _confirm_delete "${files[@]}" || return 1
-    sudo rm -- "${files[@]}" || return
-    echo
-    ls -1AvhF --color --group-directories-first
-}
-
-## TAKE OWNERSHIP COMMANDS
-
-toa() {
-    sudo chown -R "$USER":"$USER" "$PWD"
-    sudo chmod -R 744 "$PWD"
-    clear; ls -1AvhF --color --group-directories-first
-}
-
-town() {
-    local files
-    files=("$@")
-
-    for file in "${files[@]}"; do
-        if [[ -e "$file" ]]; then
-            if sudo chmod 755 "$file" && sudo chown "$USER":"$USER" "$file"; then
-                clear
-                ls -1AvhF --color --group-directories-first
-            else
-                clear
-                echo "Failed to change ownership and permissions of: $file"
+    find_args=("$fpath" -iname "$fname")
+    if [[ -n "$ftype" ]]; then
+        case "$ftype" in
+            d|f) find_args+=(-type "$ftype") ;;
+            *)
+                echo "Invalid FILE type. Please use \"d\" for directories or \"f\" for files."
                 return 1
-            fi
+                ;;
+        esac
+    fi
+
+    command find "${find_args[@]}"
+}
+
+# Improved find with better error handling and features
+ffind_enhanced() {
+    local fname="$1"
+    local ftype="$2"
+    local fpath="${3:-.}"
+    local max_depth="$4"
+    local case_sensitive="$5"
+    local -a find_args
+
+    # Interactive mode if no arguments
+    if [[ "$#" -eq 0 ]]; then
+        echo "Enhanced Find Utility"
+        echo "======================="
+        read -rp "Search term: " fname
+        echo "File types: [f]ile, [d]irectory, [l]ink, [any]"
+        read -rp "Type (default: any): " ftype
+        read -rp "Search path (default: current dir): " fpath
+        read -rp "Max depth (default: unlimited): " max_depth
+        read -rp "Case sensitive? (y/N): " case_sensitive
+
+        fpath="${fpath:-.}"
+    fi
+
+    # Validate search path
+    if [[ ! -d "$fpath" ]]; then
+        echo "Invalid search path: $fpath"
+        return 1
+    fi
+
+    # Build find command
+    find_args=("$fpath")
+
+    # Add max depth
+    if [[ -n "$max_depth" && "$max_depth" =~ ^[0-9]+$ ]]; then
+        find_args+=(-maxdepth "$max_depth")
+    fi
+
+    # Add name search (case sensitivity)
+    if [[ "$case_sensitive" == "y" ]]; then
+        find_args+=(-name "$fname")
+    else
+        find_args+=(-iname "$fname")
+    fi
+
+    # Add type filter
+    case "$ftype" in
+        f|file) find_args+=(-type f) ;;
+        d|dir|directory) find_args+=(-type d) ;;
+        l|link) find_args+=(-type l) ;;
+    esac
+
+    echo "Searching for '$fname' in $fpath..."
+    echo "Command: find ${find_args[*]}"
+    echo
+
+    # Execute find and format output
+    local results=0
+    while IFS= read -r result; do
+        ((results++))
+
+        # Get file info
+        if [[ -f "$result" ]]; then
+            local size=$(du -h "$result" 2>/dev/null | cut -f1)
+            local modified=$(stat -c '%Y' "$result" 2>/dev/null | xargs -I {} date -d '@{}' '+%Y-%m-%d %H:%M')
+            echo "$result ($size, modified: $modified)"
+        elif [[ -d "$result" ]]; then
+            local items=$(find "$result" -maxdepth 1 2>/dev/null | wc -l)
+            echo "$result ($((items-1)) items)"
         else
-            clear
-            echo "File does not exist: $file"
-            return 1
+            echo "$result"
         fi
-    done
+    done < <(find "${find_args[@]}" 2>/dev/null)
+
+    echo
+    if [[ $results -eq 0 ]]; then
+        echo "No results found"
+    else
+        echo "Found $results result(s)"
+    fi
 }
 
-## FIX USER FOLDER PERMISSIONS up = user permissions
-fix_up() {
-    sudo find "$HOME/.gnupg" -type f -exec chmod 600 {} \;
-    sudo find "$HOME/.gnupg" -type d -exec chmod 700 {} \;
-    sudo find "$HOME/.ssh" -type d -exec chmod 700 {} \;
-    sudo find "$HOME/.ssh/id_rsa.pub" -type f -exec chmod 644 {} \;
-    sudo find "$HOME/.ssh/id_rsa" -type f -exec chmod 600 {} \;
+# Smart file search with content preview
+search_files() {
+    local search_term="$1"
+    local file_pattern="${2:-*}"
+    local search_path="${3:-.}"
+    local show_content="${4:-n}"
+
+    if [[ -z "$search_term" ]]; then
+        echo "Usage: search_files <search_term> [file_pattern] [path] [show_content]"
+        echo "Example: search_files 'function' '*.sh' /home/user y"
+        return 1
+    fi
+
+    echo "Searching for '$search_term' in $file_pattern files"
+    echo "Path: $search_path"
+    echo "=================================================="
+    echo
+
+    local results=0
+    while IFS= read -r file; do
+        ((results++))
+        local matches=$(grep -c "$search_term" "$file" 2>/dev/null)
+        echo "$file ($matches matches)"
+
+        if [[ "$show_content" == "y" ]]; then
+            echo "   Preview:"
+            grep -n "$search_term" "$file" 2>/dev/null | head -3 | sed 's/^/   /'
+            echo
+        fi
+    done < <(find "$search_path" -name "$file_pattern" -type f -exec grep -l "$search_term" {} \; 2>/dev/null)
+
+    if [[ $results -eq 0 ]]; then
+        echo "No files found containing '$search_term'"
+    else
+        echo "Found $results file(s) containing '$search_term'"
+    fi
 }
 
-## Count files in the directory
+
+# ==============================================================================
+# LISTINGS AND COUNTS
+# ==============================================================================
+
+# Display files in a directory with various sort options
+ls_interactive() {
+  local choice
+  if [[ -z "$1" ]]; then
+    echo "Please provide the full path of a folder as an argument."
+    return 1
+  fi
+
+  if [[ ! -d "$1" ]]; then
+    echo "The provided path is not a valid directory."
+    return 1
+  fi
+
+  echo "How do you want to display the files?"
+  echo "1. By name"
+  echo "2. By date installed"
+  echo "3. By date modified"
+  echo "4. By date accessed"
+  echo "5. By date created"
+  echo "6. By size"
+
+  read -rp "Enter your choice (1-6): " choice
+
+  case $choice in
+    1)
+      ls -1 "$1"
+      ;;
+    2)
+      ls -1tr "$1"
+      ;;
+    3)
+      ls -1t "$1"
+      ;;
+    4)
+      ls -1u "$1"
+      ;;
+    5)
+      ls -1U "$1"
+      ;;
+    6)
+      ls -1S "$1"
+      ;;
+    *)
+      echo "Invalid choice. Please enter a number between 1 and 6."
+      ;;
+  esac
+}
+
+dfl() {
+    local choice
+
+    if [[ -z "${1-}" ]]; then
+        echo "Please provide the full path of a folder as an argument."
+        return 1
+    fi
+    if [[ ! -d "$1" ]]; then
+        echo "The provided path is not a valid directory."
+        return 1
+    fi
+
+    echo "How do you want to display the files?"
+    echo "1. By name"
+    echo "2. By date modified, oldest first"
+    echo "3. By date modified, newest first"
+    echo "4. By date accessed, newest first"
+    echo "5. By date created, newest first"
+    echo "6. By size, largest first"
+
+    read -r -p "Enter your choice (1-6): " choice
+
+    case $choice in
+        1) ls -1 -- "$1" ;;
+        2) ls -1tr -- "$1" ;;
+        3) ls -1t -- "$1" ;;
+        4) ls -1tu -- "$1" ;;
+        5) ls -1t --time=birth -- "$1" ;;
+        6) ls -1S -- "$1" ;;
+        *)
+            echo "Invalid choice. Please enter a number between 1 and 6."
+            return 1
+            ;;
+    esac
+}
+
+# Count every item (files, folders, links) directly inside the current folder.
+countf() {
+    local item_count
+    clear
+    item_count=$(find . -mindepth 1 -maxdepth 1 -printf . | wc -c)
+    echo "There are $item_count items in this folder"
+}
+
 count_dir() {
     local keep_count
     keep_count=$(find . -maxdepth 1 -type f | wc -l)
@@ -143,18 +409,34 @@ count_dirr() {
     echo
 }
 
-# COUNT ITEMS IN THE CURRENT FOLDER W/O SUBDIRECTORIES INCLUDED
-countf() {
-    local item_count
-    clear
-    item_count=$(find . -mindepth 1 -maxdepth 1 -printf . | wc -c)
-    echo "There are $item_count items in this folder"
+count_lines() {
+    if [[ -z "$1" ]]; then
+        echo "Usage: count_lines \"<filename>\""
+        return 1
+    fi
+
+    local FILENAME
+    FILENAME="$1"
+
+    find ./ -type f -name "$FILENAME" -exec wc -l {} + 2>/dev/null |
+    grep -v total |
+    sort -nr |
+    awk '{sub(/^\.\//, "", $2); print NR ". " $2 ": " $1 " lines"}'
 }
 
-## Refresh thumbnail cache
-rftn() {
-    sudo rm -fr "$HOME/.cache/thumbnails"*
-    sudo file "$HOME/.cache/thumbnails"
+count_chars() {
+    if [[ -z "$1" ]]; then
+        echo "Usage: count_chars \"<filename>\""
+        return 1
+    fi
+
+    local FILENAME
+    FILENAME="$1"
+
+    find ./ -type f -name "$FILENAME" -exec wc -m {} + 2>/dev/null |
+    grep -v total |
+    sort -nr |
+    awk '{sub(/^\.\//, "", $2); print NR ". " $2 ": " $1 " chars"}'
 }
 
 # Get system space specs
@@ -231,56 +513,25 @@ fs_info() {
     fi
 }
 
-# Display files in a directory with various sort options
-ls_interactive() {
-  local choice
-  if [[ -z "$1" ]]; then
-    echo "Please provide the full path of a folder as an argument."
-    return 1
-  fi
 
-  if [[ ! -d "$1" ]]; then
-    echo "The provided path is not a valid directory."
-    return 1
-  fi
+# ==============================================================================
+# COPY AND MOVE
+# ==============================================================================
 
-  echo "How do you want to display the files?"
-  echo "1. By name"
-  echo "2. By date installed"
-  echo "3. By date modified"
-  echo "4. By date accessed"
-  echo "5. By date created"
-  echo "6. By size"
+# Copy or move a file or folder into ~/tmp, keeping its name, ownership and permissions.
+cpf() {
+    (($# > 0)) || { printf 'Usage: cpf PATH...\n' >&2; return 1; }
+    mkdir -p -- "$HOME/tmp" && cp -a -- "$@" "$HOME/tmp/" || return
+    clear; ls -1AhFv --color --group-directories-first
+}
 
-  read -rp "Enter your choice (1-6): " choice
-
-  case $choice in
-    1)
-      ls -1 "$1"
-      ;;
-    2)
-      ls -1tr "$1"
-      ;;
-    3)
-      ls -1t "$1"
-      ;;
-    4)
-      ls -1u "$1"
-      ;;
-    5)
-      ls -1U "$1"
-      ;;
-    6)
-      ls -1S "$1"
-      ;;
-    *)
-      echo "Invalid choice. Please enter a number between 1 and 6."
-      ;;
-  esac
+mvf() {
+    (($# > 0)) || { printf 'Usage: mvf PATH...\n' >&2; return 1; }
+    mkdir -p -- "$HOME/tmp" && mv -- "$@" "$HOME/tmp/" || return
+    clear; ls -1AhFv --color --group-directories-first
 }
 
 # Define this function in your ~/.bashrc (or source it from a script file)
-
 copy_this() {
   local src dest
   local -a INCLUDE=() EXCLUDE=()
@@ -374,36 +625,12 @@ EOF
   "${cmd[@]}"
 }
 
-count_lines() {
-    if [[ -z "$1" ]]; then
-        echo "Usage: count_lines \"<filename>\""
-        return 1
-    fi
 
-    local FILENAME
-    FILENAME="$1"
+# ==============================================================================
+# DELETE
+# ==============================================================================
 
-    find ./ -type f -name "$FILENAME" -exec wc -l {} + 2>/dev/null |
-    grep -v total |
-    sort -nr |
-    awk '{sub(/^\.\//, "", $2); print NR ". " $2 ": " $1 " lines"}'
-}
-
-count_chars() {
-    if [[ -z "$1" ]]; then
-        echo "Usage: count_chars \"<filename>\""
-        return 1
-    fi
-
-    local FILENAME
-    FILENAME="$1"
-
-    find ./ -type f -name "$FILENAME" -exec wc -m {} + 2>/dev/null |
-    grep -v total |
-    sort -nr |
-    awk '{sub(/^\.\//, "", $2); print NR ". " $2 ": " $1 " chars"}'
-}
-
+# Succeeds when PATH is /, $HOME, an ancestor of $HOME, or a top-level system directory.
 _is_protected_path() {
     local path
     path=$(realpath -m -- "$1") || return 0
@@ -414,6 +641,7 @@ _is_protected_path() {
     [[ "$HOME/" == "$path/"* ]]
 }
 
+# Shows the targets and asks before deleting with sudo.
 _confirm_delete() {
     local answer
     printf 'About to delete with sudo:\n'
@@ -422,38 +650,202 @@ _confirm_delete() {
     [[ $answer == [yY] || $answer == [yY][eE][sS] ]]
 }
 
-dfl() {
-    local choice
+rmf() {
+    local -a files
 
-    if [[ -z "${1-}" ]]; then
-        echo "Please provide the full path of a folder as an argument."
-        return 1
+    if (($# == 0)); then
+        clear
+        ls -1AvhF --color --group-directories-first
+        echo
+        read -r -a files -p "Enter the file path(s) to delete: "
+    else
+        files=("$@")
     fi
-    if [[ ! -d "$1" ]]; then
-        echo "The provided path is not a valid directory."
-        return 1
+
+    ((${#files[@]} > 0)) || return 1
+    _confirm_delete "${files[@]}" || return 1
+    sudo rm -- "${files[@]}" || return
+    echo
+    ls -1AvhF --color --group-directories-first
+}
+
+rmd() {
+    local path
+    local -a dirs
+
+    if (($# == 0)); then
+        clear
+        ls -1AvhF --color --group-directories-first
+        echo
+        read -r -a dirs -p "Enter the directory path(s) to delete: "
+    else
+        dirs=("$@")
     fi
 
-    echo "How do you want to display the files?"
-    echo "1. By name"
-    echo "2. By date modified, oldest first"
-    echo "3. By date modified, newest first"
-    echo "4. By date accessed, newest first"
-    echo "5. By date created, newest first"
-    echo "6. By size, largest first"
-
-    read -r -p "Enter your choice (1-6): " choice
-
-    case $choice in
-        1) ls -1 -- "$1" ;;
-        2) ls -1tr -- "$1" ;;
-        3) ls -1t -- "$1" ;;
-        4) ls -1tu -- "$1" ;;
-        5) ls -1t --time=birth -- "$1" ;;
-        6) ls -1S -- "$1" ;;
-        *)
-            echo "Invalid choice. Please enter a number between 1 and 6."
+    ((${#dirs[@]} > 0)) || return 1
+    for path in "${dirs[@]}"; do
+        if [[ -z "$path" ]] || _is_protected_path "$path"; then
+            printf 'Refusing unsafe directory target: %q\n' "$path" >&2
             return 1
-            ;;
-    esac
+        fi
+    done
+    _confirm_delete "${dirs[@]}" || return 1
+    sudo rm -rf -- "${dirs[@]}" || return
+    echo
+    ls -1AvhF --color --group-directories-first
+}
+
+
+# ==============================================================================
+# OWNERSHIP AND PERMISSIONS
+# ==============================================================================
+
+# Take ownership of the current directory tree. Directories and files that are already
+# executable stay traversable or runnable; plain files do not become executable.
+toa() {
+    local answer
+    if _is_protected_path "$PWD"; then
+        printf 'Refusing to change ownership of %s.\n' "$PWD" >&2
+        return 1
+    fi
+    read -r -p "Take ownership of everything under $PWD? [y/N] " answer || return 1
+    [[ $answer == [yY] || $answer == [yY][eE][sS] ]] || return 1
+    sudo chown -R -- "$USER:$USER" "$PWD" && sudo chmod -R u+rwX,go+rX -- "$PWD" || return
+    clear; ls -1AvhF --color --group-directories-first
+}
+
+town() {
+    local file
+
+    (($# > 0)) || { printf 'Usage: town PATH...\n' >&2; return 1; }
+    for file in "$@"; do
+        if [[ ! -e "$file" ]]; then
+            echo "File does not exist: $file"
+            return 1
+        fi
+        if ! sudo chown -- "$USER:$USER" "$file" || ! sudo chmod 755 -- "$file"; then
+            echo "Failed to change ownership and permissions of: $file"
+            return 1
+        fi
+    done
+    clear
+    ls -1AvhF --color --group-directories-first
+}
+
+
+# ==============================================================================
+# RSYNC
+# ==============================================================================
+
+# rsync -R copies the path after "/./", so inserting it before the last component recreates
+# only the source folder itself inside the destination, not its full absolute path.
+_rsync_relative_source() {
+    local source
+    source=$(realpath -e -- "$1") || return
+    printf '%s/./%s\n' "${source%/*}" "${source##*/}"
+}
+
+rsr() {
+    local destination source modified_source
+
+    echo "This rsync command recursively copies the source folder into the chosen destination."
+    echo "The original files stay in the source folder. To move them instead, use 'rsrd'."
+    echo
+    read -r -p "Enter the source path: " source || return 1
+    read -r -p "Enter the destination path: " destination || return 1
+    modified_source=$(_rsync_relative_source "$source") || return
+    echo
+
+    rsync -aR --acls --mkpath --info=progress2 -- "$modified_source" "$destination"
+}
+
+rsrd() {
+    local answer destination source modified_source
+
+    echo "This rsync command recursively moves the source folder into the chosen destination."
+    echo "Each source file is DELETED after it has been copied. To keep them, use 'rsr'."
+    echo
+    read -r -p "Enter the source path: " source || return 1
+    read -r -p "Enter the destination path: " destination || return 1
+    modified_source=$(_rsync_relative_source "$source") || return
+    source=${modified_source/\/.\//\/}
+    if _is_protected_path "$source"; then
+        printf 'Refusing to move %s.\n' "$source" >&2
+        return 1
+    fi
+    read -r -p "Move $source into $destination? [y/N] " answer || return 1
+    [[ $answer == [yY] || $answer == [yY][eE][sS] ]] || return 1
+    echo
+
+    rsync -aR --acls --mkpath --info=progress2 --remove-source-files -- "$modified_source" "$destination" || return
+    # --remove-source-files leaves the emptied folder tree behind.
+    find "$source" -depth -type d -empty -delete
+}
+
+
+# ==============================================================================
+# BACKUPS
+# ==============================================================================
+
+# Quick backup utility
+quick_backup() {
+    local source_path="$1"
+    local backup_name="${2:-backup_$(date +%Y%m%d_%H%M%S)}"
+    local backup_dir="$HOME/backups"
+
+    if [[ -z "$source_path" ]]; then
+        echo "Usage: quick_backup <source_path> [backup_name]"
+        echo "Example: quick_backup /home/user/project my_project_backup"
+        return 1
+    fi
+
+    if [[ ! -e "$source_path" ]]; then
+        echo "Source path does not exist: $source_path"
+        return 1
+    fi
+
+    # Create backup directory if it doesn't exist
+    [[ ! -d "$backup_dir" ]] && mkdir -p "$backup_dir"
+
+    echo "Creating backup: $backup_name"
+    echo "================================="
+    echo "Source: $source_path"
+    echo "Destination: $backup_dir/$backup_name.tar.gz"
+    echo
+
+    # Create compressed backup
+    if tar -czf "$backup_dir/$backup_name.tar.gz" -C "$(dirname "$source_path")" "$(basename "$source_path")"; then
+        local backup_size=$(du -h "$backup_dir/$backup_name.tar.gz" | cut -f1)
+        echo "Backup created successfully!"
+        echo "Size: $backup_size"
+        echo "Location: $backup_dir/$backup_name.tar.gz"
+    else
+        echo "Backup failed!"
+        return 1
+    fi
+}
+
+# List all backups
+list_backups() {
+    local backup_dir="$HOME/backups"
+
+    if [[ ! -d "$backup_dir" ]]; then
+        echo "No backup directory found at $backup_dir"
+        return 1
+    fi
+
+    echo "Available Backups"
+    echo "==================="
+
+    if [[ -z "$(ls -A "$backup_dir" 2>/dev/null)" ]]; then
+        echo "No backups found"
+        return 0
+    fi
+
+    ls -lht "$backup_dir" | awk 'NR>1 {
+        size = $5
+        date = $6 " " $7 " " $8
+        name = $9
+        printf "%-15s %-20s %s\n", size, date, name
+    }'
 }
