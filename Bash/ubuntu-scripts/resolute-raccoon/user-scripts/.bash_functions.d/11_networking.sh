@@ -2,7 +2,7 @@
 #
 # 11_networking.sh
 #
-# Downloads files and checks addresses and ports.
+# Downloads files, checks addresses and ports, and connects between the two PCs.
 #
 
 # ==============================================================================

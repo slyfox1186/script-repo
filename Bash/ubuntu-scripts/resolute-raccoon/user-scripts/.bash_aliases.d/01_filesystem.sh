@@ -45,6 +45,23 @@ alias cde='pushd /etc && cl'
 alias cdclaude='pushd ~/.claude && cl'
 alias cdcodex='pushd ~/.codex && cl'
 
+# Local LLM projects
+# ------------------------------------------------------------------------------
+alias cdl='pushd ~/tmp/local_llm_projects && cl'
+alias cdf='pushd ~/tmp/local_llm_projects/strata-engine && cl'
+alias cdq='pushd ~/tmp/local_llm_projects/qwen3.8-gguf && cl'
+alias cdqi='pushd ~/tmp/local_llm_projects/qwen-image-2.1-gguf && cl'
+
+# GitHub projects
+# ------------------------------------------------------------------------------
+alias cdgh='pushd ~/tmp/github_projects && cl'
+alias cdff='pushd ~/tmp/github_projects/ffmpeg-build-script && cl'
+alias cdi='pushd ~/tmp/github_projects/imagemagick-build-script && cl'
+
+# Application projects
+# ------------------------------------------------------------------------------
+alias cdg='pushd ~/tmp/thatsgemma && cl'
+
 
 # ==============================================================================
 # FILE & DIRECTORY MANAGEMENT

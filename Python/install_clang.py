@@ -1,29 +1,24 @@
 #!/usr/bin/env python3
-"""Build the newest LLVM/Clang release from source, tuned for this host, and install it.
+"""Build and install the newest LLVM/Clang release, tuned for this host.
 
-Follows LLVM's documented recipe for the fastest compiler
-(llvm.org/docs/HowToBuildWithPGO.html, AdvancedBuilds.html,
-BuildingADistribution.html and bolt/docs/OptimizingClang.md):
+LLVM recipe: llvm.org/docs/HowToBuildWithPGO.html, AdvancedBuilds.html,
+BuildingADistribution.html and bolt/docs/OptimizingClang.md.
 
-  1. stage1        The newest apt clang and lld build clang, lld and
-                   compiler-rt's profile runtime from the release sources.
-  2. instrumented  stage1 builds an IR-instrumented clang and lld with the
-                   same ThinLTO and -march flags as the final build.
-  3. training      The instrumented toolchain builds LLVM, Clang and lld (the
-                   documented "all" workload); its profiles are merged.
-  4. final         stage1 builds the toolchain with that profile, ThinLTO,
-                   -march=<this CPU>, static linking, and BOLT applied to
-                   clang. With an NVIDIA GPU it adds the NVPTX backend and the
-                   OpenMP offload runtimes for it.
-  5. install       A DESTDIR install is smoke-tested, promoted to
-                   /opt/llvm/<version>, linked into /usr/local/bin as
-                   clang-<major> and friends, and registered with the host's
-                   clang update-alternatives group.
+1. stage1: newest apt clang/lld build the release sources into clang, lld and compiler-rt's profile runtime.
+2. instrumented: stage1 builds IR-instrumented clang/lld with final ThinLTO/-march.
+3. training: instrumented tools build LLVM/Clang/lld ("all"); merge their profiles.
+4. final: stage1 builds with PGO, ThinLTO, this CPU's -march, static linking and
+   BOLT on clang; NVIDIA GPUs add NVPTX and OpenMP offload runtimes.
+5. install: smoke-test DESTDIR, promote to /opt/llvm/<version>, and create
+   versioned tool links plus default clang/clang++ in /usr/local/bin. This precedes
+   /usr/bin on PATH and apt never writes there, so defaults survive apt upgrades.
+6. cleanup: successful installs and already-installed reruns delete build files
+   after confirmation or with --remove-work. Logs and ccache remain.
 
-Run without sudo. It escalates only for apt, the promotion into /opt, links in
-/usr/local/bin and update-alternatives, and keeps the sudo timestamp fresh so a
-multi-hour build does not stall at the install step on a password prompt.
-Completed stages are stamped, so a rerun after a failure resumes.
+Run without sudo. The script escalates only for apt, /opt promotion and
+/usr/local/bin links, refreshing the sudo timestamp to prevent password stalls
+during multi-hour builds.
+Stage stamps let reruns resume after failure.
 """
 
 from __future__ import annotations
@@ -50,10 +45,11 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
+from http.client import HTTPMessage
 from pathlib import Path
-from typing import Any, ClassVar, TextIO
+from typing import IO, Any, ClassVar, TextIO
 
 GITHUB_RELEASES_API = "https://api.github.com/repos/llvm/llvm-project/releases"
 RELEASE_TAG_RE = re.compile(r"^llvmorg-(\d+)\.(\d+)\.(\d+)$")
@@ -63,9 +59,11 @@ MIN_CMAKE = (3, 20, 0)  # cmake_minimum_required in llvm/CMakeLists.txt
 
 DEFAULT_PREFIX_ROOT = Path("/opt/llvm")
 DEFAULT_LINK_DIR = Path("/usr/local/bin")
-DEFAULT_CACHE_ROOT = (
-    Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "install-clang"
-)
+# Unsuffixed links that make the install the default compiler. /usr/local/bin
+# precedes /usr/bin on PATH and dpkg never writes there, so they survive apt
+# upgrades of the distribution's clang packages, which rewrite /usr/bin/clang.
+DEFAULT_TOOLS = ("clang", "clang++")
+DEFAULT_CACHE_ROOT = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "install-clang"
 
 # Build tools come only from these directories, newest version first, so a
 # Conda or pyenv copy that happens to be on PATH never ends up in the build.
@@ -102,8 +100,8 @@ APT_PACKAGES = (
 )
 
 FINAL_PROJECTS = "clang;clang-tools-extra;lld;lldb;bolt"
-# Host and NVPTX runtime sets follow offload/cmake/caches/Offload.cmake. AMDGPU
-# offload is left out: it needs ROCm's HSA runtime, which this setup does not install.
+# Runtime sets follow offload/cmake/caches/Offload.cmake. AMDGPU needs ROCm's HSA
+# runtime, which this setup does not install.
 HOST_RUNTIMES = "compiler-rt;libunwind;libcxx;libcxxabi;openmp;offload"
 NVPTX_TRIPLE = "nvptx64-nvidia-cuda"
 NVPTX_RUNTIMES = "compiler-rt;libc;openmp;libcxx;libcxxabi"
@@ -114,6 +112,14 @@ BOLT_LINKER_FLAGS = "-Wl,--emit-relocs,-znow"
 PIPELINE_REVISION = 1
 STAMP_CONFIG = ".install-clang-config"
 STAMP_DONE = ".install-clang-done"
+STAMP_INSTALL = ".install-clang-install-settings"
+# CMake arguments that change only what `ninja install` copies, so a change to
+# them reconfigures a finished stage instead of rebuilding it.
+INSTALL_ONLY_ARGS = ("-DCMAKE_INSTALL_PREFIX=", "-DLLVM_TOOLCHAIN_TOOLS=")
+# The driver packages OpenMP/CUDA images with llvm-offload-binary
+# (clang/lib/Driver/ToolChains/Clang.h); clang-offload-packager is its legacy alias.
+# llvm-readelf aliases readobj. AddLLVM.cmake requires both alias and target listed.
+EXTRA_TOOLCHAIN_TOOLS = ("llvm-offload-binary", "clang-offload-packager", "llvm-readelf")
 INSTALL_MARKER = ".install-clang.json"
 
 
@@ -130,24 +136,19 @@ class Log:
     }
 
     def __init__(self) -> None:
-        self.color = (
-            sys.stdout.isatty()
-            and not os.environ.get("NO_COLOR")
-            and os.environ.get("TERM") != "dumb"
-        )
+        self.color = sys.stdout.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
         self.warnings: list[str] = []
         self._progress_open = False
+        # A ticker thread redraws the status line while the main thread logs.
+        self._lock = threading.RLock()
 
     def paint(self, text: str, key: str) -> str:
         return f"\033[{self.COLORS[key]}m{text}\033[0m" if self.color else text
 
     def _emit(self, tag: str, message: str, *, stream: TextIO | None = None) -> None:
-        self.end_progress()
-        print(
-            f"{self.paint(f'[{tag}]', tag)} {message}",
-            file=stream or sys.stdout,
-            flush=True,
-        )
+        with self._lock:
+            self.end_progress()
+            print(f"{self.paint(f'[{tag}]', tag)} {message}", file=stream or sys.stdout, flush=True)
 
     def info(self, message: str) -> None:
         self._emit("INFO", message)
@@ -159,40 +160,88 @@ class Log:
         self.warnings.append(message)
         self._emit("WARNING", message)
 
+    def repeat_warnings(self) -> None:
+        """Show every warning again without recording the repeats."""
+        for message in list(self.warnings):
+            self._emit("WARNING", f"(repeated) {message}")
+
     def error(self, message: str) -> None:
         self._emit("ERROR", message, stream=sys.stderr)
 
     def command(self, argv: Sequence[str | Path], *, env_prefix: str = "") -> None:
-        self.end_progress()
-        print(
-            self.paint(f"$ {env_prefix}{shlex.join(str(a) for a in argv)}", "CMD"),
-            flush=True,
-        )
+        with self._lock:
+            self.end_progress()
+            print(self.paint(f"$ {env_prefix}{shlex.join(str(a) for a in argv)}", "CMD"), flush=True)
 
     def heading(self, title: str) -> None:
-        self.end_progress()
-        print()
-        print(self.paint(title, "HEAD"))
-        print(self.paint("-" * len(title), "HEAD"), flush=True)
+        with self._lock:
+            self.end_progress()
+            print()
+            print(self.paint(title, "HEAD"))
+            print(self.paint("-" * len(title), "HEAD"), flush=True)
 
     def rows(self, rows: Sequence[tuple[str, str]]) -> None:
         width = max((len(key) for key, _ in rows), default=0)
-        for key, value in rows:
-            print(f"    {key.ljust(width)}  {value}", flush=True)
+        with self._lock:
+            self.end_progress()
+            for key, value in rows:
+                print(f"    {key.ljust(width)}  {value}", flush=True)
 
     def progress(self, text: str) -> None:
         """Rewrite one status line on a terminal; print plain lines otherwise."""
-        if sys.stdout.isatty():
-            columns = shutil.get_terminal_size((100, 24)).columns
-            print(f"\r\033[K{text[: columns - 1]}", end="", flush=True)
-            self._progress_open = True
-        else:
-            print(text, flush=True)
+        with self._lock:
+            if sys.stdout.isatty():
+                columns = shutil.get_terminal_size((100, 24)).columns
+                print(f"\r\033[K{text[: columns - 1]}", end="", flush=True)
+                self._progress_open = True
+            else:
+                print(text, flush=True)
 
     def end_progress(self) -> None:
-        if self._progress_open:
-            print(flush=True)
-            self._progress_open = False
+        with self._lock:
+            if self._progress_open:
+                print(flush=True)
+                self._progress_open = False
+
+    @contextlib.contextmanager
+    def ticking(
+        self, label: str, status: Callable[[], str] | None = None, *, plain_interval: float = 60
+    ) -> Iterator[None]:
+        """Keep a status line with the elapsed time current while the block runs.
+
+        A long step can print nothing for minutes (a ThinLTO link, a runtimes
+        sub-build, an extraction), so the line is redrawn on a timer, not on
+        output: every second on a terminal, every plain_interval seconds as a
+        plain line otherwise. Steps that finish within one interval draw nothing.
+        """
+        tty = sys.stdout.isatty()
+        started = time.monotonic()
+        stop = threading.Event()
+        drawn = False
+
+        def draw() -> None:
+            nonlocal drawn
+            detail = status() if status else ""
+            elapsed = format_duration(time.monotonic() - started)
+            self.progress(
+                f"[INFO] {label}: {detail} after {elapsed}" if detail else f"[INFO] {label}: {elapsed} elapsed"
+            )
+            drawn = True
+
+        def tick() -> None:
+            while not stop.wait(1 if tty else plain_interval):
+                draw()
+
+        ticker = threading.Thread(target=tick, name=f"ticker: {label}", daemon=True)
+        ticker.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            ticker.join()
+            if drawn and tty:
+                draw()  # leave the final count and time on screen, not a stale one
+            self.end_progress()
 
 
 log = Log()
@@ -267,7 +316,7 @@ class Stage:
     fingerprint: str = ""
 
 
-# ─── Small helpers ───────────────────────────────────────────────────────────
+# Small helpers
 
 
 def format_duration(seconds: float) -> str:
@@ -307,38 +356,21 @@ def run(
     argv = [str(a) for a in cmd]
     if not quiet:
         log.command(argv)
-    result = subprocess.run(
-        argv,
-        env=env,
-        cwd=cwd,
-        check=False,
-        text=True,
-        capture_output=capture,
-        timeout=timeout,
-    )
+    result = subprocess.run(argv, env=env, cwd=cwd, check=False, text=True, capture_output=capture, timeout=timeout)
     if check and result.returncode != 0:
         detail = ""
         if capture:
             lines = (result.stderr or result.stdout or "").strip().splitlines()
             detail = f": {lines[-1]}" if lines else ""
-        raise InstallError(
-            f"command failed with exit {result.returncode}{detail}: {shlex.join(argv)}"
-        )
+        raise InstallError(f"command failed with exit {result.returncode}{detail}: {shlex.join(argv)}")
     return result
 
 
-def output_of(
-    cmd: Sequence[str | Path], *, env: dict[str, str] | None = None
-) -> str | None:
+def output_of(cmd: Sequence[str | Path], *, env: dict[str, str] | None = None) -> str | None:
     """Combined stdout/stderr of a probe, or None if it cannot run or fails."""
     try:
         result = subprocess.run(
-            [str(a) for a in cmd],
-            env=env or build_env(),
-            check=False,
-            text=True,
-            capture_output=True,
-            timeout=120,
+            [str(a) for a in cmd], env=env or build_env(), check=False, text=True, capture_output=True, timeout=120
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -347,17 +379,27 @@ def output_of(
     return (result.stdout + result.stderr).strip()
 
 
+def reported_version(cmd: Sequence[str | Path], env: dict[str, str] | None = None) -> str | None:
+    """The X.Y.Z in a clang `--version` banner, or None when it does not run."""
+    match = re.search(r"\bclang version (\d+\.\d+\.\d+)", output_of(cmd, env=env) or "")
+    return match[1] if match else None
+
+
 def as_root(cmd: Sequence[str | Path]) -> list[str]:
     argv = [str(a) for a in cmd]
     return argv if os.geteuid() == 0 else ["sudo", *argv]
 
 
+def existing_ancestor(path: Path) -> Path:
+    """path itself, or its nearest ancestor that exists."""
+    while not path.exists():
+        path = path.parent
+    return path
+
+
 def writable(path: Path) -> bool:
     """Whether the current user can create or replace entries at path."""
-    probe = path
-    while not probe.exists():
-        probe = probe.parent
-    return os.access(probe, os.W_OK | os.X_OK)
+    return os.access(existing_ancestor(path), os.W_OK | os.X_OK)
 
 
 def remove_tree(path: Path, *, inside: Path, privileged: bool = False) -> None:
@@ -368,10 +410,14 @@ def remove_tree(path: Path, *, inside: Path, privileged: bool = False) -> None:
         raise InstallError(f"refusing to delete {path}: not strictly inside {inside}")
     if not path.exists():
         return
-    if privileged:
-        run(as_root(["rm", "-rf", "--one-file-system", "--", resolved]))
-    else:
-        shutil.rmtree(resolved)
+    if privileged and os.geteuid() != 0:
+        # Ask for the password now: the status line would overwrite sudo's prompt.
+        run(["sudo", "-v"], quiet=True)
+    with log.ticking(f"Removing {resolved}"):
+        if privileged:
+            run(as_root(["rm", "-rf", "--one-file-system", "--", resolved]))
+        else:
+            shutil.rmtree(resolved)
 
 
 def version_tuple(text: str) -> tuple[int, ...]:
@@ -382,10 +428,7 @@ def version_tuple(text: str) -> tuple[int, ...]:
 
 
 def free_bytes(path: Path) -> int:
-    probe = path
-    while not probe.exists():
-        probe = probe.parent
-    return shutil.disk_usage(probe).free
+    return shutil.disk_usage(existing_ancestor(path)).free
 
 
 def sha256_file(path: Path) -> str:
@@ -396,22 +439,19 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-# ─── GitHub release lookup and source download ───────────────────────────────
+# GitHub release lookup and source download
 
 
 class _HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
     """Follow redirects only to HTTPS and keep the API token on api.github.com."""
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+    def redirect_request(
+        self, req: urllib.request.Request, fp: IO[bytes], code: int, msg: str, headers: HTTPMessage, newurl: str
+    ) -> urllib.request.Request | None:
         if urllib.parse.urlsplit(newurl).scheme != "https":
-            raise urllib.error.HTTPError(
-                newurl, code, f"refusing non-HTTPS redirect to {newurl}", headers, fp
-            )
+            raise urllib.error.HTTPError(newurl, code, f"refusing non-HTTPS redirect to {newurl}", headers, fp)
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if (
-            new is not None
-            and urllib.parse.urlsplit(newurl).hostname != "api.github.com"
-        ):
+        if new is not None and urllib.parse.urlsplit(newurl).hostname != "api.github.com":
             new.remove_header("Authorization")
         return new
 
@@ -421,42 +461,42 @@ _USER_AGENT = "install_clang.py"
 
 
 def github_json(url: str) -> object:
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": _USER_AGENT,
-    }
+    headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": _USER_AGENT}
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if token:
         headers["Authorization"] = f"Bearer {token}"
     last_error: Exception | None = None
-    for attempt in range(3):
-        try:
-            with _OPENER.open(
-                urllib.request.Request(url, headers=headers), timeout=30
-            ) as response:
-                return json.load(response)
-        except urllib.error.HTTPError as exc:
-            if exc.code in (403, 429):
-                raise InstallError(
-                    f"GitHub API refused {url} ({exc.code}); unauthenticated requests are "
-                    "limited to 60 per hour. Set GH_TOKEN or GITHUB_TOKEN and retry."
-                ) from exc
-            if exc.code == 404:
-                raise InstallError(f"GitHub API has no such release: {url}") from exc
-            last_error = exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            last_error = exc
-        time.sleep(2 * (attempt + 1))
+    with log.ticking("Querying the GitHub API"):
+        for attempt in range(3):
+            try:
+                with _OPENER.open(urllib.request.Request(url, headers=headers), timeout=30) as response:
+                    return json.load(response)
+            except urllib.error.HTTPError as exc:
+                if exc.code in (403, 429):
+                    raise InstallError(
+                        f"GitHub API refused {url} ({exc.code}); unauthenticated requests are "
+                        "limited to 60 per hour. Set GH_TOKEN or GITHUB_TOKEN and retry."
+                    ) from exc
+                if exc.code == 404:
+                    raise InstallError(f"GitHub API has no such release: {url}") from exc
+                last_error = exc
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                last_error = exc
+            time.sleep(2 * (attempt + 1))
     raise InstallError(f"could not reach the GitHub API ({url}): {last_error}")
+
+
+def release_version(tag: str) -> tuple[int, int, int] | None:
+    """X.Y.Z of a stable llvmorg-X.Y.Z tag, or None for any other tag."""
+    match = RELEASE_TAG_RE.match(tag)
+    return (int(match[1]), int(match[2]), int(match[3])) if match else None
 
 
 def release_from_json(data: dict[str, Any]) -> Release | None:
     """A stable release with a source tarball, or None; a missing digest is fatal."""
-    match = RELEASE_TAG_RE.match(data.get("tag_name", ""))
-    if not match or data.get("draft") or data.get("prerelease"):
+    version = release_version(data.get("tag_name", ""))
+    if version is None or data.get("draft") or data.get("prerelease"):
         return None
-    version = (int(match[1]), int(match[2]), int(match[3]))
     name = f"llvm-project-{'.'.join(map(str, version))}.src.tar.xz"
     for asset in data.get("assets", []):
         if asset.get("name") != name:
@@ -464,16 +504,12 @@ def release_from_json(data: dict[str, Any]) -> Release | None:
         digest = SHA256_DIGEST_RE.match(asset.get("digest") or "")
         if not digest:
             raise InstallError(
-                f"{data['tag_name']}: GitHub publishes no SHA-256 digest for {name}, "
-                "so the download cannot be verified"
+                f"{data['tag_name']}: GitHub publishes no SHA-256 digest for {name}, so the download cannot be verified"
             )
-        return Release(
-            data["tag_name"],
-            version,
-            SourceAsset(
-                name, asset["browser_download_url"], int(asset["size"]), digest[1]
-            ),
-        )
+        url = asset["browser_download_url"]
+        if not url.startswith("https://"):
+            raise InstallError(f"{data['tag_name']}: {name} is not served over HTTPS: {url}")
+        return Release(data["tag_name"], version, SourceAsset(name, url, int(asset["size"]), digest[1]))
     return None
 
 
@@ -485,40 +521,60 @@ def fetch_release(pin: str | None) -> Release:
         data = github_json(f"{GITHUB_RELEASES_API}/tags/{tag}")
         release = release_from_json(data) if isinstance(data, dict) else None
         if release is None:
-            raise InstallError(
-                f"{tag} is not a published stable release with a source tarball"
-            )
+            raise InstallError(f"{tag} is not a published stable release with a source tarball")
         return release
     data = github_json(f"{GITHUB_RELEASES_API}?per_page=100")
-    items = (
-        [item for item in data if isinstance(item, dict)]
-        if isinstance(data, list)
-        else []
-    )
-    stable = []
-    for item in items:
-        match = RELEASE_TAG_RE.match(item.get("tag_name", ""))
-        if match and not item.get("draft") and not item.get("prerelease"):
-            stable.append(((int(match[1]), int(match[2]), int(match[3])), item))
+    items = [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+    candidates = [
+        (version, item) for item in items if (version := release_version(item.get("tag_name", ""))) is not None
+    ]
     # GitHub's "latest" flag follows publication date, and LLVM ships backport
-    # releases of older branches, so take the highest version. Only that one's
-    # digest matters; older releases predate GitHub's asset digests.
-    for _, item in sorted(stable, key=lambda pair: pair[0], reverse=True):
+    # releases of older branches, so take the highest stable version. Only that
+    # one's digest matters; older releases predate GitHub's asset digests.
+    for _, item in sorted(candidates, key=lambda pair: pair[0], reverse=True):
         release = release_from_json(item)
         if release is not None:
             return release
-    raise InstallError(
-        "no stable llvmorg-X.Y.Z release with a source tarball was found"
-    )
+    raise InstallError("no stable llvmorg-X.Y.Z release with a source tarball was found")
+
+
+def download_attempt(asset: SourceAsset, partial: Path, offset: int, headers: dict[str, str]) -> tuple[int, str]:
+    """One try at the download: the bytes now in partial and their SHA-256 hex digest."""
+    with _OPENER.open(urllib.request.Request(asset.url, headers=headers), timeout=60) as response:
+        if offset and response.status != 206:
+            offset = 0
+        digest = hashlib.sha256()
+        if offset:
+            with partial.open("rb") as existing:
+                for chunk in iter(lambda: existing.read(1 << 20), b""):
+                    digest.update(chunk)
+        received = offset
+
+        def status() -> str:
+            done = received
+            return f"{gib(done)} of {gib(asset.size)} ({100 * done // max(asset.size, 1)}%)"
+
+        with (
+            partial.open("ab" if offset else "wb") as handle,
+            log.ticking(f"Downloading {asset.name}", status, plain_interval=15),
+        ):
+            for chunk in iter(lambda: response.read(1 << 20), b""):
+                handle.write(chunk)
+                digest.update(chunk)
+                received += len(chunk)
+    return received, digest.hexdigest()
 
 
 def download(asset: SourceAsset, directory: Path) -> Path:
     """Fetch an asset over HTTPS with resume, verifying GitHub's SHA-256 digest."""
     directory.mkdir(parents=True, exist_ok=True)
     final = directory / asset.name
-    if final.is_file() and sha256_file(final) == asset.sha256:
-        log.info(f"Reusing verified download {final}")
-        return final
+    if final.is_file():
+        with log.ticking(f"Verifying {final.name}"):
+            verified = sha256_file(final) == asset.sha256
+        if verified:
+            log.info(f"Reusing verified download {final}")
+            return final
     partial = final.with_name(final.name + ".part")
     for attempt in range(1, 4):
         offset = partial.stat().st_size if partial.exists() else 0
@@ -529,48 +585,17 @@ def download(asset: SourceAsset, directory: Path) -> Path:
         if offset:
             headers["Range"] = f"bytes={offset}-"
         try:
-            with _OPENER.open(
-                urllib.request.Request(asset.url, headers=headers), timeout=60
-            ) as response:
-                if offset and response.status != 206:
-                    offset = 0
-                digest = hashlib.sha256()
-                if offset:
-                    with partial.open("rb") as existing:
-                        for chunk in iter(lambda: existing.read(1 << 20), b""):
-                            digest.update(chunk)
-                received = offset
-                last_report = 0.0
-                with partial.open("ab" if offset else "wb") as handle:
-                    for chunk in iter(lambda: response.read(1 << 20), b""):
-                        handle.write(chunk)
-                        digest.update(chunk)
-                        received += len(chunk)
-                        now = time.monotonic()
-                        interval = 1 if sys.stdout.isatty() else 15
-                        if now - last_report >= interval or received == asset.size:
-                            last_report = now
-                            log.progress(
-                                f"[INFO] Downloading {asset.name}: "
-                                f"{gib(received)} of {gib(asset.size)} "
-                                f"({100 * received // max(asset.size, 1)}%)"
-                            )
-                log.end_progress()
+            received, digest = download_attempt(asset, partial, offset, headers)
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            log.end_progress()
             log.warning(f"Download attempt {attempt} failed: {exc}")
             time.sleep(3 * attempt)
             continue
         if received != asset.size:
-            log.warning(
-                f"Download attempt {attempt} ended at {received} of {asset.size} bytes"
-            )
+            log.warning(f"Download attempt {attempt} ended at {received} of {asset.size} bytes")
             continue
-        if digest.hexdigest() != asset.sha256:
+        if digest != asset.sha256:
             partial.unlink()
-            raise InstallError(
-                f"{asset.name} failed SHA-256 verification; the partial file was removed"
-            )
+            raise InstallError(f"{asset.name} failed SHA-256 verification; the partial file was removed")
         partial.replace(final)
         log.ok(f"Verified {asset.name} (sha256 {asset.sha256[:16]}...)")
         return final
@@ -591,20 +616,26 @@ def extract_source(archive: Path, release: Release, work: Path) -> Path:
         remove_tree(stale, inside=work)
     staging.mkdir(parents=True)
     log.info(f"Extracting {archive.name}")
-    with tarfile.open(archive, "r:xz") as tar:
-        tar.extractall(staging, filter="data")
+    size = archive.stat().st_size
+
+    with archive.open("rb") as raw:
+
+        def status() -> str:
+            read = raw.tell()
+            return f"{gib(read)} of {gib(size)} read ({100 * read // max(size, 1)}%)"
+
+        with tarfile.open(fileobj=raw, mode="r:xz") as tar, log.ticking(f"Extracting {archive.name}", status):
+            tar.extractall(staging, filter="data")
     entries = sorted(p.name for p in staging.iterdir())
     if entries != [root_name]:
-        raise InstallError(
-            f"{archive.name} should contain only {root_name}/, found {entries}"
-        )
+        raise InstallError(f"{archive.name} should contain only {root_name}/, found {entries}")
     staging.rename(source_parent)
     marker.write_text(release.asset.sha256)
     log.ok(f"Sources ready in {source}")
     return source
 
 
-# ─── Host inspection ─────────────────────────────────────────────────────────
+# Host inspection
 
 
 def read_meminfo() -> tuple[float, float]:
@@ -617,9 +648,7 @@ def read_meminfo() -> tuple[float, float]:
 
 
 def detect_gpu() -> Gpu | None:
-    text = output_of(
-        ["nvidia-smi", "--query-gpu=name,compute_cap", "--format=csv,noheader"]
-    )
+    text = output_of(["nvidia-smi", "--query-gpu=name,compute_cap", "--format=csv,noheader"])
     if not text:
         return None
     name, _, cap = text.splitlines()[0].rpartition(",")
@@ -636,15 +665,7 @@ def detect_host() -> Host:
     total, available = read_meminfo()
     gpu = detect_gpu()
     cuda_root = CUDA_ROOT if (CUDA_ROOT / "bin" / "ptxas").is_file() else None
-    return Host(
-        len(os.sched_getaffinity(0)),
-        total,
-        available,
-        machine,
-        LLVM_HOST_TARGETS[machine],
-        gpu,
-        cuda_root,
-    )
+    return Host(len(os.sched_getaffinity(0)), total, available, machine, LLVM_HOST_TARGETS[machine], gpu, cuda_root)
 
 
 def detect_host_compiler() -> HostCompiler | None:
@@ -653,27 +674,13 @@ def detect_host_compiler() -> HostCompiler | None:
     for path in Path("/usr/bin").glob("clang-[0-9]*"):
         match = re.fullmatch(r"clang-(\d+)", path.name)
         if match and (path.parent / f"clang++-{match[1]}").exists():
-            found.append(
-                HostCompiler(int(match[1]), path, path.parent / f"clang++-{match[1]}")
-            )
+            found.append(HostCompiler(int(match[1]), path, path.parent / f"clang++-{match[1]}"))
     return max(found, key=lambda compiler: compiler.major, default=None)
 
 
 def detect_native_cpu(compiler: HostCompiler) -> str:
     """Resolve -march=native to a named CPU so the build is reproducible and logged."""
-    text = output_of(
-        [
-            compiler.cc,
-            "-march=native",
-            "-###",
-            "-x",
-            "c",
-            "-c",
-            "/dev/null",
-            "-o",
-            "/dev/null",
-        ]
-    )
+    text = output_of([compiler.cc, "-march=native", "-###", "-x", "c", "-c", "/dev/null", "-o", "/dev/null"])
     match = re.search(r'"-target-cpu" "([^"]+)"', text or "")
     if not match:
         raise InstallError(f"{compiler.cc} could not resolve -march=native")
@@ -691,28 +698,30 @@ def pick_tool(name: str, minimum: tuple[int, ...] = ()) -> Path:
             best = (version, candidate)
     if best is None:
         wanted = f" {'.'.join(map(str, minimum))}+" if minimum else ""
-        raise InstallError(
-            f"no usable {name}{wanted} in {', '.join(map(str, SYSTEM_TOOL_DIRS))}"
-        )
+        raise InstallError(f"no usable {name}{wanted} in {', '.join(map(str, SYSTEM_TOOL_DIRS))}")
     return best[1]
 
 
 def pick_tools() -> Tools:
-    if not (
-        SYSTEM_PYTHON.is_file()
-        and version_tuple(output_of([SYSTEM_PYTHON, "--version"]) or "") >= (3, 8)
-    ):
+    if not (SYSTEM_PYTHON.is_file() and version_tuple(output_of([SYSTEM_PYTHON, "--version"]) or "") >= (3, 8)):
         raise InstallError(f"LLVM's build needs Python 3.8+ at {SYSTEM_PYTHON}")
     return Tools(pick_tool("cmake", MIN_CMAKE), pick_tool("ninja"), SYSTEM_PYTHON)
 
 
 def missing_packages(packages: Sequence[str]) -> list[str]:
-    missing = []
-    for package in packages:
-        status = output_of(["dpkg-query", "-W", "-f=${Status}", package])
-        if status != "install ok installed":
-            missing.append(package)
-    return missing
+    """Packages not fully installed; dpkg-query exits 1 for unknown names but lists the rest."""
+    if not packages:
+        return []
+    result = run(
+        ["dpkg-query", "-W", "-f=${Package} ${Status}\n", *packages],
+        env=build_env(),
+        check=False,
+        capture=True,
+        quiet=True,
+        timeout=120,
+    )
+    installed = {line.split(" ", 1)[0] for line in result.stdout.splitlines() if line.endswith(" install ok installed")}
+    return [package for package in packages if package not in installed]
 
 
 def install_packages(packages: Sequence[str]) -> None:
@@ -720,25 +729,14 @@ def install_packages(packages: Sequence[str]) -> None:
     if not missing:
         log.ok(f"All {len(packages)} build packages are installed")
         return
-    apt_opts = [
-        "-o",
-        "Acquire::Retries=3",
-        "-o",
-        "Acquire::http::Timeout=30",
-        "-o",
-        "Acquire::https::Timeout=30",
-    ]
+    apt_opts = ["-o", "Acquire::Retries=3", "-o", "Acquire::http::Timeout=30", "-o", "Acquire::https::Timeout=30"]
     env = build_env(DEBIAN_FRONTEND="noninteractive")
     try:
-        update = run(
-            as_root(["apt", *apt_opts, "update"]), env=env, check=False, timeout=600
-        )
+        update = run(as_root(["apt", *apt_opts, "update"]), env=env, check=False, timeout=600)
         if update.returncode != 0:
             log.warning("apt update failed; installing from the cached package indexes")
     except subprocess.TimeoutExpired:
-        log.warning(
-            "apt update exceeded 10 minutes; installing from the cached package indexes"
-        )
+        log.warning("apt update exceeded 10 minutes; installing from the cached package indexes")
     run(as_root(["apt", *apt_opts, "install", "-y", *missing]), env=env)
 
 
@@ -752,16 +750,9 @@ class SudoKeepalive:
     def start(self, *, needed: bool) -> None:
         if os.geteuid() == 0 or not needed:
             return
-        cached = (
-            subprocess.run(
-                ["sudo", "-n", "true"], capture_output=True, check=False
-            ).returncode
-            == 0
-        )
+        cached = subprocess.run(["sudo", "-n", "true"], capture_output=True, check=False).returncode == 0
         if not cached:
-            log.info(
-                "sudo is needed for apt and the install; asking now so the build is not interrupted later"
-            )
+            log.info("sudo is needed for apt and the install; asking now so the build is not interrupted later")
             run(["sudo", "-v"])
         self._thread = threading.Thread(target=self._refresh, daemon=True)
         self._thread.start()
@@ -774,7 +765,7 @@ class SudoKeepalive:
         self._stop.set()
 
 
-# ─── Build plan ──────────────────────────────────────────────────────────────
+# Build plan
 
 
 def common_args(tools: Tools, *, tests: bool = False) -> list[str]:
@@ -804,6 +795,36 @@ def bitcode_tool_args(stage1_bin: Path) -> list[str]:
     ]
 
 
+def toolchain_tools(cmake: Path, source: Path, cmake_args: Sequence[str]) -> list[str]:
+    """LLVM_TOOLCHAIN_TOOLS: this release's default list plus the tools it omits.
+
+    Setting the cache variable replaces LLVM's default instead of extending it,
+    so CMake evaluates the release's own AddLLVM.cmake with the stage's settings
+    (its llvm-mt and llvm-driver additions depend on them) to get the default.
+    """
+    marker = "install-clang:LLVM_TOOLCHAIN_TOOLS="
+    with tempfile.TemporaryDirectory(prefix="install-clang-probe-") as tmp:
+        probe = Path(tmp) / "toolchain-tools.cmake"
+        probe.write_text(
+            textwrap.dedent(f"""\
+                list(APPEND CMAKE_MODULE_PATH "{source / "llvm" / "cmake" / "modules"}")
+                include(AddLLVM)
+                message(STATUS "{marker}${{LLVM_TOOLCHAIN_TOOLS}}")
+            """)
+        )
+        result = run(
+            [cmake, "-Wno-dev", *[a for a in cmake_args if a.startswith("-D")], "-P", probe],
+            env=build_env(),
+            capture=True,
+            quiet=True,
+        )
+    found = [line.partition(marker)[2] for line in result.stdout.splitlines() if marker in line]
+    defaults = [name for name in found[0].split(";") if name] if found else []
+    if "llvm-ar" not in defaults or "llvm-readobj" not in defaults:
+        raise InstallError(f"could not read LLVM's default LLVM_TOOLCHAIN_TOOLS from AddLLVM.cmake: {found}")
+    return list(dict.fromkeys([*defaults, *EXTRA_TOOLCHAIN_TOOLS]))
+
+
 def build_plan(
     *,
     source: Path,
@@ -814,6 +835,7 @@ def build_plan(
     cpu: str,
     dest: Path,
     ccache: bool,
+    probe_tools: bool = True,
 ) -> tuple[list[Stage], Path]:
     llvm_src = source / "llvm"
     stage1 = work / "stage1"
@@ -825,10 +847,8 @@ def build_plan(
     instrumented_bin = instrumented / "bin"
     link_jobs = max(1, int(host.mem_avail_gib // RAM_GIB_PER_LINK_JOB))
     march = f"-march={cpu}"
-    # ccache hashes -fprofile-generate paths and -fprofile-instr-use file
-    # contents, so it is safe for every stage except training, whose purpose
-    # is to run the instrumented compiler; cache hits there would skip the
-    # very compilations that record the profile.
+    # ccache hashes -fprofile-generate paths and -fprofile-instr-use contents.
+    # Disable it for training: cache hits would skip profile-producing compilations.
     cached = [f"-DLLVM_CCACHE_BUILD={'ON' if ccache else 'OFF'}"]
 
     stages = [
@@ -855,16 +875,7 @@ def build_plan(
                 "-DCOMPILER_RT_BUILD_GWP_ASAN=OFF",
                 "-DCOMPILER_RT_BUILD_CTX_PROFILE=OFF",
             ],
-            [
-                "clang",
-                "lld",
-                "llvm-profdata",
-                "llvm-ar",
-                "llvm-ranlib",
-                "llvm-nm",
-                "builtins",
-                "runtimes",
-            ],
+            ["clang", "lld", "llvm-profdata", "llvm-ar", "llvm-ranlib", "llvm-nm", "builtins", "runtimes"],
         ),
         Stage(
             "instrumented",
@@ -944,94 +955,102 @@ def build_plan(
             f"-DRUNTIMES_{NVPTX_TRIPLE}_LLVM_ENABLE_RUNTIMES={NVPTX_RUNTIMES}",
             (
                 f"-DRUNTIMES_{NVPTX_TRIPLE}_CACHE_FILES="
-                f"{source / 'compiler-rt/cmake/caches/NVPTX.cmake'};{source / 'libcxx/cmake/caches/NVPTX.cmake'}"
+                f"{source / 'compiler-rt/cmake/caches/NVPTX.cmake'};"
+                f"{source / 'libcxx/cmake/caches/NVPTX.cmake'}"
             ),
             "-DLIBOMPTARGET_PLUGINS_TO_BUILD=cuda;host",
-            # Keep LLVM's default of dlopening libcuda (openmp/docs/Building.md).
-            # Linking it directly compiles the plugin against the SDK's cuda.h,
-            # and CUDA 13 changed cuMemPrefetchAsync to a 5-argument form that
-            # LLVM 23's plugin does not call; the dlopen path uses LLVM's own
-            # header. Set explicitly so an older cached value cannot linger.
+            # Keep the dlopen default (openmp/docs/Building.md): it uses LLVM's header.
+            # Direct libcuda uses SDK cuda.h; CUDA 13's five-argument cuMemPrefetchAsync
+            # is incompatible with LLVM 23's call. Override any older cached setting.
             "-DLIBOMPTARGET_DLOPEN_PLUGINS=cuda",
         ]
     else:
         final_args.append("-DLIBOMPTARGET_PLUGINS_TO_BUILD=host")
     final_args.append(f"-DLLVM_TARGETS_TO_BUILD={';'.join(targets)}")
+    # Last, so the probe sees every other final-stage setting.
+    installed_tools = (
+        toolchain_tools(tools.cmake, source, final_args)
+        if probe_tools
+        else ["<LLVM's defaults, read from AddLLVM.cmake>", *EXTRA_TOOLCHAIN_TOOLS]
+    )
+    final_args.append(f"-DLLVM_TOOLCHAIN_TOOLS={';'.join(installed_tools)}")
     stages.append(
         Stage(
-            "final",
-            "final toolchain (PGO + ThinLTO + host CPU flags, then BOLT on clang)",
-            llvm_src,
-            final,
-            final_args,
+            "final", "final toolchain (PGO + ThinLTO + host CPU flags, then BOLT on clang)", llvm_src, final, final_args
         )
     )
 
     previous = f"revision={PIPELINE_REVISION}"
     for stage in stages:
-        # The install prefix only affects `ninja install`, and ccache produces
+        # Install-only settings are tracked by run_stage, and ccache produces
         # the same objects as the compiler, so neither may discard a finished build.
-        relevant = [
-            arg
-            for arg in stage.cmake_args
-            if not arg.startswith(("-DCMAKE_INSTALL_PREFIX=", "-DLLVM_CCACHE_BUILD="))
-        ]
+        relevant = [arg for arg in stage.cmake_args if not arg.startswith((*INSTALL_ONLY_ARGS, "-DLLVM_CCACHE_BUILD="))]
         payload = json.dumps([previous, str(stage.source), relevant, stage.targets])
         stage.fingerprint = hashlib.sha256(payload.encode()).hexdigest()
         previous = stage.fingerprint
     return stages, profdata
 
 
-# ─── Build execution ─────────────────────────────────────────────────────────
+# Build execution
 
 
-def stream_build(
-    cmd: Sequence[str | Path], *, env: dict[str, str], log_path: Path, label: str
-) -> None:
+def stream_build(cmd: Sequence[str | Path], *, env: dict[str, str], log_path: Path, label: str) -> None:
     """Run a build step with output in the log file and a progress line on screen."""
     argv = [str(a) for a in cmd]
     log.command(argv)
     tail: collections.deque[str] = collections.deque(maxlen=60)
     started = time.monotonic()
-    last_update = 0.0
+    counts: tuple[int, int] | None = None
+
+    def status() -> str:
+        latest = counts
+        if latest is None:
+            return ""
+        done, total = latest
+        return f"{done}/{total} ({100 * done // max(total, 1)}%)"
+
     with log_path.open("a") as log_file:
         log_file.write(f"\n$ {shlex.join(argv)}\n")
         log_file.flush()
         process = subprocess.Popen(
-            argv,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            errors="replace",
-            bufsize=1,
+            argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1
         )
         assert process.stdout is not None
-        try:
-            for line in process.stdout:
-                log_file.write(line)
-                tail.append(line.rstrip("\n"))
-                match = NINJA_PROGRESS_RE.match(line)
-                now = time.monotonic()
-                if match and now - last_update >= (1 if sys.stdout.isatty() else 60):
-                    last_update = now
-                    done, total = int(match[1]), int(match[2])
-                    log.progress(
-                        f"[INFO] {label}: {done}/{total} ({100 * done // max(total, 1)}%) "
-                        f"after {format_duration(now - started)}"
-                    )
-        except BaseException:
-            process.kill()
-            process.wait()
-            raise
-        returncode = process.wait()
-    log.end_progress()
+        with log.ticking(label, status):
+            try:
+                for line in process.stdout:
+                    log_file.write(line)
+                    tail.append(line.rstrip("\n"))
+                    match = NINJA_PROGRESS_RE.match(line)
+                    if match:
+                        counts = int(match[1]), int(match[2])
+                returncode = process.wait()
+            except BaseException:
+                process.kill()
+                process.wait()
+                raise
     if returncode != 0:
         print("\n".join(tail), file=sys.stderr)
-        raise InstallError(
-            f"{label} failed with exit {returncode}; full log: {log_path}"
-        )
+        raise InstallError(f"{label} failed with exit {returncode}; full log: {log_path}")
     log.ok(f"{label} finished in {format_duration(time.monotonic() - started)}")
+
+
+def cmake_command(stage: Stage, tools: Tools) -> list[str | Path]:
+    return [
+        tools.cmake,
+        "-G",
+        "Ninja",
+        "-S",
+        stage.source,
+        "-B",
+        stage.build,
+        f"-DCMAKE_MAKE_PROGRAM={tools.ninja}",
+        *stage.cmake_args,
+    ]
+
+
+def ninja_command(stage: Stage, tools: Tools, jobs: int) -> list[str | Path]:
+    return [tools.ninja, "-C", stage.build, "-j", str(jobs), *stage.targets]
 
 
 def run_stage(
@@ -1044,69 +1063,58 @@ def run_stage(
     on_fresh_configure: Callable[[], None] | None = None,
 ) -> float:
     """Configure and build one stage unless its stamp shows it is already done."""
+    env = build_env()
+    install_settings = json.dumps([arg for arg in stage.cmake_args if arg.startswith(INSTALL_ONLY_ARGS)])
+    installed_with = stage.build / STAMP_INSTALL
+
+    def configure() -> None:
+        stream_build(cmake_command(stage, tools), env=env, log_path=log_path, label=f"{stage.name} configure")
+        installed_with.write_text(install_settings)
+
     done = stage.build / STAMP_DONE
     if done.is_file() and done.read_text() == stage.fingerprint:
-        log.info(f"{stage.name}: already built with this configuration, skipping")
+        # A tree from before this stamp existed was configured without any of
+        # the install-only settings that are not in its fingerprint.
+        recorded = installed_with.read_text() if installed_with.is_file() else "[]"
+        if recorded == install_settings:
+            log.info(f"{stage.name}: already built with this configuration, skipping")
+        else:
+            # `ninja install` depends on `all`, so anything the new settings
+            # do make stale is rebuilt before it is installed.
+            log.info(f"{stage.name}: already built; install settings changed, reconfiguring")
+            configure()
         return 0.0
     started = time.monotonic()
     configured = stage.build / STAMP_CONFIG
-    if stage.build.exists() and not (
-        configured.is_file() and configured.read_text() == stage.fingerprint
-    ):
+    if stage.build.exists() and not (configured.is_file() and configured.read_text() == stage.fingerprint):
         log.info(f"{stage.name}: configuration changed, discarding the old build tree")
         remove_tree(stage.build, inside=work)
     fresh = not stage.build.exists()
     stage.build.mkdir(parents=True, exist_ok=True)
     if fresh and on_fresh_configure is not None:
         on_fresh_configure()
-    env = build_env()
-    stream_build(
-        [
-            tools.cmake,
-            "-G",
-            "Ninja",
-            "-S",
-            stage.source,
-            "-B",
-            stage.build,
-            f"-DCMAKE_MAKE_PROGRAM={tools.ninja}",
-            *stage.cmake_args,
-        ],
-        env=env,
-        log_path=log_path,
-        label=f"{stage.name} configure",
-    )
+    configure()
     configured.write_text(stage.fingerprint)
-    stream_build(
-        [tools.ninja, "-C", stage.build, "-j", str(jobs), *stage.targets],
-        env=env,
-        log_path=log_path,
-        label=f"{stage.name} build",
-    )
+    stream_build(ninja_command(stage, tools, jobs), env=env, log_path=log_path, label=f"{stage.name} build")
     done.write_text(stage.fingerprint)
     return time.monotonic() - started
 
 
-def merge_profiles(
-    stage1: Path, instrumented: Path, profdata: Path, fingerprint: str
-) -> None:
+def merge_profiles(stage1: Path, instrumented: Path, profdata: Path, fingerprint: str, log_path: Path) -> None:
     stamp = profdata.with_suffix(".fingerprint")
     if profdata.is_file() and stamp.is_file() and stamp.read_text() == fingerprint:
         log.info("Merged profile is current, skipping")
         return
     raw = sorted((instrumented / "profiles").glob("*.profraw"))
     if not raw:
-        raise InstallError(
-            f"training produced no .profraw files in {instrumented / 'profiles'}"
-        )
+        raise InstallError(f"training produced no .profraw files in {instrumented / 'profiles'}")
     llvm_profdata = stage1 / "bin" / "llvm-profdata"
-    run([llvm_profdata, "merge", f"-output={profdata}", *raw], env=build_env())
+    stream_build(
+        [llvm_profdata, "merge", f"-output={profdata}", *raw], env=build_env(), log_path=log_path, label="profile merge"
+    )
     summary = output_of([llvm_profdata, "show", profdata]) or ""
     functions = re.search(r"Total functions: (\d+)", summary)
-    log.ok(
-        f"Merged {len(raw)} raw profile(s)"
-        + (f" covering {int(functions[1]):,} functions" if functions else "")
-    )
+    log.ok(f"Merged {len(raw)} raw profile(s)" + (f" covering {int(functions[1]):,} functions" if functions else ""))
     stamp.write_text(fingerprint)
 
 
@@ -1119,12 +1127,10 @@ def check_runtime_flags(final: Path, march: str) -> None:
         for line in cache.read_text(errors="replace").splitlines():
             if re.match(r"CMAKE_(C|CXX|ASM)_FLAGS(_RELEASE)?:", line) and march in line:
                 raise InstallError(f"{march} leaked into {cache}: {line}")
-    log.ok(
-        f"{march} is absent from all {len(caches)} runtimes build caches, so the runtimes stay portable"
-    )
+    log.ok(f"{march} is absent from all {len(caches)} runtimes build caches, so the runtimes stay portable")
 
 
-# ─── Smoke tests ─────────────────────────────────────────────────────────────
+# Smoke tests
 
 C_HELLO = '#include <stdio.h>\nint main(void) { puts("smoke-c-ok"); return 0; }\n'
 CXX_HELLO = textwrap.dedent("""\
@@ -1201,41 +1207,35 @@ def smoke_test(root: Path, release: Release, host: Host, scratch_parent: Path) -
     bin_dir = root / "bin"
     env = build_env()
     clang, clangxx = bin_dir / "clang", bin_dir / "clang++"
-    version_text = output_of([clang, "--version"], env=env) or ""
-    if f"clang version {release.version_str}" not in version_text:
-        raise InstallError(
-            f"staged clang reports {version_text.splitlines()[:1]}, "
-            f"expected {release.version_str}"
-        )
-    log.ok(version_text.splitlines()[0])
+    version = reported_version([clang, "--version"], env=env)
+    if version != release.version_str:
+        raise InstallError(f"staged clang reports version {version or 'nothing'}, expected {release.version_str}")
+    log.ok(f"staged clang reports version {version}")
     triple = output_of([clang, "-print-target-triple"], env=env) or ""
     runtime_dir = root / "lib" / triple
     rpath = f"-Wl,-rpath,{runtime_dir}"
 
     passed: list[str] = []
-    with tempfile.TemporaryDirectory(dir=scratch_parent, prefix="smoke-") as tmp_name:
+    with (
+        tempfile.TemporaryDirectory(dir=scratch_parent, prefix="smoke-") as tmp_name,
+        log.ticking("smoke test", lambda: f"{len(passed)} checks passed"),
+    ):
         tmp = Path(tmp_name)
         (tmp / "hello.c").write_text(C_HELLO)
         (tmp / "hello.cpp").write_text(CXX_HELLO)
         (tmp / "omp.c").write_text(OPENMP_HOST)
         (tmp / "overflow.c").write_text(ASAN_OVERFLOW)
 
+        def run_binary(run_env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [str(tmp / "a.out")], env=run_env, cwd=tmp, capture_output=True, text=True, timeout=120, check=False
+            )
+
         def build_and_run(
-            label: str,
-            compile_cmd: list[str | Path],
-            expect: str,
-            run_env: dict[str, str] | None = None,
+            label: str, compile_cmd: list[str | Path], expect: str, run_env: dict[str, str] | None = None
         ) -> None:
             run(compile_cmd, env=env, capture=True, cwd=tmp)
-            result = subprocess.run(
-                [str(tmp / "a.out")],
-                env=run_env or env,
-                cwd=tmp,
-                capture_output=True,
-                text=True,
-                timeout=120,
-                check=False,
-            )
+            result = run_binary(run_env or env)
             if result.returncode != 0 or expect not in result.stdout:
                 raise InstallError(
                     f"smoke test '{label}' failed (exit {result.returncode}): "
@@ -1243,24 +1243,13 @@ def smoke_test(root: Path, release: Release, host: Host, scratch_parent: Path) -
                 )
             passed.append(label)
 
-        build_and_run(
-            "C, default linker", [clang, "-O2", "hello.c", "-o", "a.out"], "smoke-c-ok"
-        )
-        build_and_run(
-            "C++ with libstdc++",
-            [clangxx, "-O2", "hello.cpp", "-o", "a.out"],
-            "smoke-cxx-ok",
-        )
-        build_and_run(
-            "C++ with libc++",
-            [clangxx, "-O2", "-stdlib=libc++", rpath, "hello.cpp", "-o", "a.out"],
-            "smoke-cxx-ok",
-        )
-        build_and_run(
-            "ThinLTO with lld",
-            [clangxx, "-O2", "-flto=thin", "-fuse-ld=lld", "hello.cpp", "-o", "a.out"],
-            "smoke-cxx-ok",
-        )
+        build_and_run("C, default linker", [clang, "-O2", "hello.c", "-o", "a.out"], "smoke-c-ok")
+        for label, flags in (
+            ("C++ with libstdc++", []),
+            ("C++ with libc++", ["-stdlib=libc++", rpath]),
+            ("ThinLTO with lld", ["-flto=thin", "-fuse-ld=lld"]),
+        ):
+            build_and_run(label, [clangxx, "-O2", *flags, "hello.cpp", "-o", "a.out"], "smoke-cxx-ok")
         build_and_run(
             "OpenMP on the host",
             [clang, "-O2", "-fopenmp", rpath, "omp.c", "-o", "a.out"],
@@ -1268,25 +1257,10 @@ def smoke_test(root: Path, release: Release, host: Host, scratch_parent: Path) -
             {**env, "OMP_NUM_THREADS": "4"},
         )
 
-        run(
-            [clang, "-g", "-fsanitize=address,undefined", "overflow.c", "-o", "a.out"],
-            env=env,
-            capture=True,
-            cwd=tmp,
-        )
-        asan = subprocess.run(
-            [str(tmp / "a.out")],
-            env=env,
-            cwd=tmp,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
+        run([clang, "-g", "-fsanitize=address,undefined", "overflow.c", "-o", "a.out"], env=env, capture=True, cwd=tmp)
+        asan = run_binary(env)
         if asan.returncode == 0 or "heap-buffer-overflow" not in asan.stderr:
-            raise InstallError(
-                "smoke test 'AddressSanitizer' did not report the planted overflow"
-            )
+            raise InstallError("smoke test 'AddressSanitizer' did not report the planted overflow")
         passed.append("AddressSanitizer catches a heap overflow")
 
         for tool in (
@@ -1299,29 +1273,21 @@ def smoke_test(root: Path, release: Release, host: Host, scratch_parent: Path) -
             "llvm-ar",
             "llvm-profdata",
             "llvm-symbolizer",
+            *EXTRA_TOOLCHAIN_TOOLS,
         ):
             if output_of([bin_dir / tool, "--version"], env=env) is None:
                 raise InstallError(f"smoke test: {tool} --version failed")
         passed.append("tool --version checks")
-        lldb_python = output_of(
-            [bin_dir / "lldb", "--batch", "-o", "script print(6 * 7)"], env=env
-        )
+        lldb_python = output_of([bin_dir / "lldb", "--batch", "-o", "script print(6 * 7)"], env=env)
         if not lldb_python or "42" not in lldb_python:
-            raise InstallError(
-                f"smoke test: LLDB's Python scripting failed: {lldb_python}"
-            )
+            raise InstallError(f"smoke test: LLDB's Python scripting failed: {lldb_python}")
         passed.append("LLDB Python scripting")
 
-        readelf = (
-            output_of(
-                [bin_dir / "llvm-readelf", "-S", (bin_dir / "clang").resolve()], env=env
-            )
-            or ""
-        )
-        if ".note.bolt_info" not in readelf:
-            raise InstallError(
-                "clang carries no .note.bolt_info section, so BOLT was not applied"
-            )
+        sections = output_of([bin_dir / "llvm-readobj", "--sections", (bin_dir / "clang").resolve()], env=env)
+        if sections is None:
+            raise InstallError("smoke test: llvm-readobj could not list clang's sections")
+        if ".note.bolt_info" not in sections:
+            raise InstallError("clang carries no .note.bolt_info section, so BOLT was not applied")
         passed.append("clang is BOLT-optimized")
 
         if host.gpu:
@@ -1377,7 +1343,7 @@ def smoke_test(root: Path, release: Release, host: Host, scratch_parent: Path) -
         log.ok(f"smoke test passed: {label}")
 
 
-# ─── Install, links and alternatives ─────────────────────────────────────────
+# Install and links
 
 
 def read_marker(dest: Path) -> dict[str, Any] | None:
@@ -1413,16 +1379,16 @@ def promote(staged: Path, dest: Path, release: Release, cpu: str) -> None:
         remove_tree(leftover, inside=parent, privileged=privileged)
     run(wrap(["mv", "-T", staged, incoming]))
     if privileged:
-        run(as_root(["chown", "-R", "root:root", incoming]))
+        # The sudo mkdir above already asked for any password, so no prompt is
+        # hidden under the status line.
+        with log.ticking(f"Handing {incoming} to root"):
+            run(as_root(["chown", "-R", "root:root", incoming]))
     if dest.exists():
         if read_marker(dest) is None:
-            raise InstallError(
-                f"{dest} exists but was not installed by this script; not replacing it"
-            )
+            raise InstallError(f"{dest} exists but was not installed by this script; not replacing it")
         run(wrap(["mv", "-T", dest, previous]))
     run(wrap(["mv", "-T", incoming, dest]))
-    installed = output_of([dest / "bin" / "clang", "--version"])
-    if not installed or f"clang version {release.version_str}" not in installed:
+    if reported_version([dest / "bin" / "clang", "--version"]) != release.version_str:
         run(wrap(["mv", "-T", dest, incoming]))
         restored = previous.exists()
         if restored:
@@ -1436,144 +1402,165 @@ def promote(staged: Path, dest: Path, release: Release, cpu: str) -> None:
 
 
 def points_into(link: Path, root: Path) -> bool:
+    """Whether link is a symlink whose normalized target lies under root."""
     try:
         target = os.readlink(link)
     except OSError:
         return False
-    return target.startswith(str(root) + "/")
+    resolved = os.path.normpath(os.path.join(os.path.dirname(link), target))
+    return resolved.startswith(str(root) + os.sep)
 
 
-def link_tools(dest: Path, link_dir: Path, prefix_root: Path, major: int) -> int:
-    """Create versioned links (clang-23, clang++-23, ld.lld-23, ...) in link_dir."""
+def run_script(lines: Sequence[str], *, directory: Path) -> None:
+    """Run shell lines under `set -e`, as root when directory is not writable."""
+    cmd = ["sh", "-c", "\n".join(["set -e", *lines])]
+    run(as_root(cmd) if not writable(directory) else cmd, quiet=True)
+
+
+def link_tools(dest: Path, link_dir: Path, prefix_root: Path, major: int) -> tuple[int, int]:
+    """Create versioned links (clang-23, clang++-23, ld.lld-23, ...) in link_dir.
+
+    Returns the number of tools linked and how many links had to be changed.
+    """
     suffix = f"-{major}"
     wanted: dict[str, Path] = {}
     for tool in sorted((dest / "bin").iterdir()):
         if tool.is_file() and os.access(tool, os.X_OK):
-            wanted.setdefault(
-                tool.name if tool.name.endswith(suffix) else tool.name + suffix, tool
-            )
-    script = ["set -e"]
+            wanted.setdefault(tool.name if tool.name.endswith(suffix) else tool.name + suffix, tool)
+    script: list[str] = []
     if link_dir.is_dir():
-        for existing in sorted(link_dir.iterdir()):
-            if (
-                existing.name.endswith(suffix)
-                and existing.is_symlink()
-                and points_into(existing, prefix_root)
-                and existing.name not in wanted
-            ):
-                script.append(shlex.join(["rm", "-f", "--", str(existing)]))
+        script.extend(
+            shlex.join(["rm", "-f", "--", str(existing)])
+            for existing in sorted(link_dir.iterdir())
+            if existing.name.endswith(suffix)
+            and existing.is_symlink()
+            and points_into(existing, prefix_root)
+            and existing.name not in wanted
+        )
     skipped = []
     for name, target in wanted.items():
         link = link_dir / name
-        if (link.exists() or link.is_symlink()) and not points_into(link, prefix_root):
+        if link.is_symlink() and os.readlink(link) == str(target):
+            continue
+        if os.path.lexists(link) and not points_into(link, prefix_root):
             skipped.append(name)
             continue
         script.append(shlex.join(["ln", "-sfn", str(target), str(link)]))
     if skipped:
+        log.warning(f"Left {len(skipped)} existing file(s) in {link_dir} alone: {', '.join(skipped)}")
+    if script:
+        log.info(f"Linking {len(wanted)} tools into {link_dir} with the {suffix} suffix")
+        run_script([shlex.join(["mkdir", "-p", str(link_dir)]), *script], directory=link_dir)
+    return len(wanted), len(script)
+
+
+def defaults_current(dest: Path, link_dir: Path) -> bool:
+    """Whether link_dir's clang and clang++ already point at dest."""
+    return all(
+        os.path.islink(link_dir / name) and os.readlink(link_dir / name) == str(dest / "bin" / name)
+        for name in DEFAULT_TOOLS
+    )
+
+
+def link_defaults(dest: Path, link_dir: Path, prefix_root: Path, release: Release) -> str:
+    """Make link_dir's unsuffixed clang and clang++ run dest, and prove that they do."""
+    links = {link_dir / name: dest / "bin" / name for name in DEFAULT_TOOLS}
+    foreign = [str(link) for link in links if os.path.lexists(link) and not points_into(link, prefix_root)]
+    if foreign:
         log.warning(
-            f"Left {len(skipped)} existing file(s) in {link_dir} alone: {', '.join(skipped)}"
+            f"{', '.join(foreign)} do not point into {prefix_root}, so the default clang "
+            f"was left alone; move them aside and rerun to make LLVM {release.version_str} "
+            "the default"
         )
-    cmd = [
-        "sh",
-        "-c",
-        "mkdir -p " + shlex.quote(str(link_dir)) + "\n" + "\n".join(script),
-    ]
-    log.info(f"Linking {len(wanted)} tools into {link_dir} with the {suffix} suffix")
-    subprocess.run(as_root(cmd) if not writable(link_dir) else cmd, check=True)
-    return len(wanted)
+        return f"not set ({', '.join(foreign)} do not point into {prefix_root})"
+    for target in links.values():
+        version = reported_version([target, "--version"])
+        if version != release.version_str:
+            raise InstallError(
+                f"{target} reports version {version or 'nothing'}, not "
+                f"{release.version_str}; the default clang was not changed"
+            )
+    log.info(f"Making LLVM {release.version_str} the default clang and clang++ in {link_dir}")
+    run_script(
+        [
+            shlex.join(["mkdir", "-p", str(link_dir)]),
+            *(shlex.join(["ln", "-sfn", str(target), str(link)]) for link, target in links.items()),
+        ],
+        directory=link_dir,
+    )
+    on_system_path = str(link_dir) in CLEAN_PATH.split(os.pathsep)
+    for link in links:
+        if reported_version([link, "--version"]) != release.version_str:
+            raise InstallError(f"{link} does not run LLVM {release.version_str}")
+        if on_system_path:
+            system = reported_version([link.name, "--version"], env=build_env())
+            if system != release.version_str:
+                raise InstallError(f"{link.name} on PATH={CLEAN_PATH} runs version {system or 'nothing'}, not {link}")
+        shell = reported_version([link.name, "--version"], env=dict(os.environ))
+        if shell != release.version_str:
+            log.warning(
+                f"{shutil.which(link.name) or link.name} on your PATH runs clang "
+                f"{shell or 'nothing'}, so `{link.name}` in this shell still does; open a "
+                f"new shell or put {link_dir} ahead of it (aliases and shell functions "
+                "were not checked)"
+            )
+    return f"clang and clang++ in {link_dir} run LLVM {release.version_str}"
 
 
-@dataclass
-class AlternativesGroup:
-    link: str | None = None
-    slaves: dict[str, str] = field(default_factory=dict)
-    alternatives: list[str] = field(default_factory=list)
+# Commands
 
 
-def query_alternatives(name: str) -> AlternativesGroup | None:
-    text = output_of(["update-alternatives", "--query", name])
-    if text is None:
-        return None
-    info = AlternativesGroup()
-    section = None
-    for line in text.splitlines():
+def drop_legacy_alternative(dest: Path) -> None:
+    """Remove the clang alternatives entry earlier versions of this script registered.
+
+    update-alternatives --remove re-points the group's links at another choice,
+    so it runs only when every one of them really is an alternatives link. A
+    link a package ships (dpkg rewrites it on upgrade) is never touched.
+    """
+    master = str(dest / "bin" / "clang")
+    result = run(["update-alternatives", "--query", "clang"], env=build_env(), check=False, capture=True, quiet=True)
+    if result.returncode != 0:
+        if "no alternatives for clang" not in result.stderr:
+            log.warning(f"update-alternatives --query clang failed: {result.stderr.strip()}")
+        return
+    lines = result.stdout.splitlines()
+    if f"Alternative: {master}" not in lines:
+        return
+    links: dict[str, str] = {}
+    for line in lines[: lines.index("")] if "" in lines else lines:
         if line.startswith("Link: "):
-            info.link = line[6:].strip()
-        elif line.startswith("Slaves:"):
-            section = "slaves"
-        elif line.startswith("Alternative: "):
-            info.alternatives.append(line[13:].strip())
-            section = None
-        elif section == "slaves" and line.startswith(" "):
-            slave_name, _, slave_link = line.strip().partition(" ")
-            info.slaves[slave_name] = slave_link.strip()
-        elif not line.startswith(" "):
-            section = None
-    return info
-
-
-def register_alternatives(dest: Path, major: int, select: bool) -> str:
-    """Add this install to the clang alternatives group, reusing the group's link layout."""
-    group = query_alternatives("clang")
-    master_link = Path("/usr/bin/clang")
-    if group is None and (master_link.exists() or master_link.is_symlink()):
-        log.warning(
-            f"{master_link} is not managed by update-alternatives; leaving the default clang alone"
-        )
-        return "not registered"
-    link = group.link if group and group.link else str(master_link)
-    slaves = group.slaves if group and group.slaves else {"clang++": "/usr/bin/clang++"}
-    master = dest / "bin" / "clang"
-    cmd = [
-        "update-alternatives",
-        "--install",
-        link,
-        "clang",
-        str(master),
-        str(major * 10),
+            links["clang"] = line.removeprefix("Link: ")
+        elif line.startswith(" "):
+            slave_name, _, path = line.strip().partition(" ")
+            links[slave_name] = path
+    foreign = [
+        path
+        for name, path in links.items()
+        if not (os.path.islink(path) and os.readlink(path) == f"/etc/alternatives/{name}")
     ]
-    for slave_name, slave_link in slaves.items():
-        if (dest / "bin" / slave_name).exists():
-            cmd += ["--slave", slave_link, slave_name, str(dest / "bin" / slave_name)]
-    run(as_root(cmd))
-    if not select:
-        return "registered, not selected"
-    run(as_root(["update-alternatives", "--set", "clang", str(master)]))
-    return f"selected as the default clang ({link})"
+    if foreign:
+        log.warning(
+            f"The clang alternatives entry for {master} was left in place: "
+            f"{', '.join(foreign)} are not alternatives links (a package owns them), "
+            "and update-alternatives --remove would rewrite them"
+        )
+        return
+    run(as_root(["update-alternatives", "--remove", "clang", master]), env=build_env())
 
 
-# ─── Commands ────────────────────────────────────────────────────────────────
-
-
-def uninstall(version: str, prefix_root: Path, link_dir: Path) -> int:
+def uninstall(version: str, prefix_root: Path, link_dir: Path, *, no_alternatives: bool = False) -> int:
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         raise InstallError(f"--uninstall expects X.Y.Z, got {version!r}")
     dest = prefix_root / version
     if read_marker(dest) is None:
         raise InstallError(f"{dest} is not an install made by this script")
-    group = query_alternatives("clang")
-    if group and str(dest / "bin" / "clang") in group.alternatives:
-        run(
-            as_root(
-                [
-                    "update-alternatives",
-                    "--remove",
-                    "clang",
-                    str(dest / "bin" / "clang"),
-                ]
-            )
-        )
-    links = (
-        [p for p in link_dir.iterdir() if p.is_symlink() and points_into(p, dest)]
-        if link_dir.is_dir()
-        else []
-    )
+    if not no_alternatives:
+        drop_legacy_alternative(dest)
+    links = [p for p in link_dir.iterdir() if p.is_symlink() and points_into(p, dest)] if link_dir.is_dir() else []
     if links:
-        script = "\n".join(shlex.join(["rm", "-f", "--", str(p)]) for p in links)
-        cmd = ["sh", "-c", script]
-        subprocess.run(as_root(cmd) if not writable(link_dir) else cmd, check=True)
+        run_script([shlex.join(["rm", "-f", "--", str(p)]) for p in links], directory=link_dir)
     remove_tree(dest, inside=prefix_root, privileged=not writable(prefix_root))
-    log.ok(f"Removed LLVM {version}, {len(links)} link(s) and its alternatives entry")
+    log.ok(f"Removed LLVM {version} and {len(links)} link(s)")
     return 0
 
 
@@ -1588,11 +1575,7 @@ def lock_holders(lock_path: Path) -> list[int]:
             if len(fields) < 6 or fields[1] == "->" or fields[1] != "FLOCK":
                 continue
             major, minor, inode = fields[5].split(":")
-            if (int(major, 16), int(minor, 16), int(inode)) == (
-                os.major(st.st_dev),
-                os.minor(st.st_dev),
-                st.st_ino,
-            ):
+            if (int(major, 16), int(minor, 16), int(inode)) == (os.major(st.st_dev), os.minor(st.st_dev), st.st_ino):
                 holders.append(int(fields[4]))
     return holders
 
@@ -1612,9 +1595,7 @@ def process_tree(pid: int) -> list[int]:
     for member in tree:
         for task in Path(f"/proc/{member}/task").glob("*"):
             try:
-                tree += [
-                    int(child) for child in (task / "children").read_text().split()
-                ]
+                tree += [int(child) for child in (task / "children").read_text().split()]
             except OSError:
                 continue
     return list(dict.fromkeys(tree))
@@ -1627,9 +1608,7 @@ def stop_previous_run(pid: int) -> None:
     so the new run resumes where the old one stopped.
     """
     try:
-        cmdline = (
-            Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode()
-        )
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode()
     except OSError:
         return  # already gone
     if "install_clang" not in cmdline:
@@ -1647,11 +1626,14 @@ def stop_previous_run(pid: int) -> None:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.kill(member, signal_number)
         deadline = time.monotonic() + grace
-        while time.monotonic() < deadline:
-            tree = [member for member in tree if process_alive(member)]
-            if not tree:
-                return
-            time.sleep(0.5)
+        with log.ticking(
+            f"Waiting for the earlier run to exit after {signal_number.name}", lambda: f"{len(tree)} process(es) left"
+        ):
+            while time.monotonic() < deadline:
+                tree[:] = [member for member in tree if process_alive(member)]
+                if not tree:
+                    return
+                time.sleep(0.5)
     raise InstallError(f"could not stop the earlier run; still alive: {tree}")
 
 
@@ -1675,23 +1657,56 @@ def acquire_lock(cache_root: Path) -> int:
 
 
 def finish_existing(dest: Path, release: Release, args: argparse.Namespace) -> int:
-    log.ok(
-        f"LLVM {release.version_str} is already installed in {dest}; use --force to rebuild it"
-    )
-    if args.dry_run or args.no_install:
+    """Report an installed release and only repair its links; nothing is built."""
+    newest = "" if args.release else "the newest release and "
+    log.ok(f"LLVM {release.version_str} is {newest}already installed in {dest}; use --force to rebuild it")
+    if args.dry_run:
+        log.info("--dry-run: its links were neither checked nor changed")
         return 0
-    link_tools(dest, args.link_dir, args.prefix_root, release.major)
-    if not args.no_alternatives:
-        log.info(
-            f"clang alternatives: {register_alternatives(dest, release.major, not args.keep_default)}"
+    if args.no_install:
+        return 0
+    _, changed = link_tools(dest, args.link_dir, args.prefix_root, release.major)
+    if changed == 0 and (args.keep_default or defaults_current(dest, args.link_dir)):
+        log.ok(
+            f"Its tools are already linked in {args.link_dir}"
+            + ("" if args.keep_default else " and it is the default clang and clang++")
         )
+    else:
+        if changed:
+            log.ok(f"Repaired {changed} link(s) in {args.link_dir}")
+        if not args.keep_default:
+            default = link_defaults(dest, args.link_dir, args.prefix_root, release)
+            log.info(f"default clang: {default}")
+    clean_up_leftover_work(args.work_dir / release.version_str, args)
     return 0
 
 
-def offer_cleanup(
-    work: Path, args: argparse.Namespace, log_dir: Path, *, default_remove: bool
+def clean_up_leftover_work(work: Path, args: argparse.Namespace) -> None:
+    """Delete build files an earlier run of an installed version left behind.
+
+    Unlike acquire_lock, this never stops another run: a --force rebuild of the
+    same version may be using the files, so a held lock leaves them alone.
+    """
+    if not work.exists():
+        return
+    lock_path = args.work_dir / ".lock"
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log.info(f"Left {work} alone: another install_clang.py run holds {lock_path}")
+            return
+        clean_up_work(work, args, args.work_dir / "logs")
+    finally:
+        os.close(fd)
+
+
+def clean_up_work(
+    work: Path, args: argparse.Namespace, log_dir: Path, *, default_remove: bool = True
 ) -> None:
-    """Ask, as the last step of a successful build, whether to delete its build files.
+    """
+    Ask, as the last step of a successful build, whether to delete its build files.
 
     Only this version's work directory goes: logs stay, and so does the ccache
     cache, which keeps later rebuilds fast.
@@ -1700,7 +1715,7 @@ def offer_cleanup(
         return
     usage = output_of(["du", "-s", "--block-size=1", "--one-file-system", work])
     what = f"{work} ({gib(int(usage.split()[0]))})" if usage else str(work)
-    if args.keep_work:
+    if args.keep:
         remove = False
     elif args.remove_work:
         remove = True
@@ -1731,8 +1746,8 @@ def offer_cleanup(
     if remove:
         remove_tree(work, inside=args.work_dir)
         log.ok(
-            f"Removed {what}; the logs stay in {log_dir} and ccache keeps the "
-            "compiled objects for faster rebuilds"
+            f"Removed {what}; the logs stay in {log_dir}"
+            + ("" if args.no_ccache else " and ccache keeps the compiled objects for faster rebuilds")
         )
     else:
         log.info(f"Kept the build files in {what}")
@@ -1742,9 +1757,7 @@ def install(args: argparse.Namespace) -> int:
     started = time.monotonic()
     log.heading("Finding the newest LLVM release")
     release = fetch_release(args.release)
-    log.info(
-        f"Selected {release.tag} ({release.asset.name}, {gib(release.asset.size)})"
-    )
+    log.info(f"Selected {release.tag} ({release.asset.name}, {gib(release.asset.size)})")
     dest = args.prefix_root / release.version_str
     if read_marker(dest) and not args.force:
         return finish_existing(dest, release, args)
@@ -1753,32 +1766,15 @@ def install(args: argparse.Namespace) -> int:
     host = detect_host()
     compiler = detect_host_compiler()
     packages = list(APT_PACKAGES)
-    packages += (
-        [f"clang-{compiler.major}", f"lld-{compiler.major}"]
-        if compiler
-        else ["clang", "lld"]
-    )
+    packages += [f"clang-{compiler.major}", f"lld-{compiler.major}"] if compiler else ["clang", "lld"]
     jobs = args.jobs or host.cpus
     log.rows(
         [
             ("CPU threads", str(host.cpus)),
-            (
-                "memory",
-                f"{host.mem_total_gib:.1f} GiB total, {host.mem_avail_gib:.1f} GiB available",
-            ),
-            (
-                "GPU",
-                f"{host.gpu.name} ({host.gpu.arch})"
-                if host.gpu
-                else "none detected (no NVPTX/offload)",
-            ),
+            ("memory", f"{host.mem_total_gib:.1f} GiB total, {host.mem_avail_gib:.1f} GiB available"),
+            ("GPU", f"{host.gpu.name} ({host.gpu.arch})" if host.gpu else "none detected (no NVPTX/offload)"),
             ("CUDA SDK", str(host.cuda_root) if host.cuda_root else "not found"),
-            (
-                "host compiler",
-                str(compiler.cc)
-                if compiler
-                else "none yet (apt clang will be installed)",
-            ),
+            ("host compiler", str(compiler.cc) if compiler else "none yet (apt clang will be installed)"),
             ("build jobs", str(jobs)),
         ]
     )
@@ -1788,14 +1784,18 @@ def install(args: argparse.Namespace) -> int:
         missing = missing_packages(packages)
         log.info(f"apt packages to install: {' '.join(missing) if missing else 'none'}")
         if compiler is None:
-            log.info(
-                "The host compiler and CPU name are resolved after apt installs clang"
-            )
+            log.info("The host compiler and CPU name are resolved after apt installs clang")
             return 0
         tools = pick_tools()
         cpu = args.march or detect_native_cpu(compiler)
+        source = work / "src" / f"llvm-project-{release.version_str}.src"
+        if not source.is_dir():
+            log.info(
+                "LLVM_TOOLCHAIN_TOOLS is read from the release's AddLLVM.cmake once the "
+                "sources are extracted; the preview shows a placeholder for it"
+            )
         stages, _ = build_plan(
-            source=work / "src" / f"llvm-project-{release.version_str}.src",
+            source=source,
             work=work,
             tools=tools,
             host=host,
@@ -1803,45 +1803,18 @@ def install(args: argparse.Namespace) -> int:
             cpu=cpu,
             dest=dest,
             ccache=not args.no_ccache,
+            probe_tools=source.is_dir(),
         )
         for stage in stages:
             log.heading(f"Stage {stage.name}: {stage.title}")
-            print(
-                shlex.join(
-                    [
-                        str(tools.cmake),
-                        "-G",
-                        "Ninja",
-                        "-S",
-                        str(stage.source),
-                        "-B",
-                        str(stage.build),
-                        *stage.cmake_args,
-                    ]
-                )
-            )
-            print(
-                shlex.join(
-                    [
-                        str(tools.ninja),
-                        "-C",
-                        str(stage.build),
-                        "-j",
-                        str(jobs),
-                        *stage.targets,
-                    ]
-                )
-            )
+            print(shlex.join(str(a) for a in cmake_command(stage, tools)))
+            print(shlex.join(str(a) for a in ninja_command(stage, tools, jobs)))
         return 0
 
     lock_fd = acquire_lock(args.work_dir)
     keepalive = SudoKeepalive()
     try:
-        will_install = not args.no_install and (
-            not args.no_alternatives
-            or not writable(args.prefix_root)
-            or not writable(args.link_dir)
-        )
+        will_install = not args.no_install and (not writable(args.prefix_root) or not writable(args.link_dir))
         keepalive.start(needed=will_install or bool(missing_packages(packages)))
         log.heading("Installing build dependencies with apt")
         install_packages(packages)
@@ -1869,9 +1842,7 @@ def install(args: argparse.Namespace) -> int:
             )
         log_dir = args.work_dir / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
-        log_path = (
-            log_dir / f"llvm-{release.version_str}-{time.strftime('%Y%m%d-%H%M%S')}.log"
-        )
+        log_path = log_dir / f"llvm-{release.version_str}-{time.strftime('%Y%m%d-%H%M%S')}.log"
         log.info(f"Full build output goes to {log_path}")
 
         log.heading(f"Fetching llvm-project {release.version_str}")
@@ -1905,6 +1876,7 @@ def install(args: argparse.Namespace) -> int:
                     by_name["instrumented"].build,
                     profdata,
                     by_name["training"].fingerprint,
+                    log_path,
                 )
             elapsed = run_stage(
                 stage,
@@ -1914,9 +1886,7 @@ def install(args: argparse.Namespace) -> int:
                 log_path=log_path,
                 on_fresh_configure=clear_profiles if stage.name == "training" else None,
             )
-            durations.append(
-                (stage.name, format_duration(elapsed) if elapsed else "reused")
-            )
+            durations.append((stage.name, format_duration(elapsed) if elapsed else "reused"))
 
         final = by_name["final"].build
         check_runtime_flags(final, f"-march={cpu}")
@@ -1943,41 +1913,33 @@ def install(args: argparse.Namespace) -> int:
 
         if args.no_install:
             log.ok(
-                f"Built and tested; the staged toolchain is in {staged} (--no-install)"
+                f"Built and tested; the staged toolchain is in {staged} (--no-install). "
+                "Keep the build files to install later without rebuilding."
             )
-            offer_cleanup(work, args, log_dir, default_remove=False)
+            clean_up_work(work, args, log_dir, default_remove=False)
             return 0
 
         log.heading(f"Installing LLVM {release.version_str}")
         promote(staged, dest, release, cpu)
-        linked = link_tools(dest, args.link_dir, args.prefix_root, release.major)
-        alternatives = "skipped (--no-alternatives)"
-        if not args.no_alternatives:
-            alternatives = register_alternatives(
-                dest, release.major, not args.keep_default
-            )
+        linked, _ = link_tools(dest, args.link_dir, args.prefix_root, release.major)
+        default = "left alone (--keep-default)"
+        if not args.keep_default:
+            default = link_defaults(dest, args.link_dir, args.prefix_root, release)
 
         log.heading("Summary")
         log.rows(
             [
-                (
-                    "version",
-                    f"{release.tag} built with PGO, ThinLTO, BOLT and -march={cpu}",
-                ),
+                ("version", f"{release.tag} built with PGO, ThinLTO, BOLT and -march={cpu}"),
                 ("installed to", str(dest)),
-                (
-                    "links",
-                    f"{linked} tools in {args.link_dir} (clang-{release.major}, clang++-{release.major}, ...)",
-                ),
-                ("alternatives", alternatives),
+                ("links", (f"{linked} tools in {args.link_dir} (clang-{release.major}, clang++-{release.major}, ...)")),
+                ("default clang", default),
                 *[(f"stage {name}", took) for name, took in durations],
                 ("total time", format_duration(time.monotonic() - started)),
                 ("build log", str(log_path)),
             ]
         )
-        for warning in log.warnings:
-            log.warning(f"(repeated) {warning}")
-        offer_cleanup(work, args, log_dir, default_remove=True)
+        log.repeat_warnings()
+        clean_up_work(work, args, log_dir)
         return 0
     finally:
         keepalive.stop()
@@ -2141,16 +2103,11 @@ class HelpParser(argparse.ArgumentParser):
 # (what it does, arguments after the program name)
 HELP_EXAMPLES = [
     ("Build and install the newest release, tuned for this machine", ""),
-    (
-        "Show the detected hardware and every stage's CMake command, then exit",
-        "--dry-run",
-    ),
+    ("Show the detected hardware and every stage's CMake command, then exit", "--dry-run"),
     ("Build and smoke-test only; install later with a plain rerun", "--no-install"),
-    (
-        "Build a specific release and run clang and lld's test suites",
-        "--release 23.1.2 --run-tests",
-    ),
+    ("Build a specific release and run clang and lld's test suites", "--release 23.1.2 --run-tests"),
     ("Install without making it the default clang", "--keep-default"),
+    ("Build and install, keeping the build files for a faster rebuild", "--keep"),
     ("Remove an install made by this script", "--uninstall 23.1.2"),
 ]
 
@@ -2162,27 +2119,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         description=(
             "Build the newest LLVM release from source with LLVM's documented PGO, ThinLTO and "
             "BOLT recipe, tuned for this CPU and GPU, then install it under /opt/llvm/<version> "
-            "with versioned links and a clang alternatives entry. Run without sudo; the script "
-            "asks for it once and uses it only for apt and the install."
+            "with versioned links and make it the default clang and clang++ in /usr/local/bin. "
+            "Run without sudo; the script asks for it once and uses it only for apt and the "
+            "install."
         ),
         examples=HELP_EXAMPLES,
     )
     build = parser.add_argument_group("Build")
+    build.add_argument("--release", metavar="X.Y.Z", help="Build this release instead of the newest stable one")
+    build.add_argument("--jobs", type=int, metavar="N", help="Parallel build jobs (default: all CPU threads)")
     build.add_argument(
-        "--release",
-        metavar="X.Y.Z",
-        help="Build this release instead of the newest stable one",
-    )
-    build.add_argument(
-        "--jobs",
-        type=int,
-        metavar="N",
-        help="Parallel build jobs (default: all CPU threads)",
-    )
-    build.add_argument(
-        "--march",
-        metavar="CPU",
-        help="CPU to tune the compiler binaries for (default: what -march=native resolves to)",
+        "--march", metavar="CPU", help="CPU to tune the compiler binaries for (default: what -march=native resolves to)"
     )
     build.add_argument(
         "--no-ccache",
@@ -2190,9 +2137,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Compile without ccache (it is used for every stage except profile training)",
     )
     build.add_argument(
-        "--run-tests",
-        action="store_true",
-        help="Build and run check-clang and check-lld before installing",
+        "--run-tests", action="store_true", help="Build and run check-clang and check-lld before installing"
     )
     build.add_argument(
         "--work-dir",
@@ -2209,19 +2154,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Free space the work directory must have (default: %(default)s)",
     )
     build.add_argument(
-        "--keep-work",
-        action="store_true",
+        "--keep", "--keep-work", action="store_true",
         help="Keep the build files after a successful build without asking",
     )
     build.add_argument(
-        "--remove-work",
-        action="store_true",
+        "--remove-work", action="store_true",
         help="Delete the build files after a successful build without asking",
     )
     build.add_argument(
-        "--force",
-        action="store_true",
-        help="Rebuild and reinstall even if this version is already installed",
+        "--force", action="store_true", help="Rebuild and reinstall even if this version is already installed"
     )
     install_group = parser.add_argument_group("Install")
     install_group.add_argument(
@@ -2241,12 +2182,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     install_group.add_argument(
         "--keep-default",
         action="store_true",
-        help="Register with update-alternatives but leave the current default clang selected",
+        help="Install the versioned links only; leave the current default clang and clang++ alone",
     )
     install_group.add_argument(
-        "--no-alternatives",
-        action="store_true",
-        help="Do not touch the clang update-alternatives group",
+        "--no-alternatives", action="store_true",
+        help="Leave the default clang and clang++ and the legacy alternatives group alone",
     )
     install_group.add_argument(
         "--no-install",
@@ -2256,7 +2196,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     install_group.add_argument(
         "--uninstall",
         metavar="X.Y.Z",
-        help="Remove an install made by this script, its links and alternatives entry",
+        help=(
+            "Remove an install made by this script, its links and any alternatives entry "
+            "an earlier version of this script registered"
+        ),
     )
     general = parser.add_argument_group("General")
     general.add_argument(
@@ -2269,8 +2212,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.jobs is not None and args.jobs < 1:
         parser.error("--jobs must be at least 1")
-    if args.keep_work and args.remove_work:
-        parser.error("--keep-work and --remove-work cannot be combined")
+    if args.uninstall and args.dry_run:
+        parser.error("--uninstall cannot be combined with --dry-run")
+    if args.keep and args.remove_work:
+        parser.error("--keep/--keep-work and --remove-work cannot be combined")
+    if args.no_alternatives:
+        args.keep_default = True
     args.prefix_root = args.prefix_root.absolute()
     args.link_dir = args.link_dir.absolute()
     args.work_dir = args.work_dir.expanduser().absolute()
@@ -2279,10 +2226,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main() -> int:
     if sys.version_info < (3, 12):
-        print(
-            "install_clang.py needs Python 3.12+ (tarfile extraction filters).",
-            file=sys.stderr,
-        )
+        print("install_clang.py needs Python 3.12+ (tarfile extraction filters).", file=sys.stderr)
         return 2
     args = parse_args()
     if sys.platform != "linux" or shutil.which("dpkg-query") is None:
@@ -2290,7 +2234,7 @@ def main() -> int:
         return 2
     try:
         if args.uninstall:
-            return uninstall(args.uninstall, args.prefix_root, args.link_dir)
+            return uninstall(args.uninstall, args.prefix_root, args.link_dir, no_alternatives=args.no_alternatives)
         return install(args)
     except InstallError as exc:
         log.error(str(exc))

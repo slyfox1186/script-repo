@@ -30,7 +30,7 @@ _aicmd_help_multiline() {
     printf '    %s%s%s """\n' "$c" "$name" "$r"
     # A quoted heredoc keeps the literal $ and backticks; @NAME@ and @TOOL@ are filled in below.
     text=$(cat <<'HELP'
-    Review ~/tmp/project/plan.md against the code.
+    Review /home/jman/tmp/project/plan.md against the code.
     Check the `pytest -q` command and the "$HOME" paths it uses.
     """
 
@@ -124,7 +124,7 @@ _codexcmd_help() {
         printf '  %s%-52s%s %s%s%s\n' "$c" 'codexcmd "What changed in the latest Node.js LTS?"' "$r" "$d" 'searches the live web' "$r"
         printf '  %s%-52s%s %s%s%s\n' "$c" 'git diff | codexcmd "Review this diff for bugs"' "$r" "$d" 'command output appended as <stdin>' "$r"
         printf '  %s%-52s%s %s%s%s\n' "$c" 'codexcmd "Find the error" < /tmp/build.log' "$r" "$d" 'file appended as <stdin>' "$r"
-        printf '  %s%-52s%s %s%s%s\n' "$c" 'codexcmd < ~/tmp/prompt.md' "$r" "$d" 'the whole file is the query' "$r"
+        printf '  %s%-52s%s %s%s%s\n' "$c" 'codexcmd < /home/jman/tmp/prompt.md' "$r" "$d" 'the whole file is the query' "$r"
         printf '  %s%-52s%s %s%s%s\n' "$c" 'codexcmd "Audit this project" > review.md' "$r" "$d" 'save the answer; progress stays on screen' "$r"
         printf '  %s%-52s%s %s%s%s\n\n' "$c" '(cd ~/tmp/project && codexcmd "Map this codebase")' "$r" "$d" 'run in another directory' "$r"
 
@@ -245,7 +245,7 @@ _claudecmd_help() {
         printf '  %s%-53s%s %s%s%s\n' "$c" 'claudecmd "What changed in the latest Node.js LTS?"' "$r" "$d" 'searches the web' "$r"
         printf '  %s%-53s%s %s%s%s\n' "$c" 'git diff | claudecmd "Review this diff for bugs"' "$r" "$d" 'command output added after the query' "$r"
         printf '  %s%-53s%s %s%s%s\n' "$c" 'claudecmd "Find the error" < /tmp/build.log' "$r" "$d" 'file added after the query' "$r"
-        printf '  %s%-53s%s %s%s%s\n' "$c" 'claudecmd < ~/tmp/prompt.md' "$r" "$d" 'the whole file is the query' "$r"
+        printf '  %s%-53s%s %s%s%s\n' "$c" 'claudecmd < /home/jman/tmp/prompt.md' "$r" "$d" 'the whole file is the query' "$r"
         printf '  %s%-53s%s %s%s%s\n' "$c" 'claudecmd "Audit this project" > review.md' "$r" "$d" 'save the answer; progress stays on screen' "$r"
         printf '  %s%-53s%s %s%s%s\n' "$c" '(cd ~/tmp/project && claudecmd "Map this codebase")' "$r" "$d" 'run in another directory' "$r"
         printf '  %s%-53s%s %s%s%s\n' "$c" 'claudecmd --haiku "What port does sshd use?"' "$r" "$d" 'quick answer from Haiku' "$r"

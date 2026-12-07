@@ -1,12 +1,19 @@
 # Bash functions
 
-`~/.bash_functions` is the loader for this directory. `.bashrc` sources it once, after `.bash_aliases`.
+This folder is the same on JDESKTOP and JSERVERPC: the same files, with the same functions in each, except for the few that only make sense on one machine (listed below).
+
+`~/.bash_functions` is the loader for this directory, and it is identical on both PCs. `.bashrc` sources it once: after `.bash_aliases` on JSERVERPC, before `~/.bash_aliases.d` on JDESKTOP.
 
 - The loader disables alias expansion while the function files are parsed, sets the shared ANSI colors (`BLUE`, `CYAN`, `GREEN`, `RED`, `YELLOW`, `NC`), sources every first-level `*.sh` file in filename order, then restores the caller's alias-expansion setting.
 - Each numbered file groups functions by type, with a banner over each group: `01_gui_apps.sh`, `02_filesystem.sh`, `03_text_processing.sh`, `04_compression.sh`, `05_package_management.sh`, `06_system_admin.sh`, `07_process_management.sh`, `08_dev_tools.sh`, `09_file_analysis.sh`, `10_security.sh`, `11_networking.sh`, `12_multimedia.sh`, `13_ai_tools.sh`, `14_utilities.sh`. Nested helpers stay inside their parent function.
 - Functions resolve each other when called, not when loaded, so a function may call one defined in a later file.
-- `.bashrc` sources `startup/pip.sh` and `startup/reminders.sh` explicitly because the loader only reads first-level files.
-- This is the Ubuntu (apt) copy. `update`, `list`, `listd`, `bat`, `update_icons` and `c_cmake` use apt here, and `05_package_management.sh` holds the apt helpers.
+- `.bashrc` sources `startup/pip.sh` and `startup/reminders.sh` explicitly because the loader only reads first-level files. `pip.sh` routes `pip install` through `~/.local/bin/pip-aria2` when it exists and uses the normal pip otherwise; `reminders.sh` prints nothing when `~/.config/reminders.tsv` is missing. The pyenv wrapper `startup/pyenv.sh` was removed on 2026-11-14 along with pyenv's shell setup: pyenv had no Python versions installed, and Conda provides every environment.
+
+Functions that only exist on one PC:
+
+- JDESKTOP: pacman's `install` (with `_install_find_provider`), `pacman_unlock_guide`, `sys_cleanup`, `script_repo`, and the JSERVERPC helpers `cssh`, `sss`, `_cssh_check_route`, `_jserver_address`.
+- JSERVERPC: the apt helpers (`fix`, `fix_key`, `tkapt`, `dl`, `dL`, `dl_apt`, `rm_deb`, `health`, `showlist`, `showpkgs`, `list_pkgs`, `list_ppa`, `save_apt_dev`), `cuda_purge`, `adl`, `hfl`, `hfrm`, `pw`, `sai`.
+- On both PCs but with a different body for pacman or apt: `update`, `list`, `listd`, `bat`, `update_icons`, `c_cmake`.
 
 To reload the functions in the current terminal:
 
@@ -14,7 +21,7 @@ To reload the functions in the current terminal:
 source ~/.bash_functions
 ```
 
-`hfl` lists the Hub cache. Use `hfl --sort month` for most recently accessed first or
+`hfl` (JSERVERPC) lists the Hub cache. Use `hfl --sort month` for most recently accessed first or
 `hfl --sort size` for largest first. It also accepts the options from `hf cache ls`.
 
 `hfrm OWNER/MODEL` removes the whole local cache entry, including revisions and refs.
@@ -85,4 +92,11 @@ Useful changes:
 `fwa` (in `10_security.sh`, added 2026-12-05) shows whether ufw is running and what it blocked
 today, from `journalctl -k -g "UFW BLOCK" --since today`: the attempt count, the top sources
 with protocol and port, and the five latest. It ends with "No issues." or, when ufw is off, an
-issue line and exit code 1. The Arch version is the same.
+issue line and exit code 1. The same function is on JDESKTOP.
+
+Merged with JDESKTOP on 2026-12-07:
+
+- JDESKTOP's 24 files were folded into this 14-file layout. For each function that differed, the version with the later safety or correctness fixes was kept on both PCs. `kill_service` and `start_service` keep JDESKTOP's plain-text output with JSERVERPC's `OPTIND` and `_unit_exists` fixes. `padl` keeps JDESKTOP's Wayland clipboard support.
+- `cd` now pushes the previous folder onto the `pushd` stack, then clears the screen and lists the new folder.
+- `switch_provider` opens the Codex or Claude Code menu on both PCs. `mf`, `mdir` and `ffind` are the simple functions; the `mf_enhanced`, `mdir_enhanced` and `ffind_enhanced` versions keep their own names.
+- `dlmaster` and `ffdl` are back on both PCs because optimizethis.net serves scripts again. `dl_clang`, `gitdl`, `dlfs`, `venv`, `adt`, `ffstaticdl` and `imow` were removed from JDESKTOP as well, because their downloads still return 404. JDESKTOP's `cc` and `gc` became `ct` and `gch`, as on JSERVERPC.

@@ -239,8 +239,10 @@ EVIDENCE AND EXECUTION:
   For a Kimi-only delta, use --models kimi --after ROUND.
   OpenRouter is skipped if account credit/key limit is unknown or remaining
   funds are below ${MIN_OPENROUTER_FUNDS:.2f} (not a spending cap).
-  --openrouter-max-output optionally overrides the CLI's output budget;
-  choose a supported limit that allows room for reasoning and the answer.
+  --openrouter-max-output optionally overrides the CLI's output budget.
+  Large review packets have previously exhausted that budget on reasoning
+  and incurred charges without an answer. Check the selected model/provider
+  limits; set a sufficient supported budget or split the review into stages.
   Noninteractive Fable may consume additional subscription usage credits.
 
 EXAMPLES:
@@ -277,7 +279,7 @@ SAVED RESULTS (per round NAME):
 EXIT CODES:
   0  Success (ask/wait: all selected answered; detached ask: launched).
      status may return 0 while work is in progress.
-  2  Invalid input or usage.
+  2  Invalid input, usage or configuration.
   3  Failure, skipped reviewer or interruption.
   4  Wait deadline reached.
 """,
@@ -711,9 +713,10 @@ def make_plan(args: argparse.Namespace, root: Path, out_dir: Path, caller: str |
             job["providers"] = args.openrouter_providers
             job["quantization"] = args.openrouter_quant
         jobs[model] = job
-    # Validate all required transport formats before spending any model credits.
-    if any(m in wanted for m in ("claude", "codex")):
-        for item in manifest:
+    # Generated diffs are also saved as UTF-8 text, even for wrapper-only rounds.
+    # Validate before launching and apply the same checks in dry runs.
+    for item in manifest:
+        if item["generated"] or any(m in wanted for m in ("claude", "codex")):
             decode_text(evidence_bytes(root, item), item["identity"])
     if "kimi" in wanted and len(brief.encode("utf-8")) > MAX_KIMI_QUESTION_BYTES:
         fail("brief exceeds Kimi's safe argument size; move detail into an attached file")
@@ -781,9 +784,16 @@ def run_process(cmd: list[str], *, cwd: Path, env: dict, deadline: float, cancel
     """One invocation; stop the process group on timeout or cancellation."""
     if cancel.is_set() or time.monotonic() >= deadline:
         return None, "", "cancelled" if cancel.is_set() else "timed out"
-    with subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=stderr, start_new_session=True) as process:
-        data = stdin.encode("utf-8") if stdin is not None else None
+    with contextlib.ExitStack() as stack:
+        # Repeated communicate() timeouts can stop writing partially sent pipe input.
+        # A private temporary file supplies the entire brief without pipe backpressure.
+        source = subprocess.DEVNULL
+        if stdin is not None:
+            source = stack.enter_context(tempfile.TemporaryFile(mode="w+b"))
+            source.write(stdin.encode("utf-8"))
+            source.seek(0)
+        process = stack.enter_context(subprocess.Popen(cmd, cwd=cwd, env=env, stdin=source,
+                                      stdout=subprocess.PIPE, stderr=stderr, start_new_session=True))
         while True:
             remaining = deadline - time.monotonic()
             if cancel.is_set() or remaining <= 0:
@@ -792,10 +802,10 @@ def run_process(cmd: list[str], *, cwd: Path, env: dict, deadline: float, cancel
                 out, _ = process.communicate()
                 return None, out.decode("utf-8", errors="replace"), "cancelled" if cancel.is_set() else "timed out"
             try:
-                out, _ = process.communicate(input=data, timeout=min(1, remaining))
+                out, _ = process.communicate(timeout=min(1, remaining))
                 return process.returncode, out.decode("utf-8", errors="replace"), None
             except subprocess.TimeoutExpired:
-                data = None  # communicate retains the pending input on a timeout.
+                pass
 
 
 def openrouter_money_left(exe: str, cwd: Path, deadline: float, cancel: threading.Event) -> float | None:
@@ -1110,7 +1120,7 @@ def run_one(model: str, status: dict, path: Path, lock: threading.Lock, cancel: 
             complete = code == 0 or unsaved
             if stopped:
                 job.update(state=stopped, exit=None, partial=bool(answer), error=f"review {stopped}; output may be incomplete")
-            elif not complete or not valid or not answer:
+            elif not complete or not valid or not answer or job.get("error"):
                 job.update(state="failed", exit=code, partial=bool(answer))
                 job.setdefault("error", "CLI failed, returned no answer, or did not establish completion")
             elif job["model_verification"] == "unexpected model reported":
@@ -1257,6 +1267,7 @@ def preview(status: dict, args: argparse.Namespace) -> int:
     for m in status["attachments"]:
         print(f"  {m['name']} ← {m['source'] or m['identity']} ({m['bytes']} bytes, sha256 {m['sha256']})")
     print("COMMANDS (private temporary paths are illustrative)")
+    code = 0
     for model, job in status["jobs"].items():
         try:
             cmd, _ = provider_command(model, job, root, status["attachments"])
@@ -1265,9 +1276,10 @@ def preview(status: dict, args: argparse.Namespace) -> int:
             print(f"  {model}: {shlex.join(cmd)}" + (" [CLI missing]" if not job["executable"] else ""))
         except (OSError, ValueError) as exc:
             print(f"  {model}: configuration error: {exc}")
+            code = 2
     packet_advice(status)
     print("No model or account calls were made; no round files were created.")
-    return 0
+    return code
 
 
 def packet_advice(status: dict) -> None:
@@ -1315,6 +1327,8 @@ def command_ask(args: argparse.Namespace) -> int:
             outputs += [out_dir / f"{args.name}_{m}{suffix}" for m in (*MODELS, "deepseek") for suffix in (".md", ".log")]
             if any(os.path.lexists(p) for p in outputs):
                 fail(f"round {args.name} has existing artifacts; choose a new name")
+            # Read the packet before a detached worker can remove its temporary files.
+            packet_advice(status)
             try:
                 save_status(status, path, exclusive=True)
             except FileExistsError:
@@ -1342,12 +1356,10 @@ def command_ask(args: argparse.Namespace) -> int:
                     started = False
                     raise
                 handed_off = True
-                packet_advice(status)
                 print(f"started round {args.name}: {', '.join(wanted)}")
                 print(f"  helper_llms.py wait -n {args.name} -o {shlex.quote(str(out_dir))}")
                 return 0
             started = True
-            packet_advice(status)
             run_round(status, path)
             return print_summary(status, args)
     except BaseException:
@@ -1489,7 +1501,7 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except (InputError, OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(f"helper_llms.py: {error}", file=sys.stderr)
-        raise SystemExit(2)
+        raise SystemExit(2) from None
     except KeyboardInterrupt:
         print("helper_llms.py: interrupted", file=sys.stderr)
-        raise SystemExit(3)
+        raise SystemExit(3) from None

@@ -61,7 +61,7 @@ exec bash -l
 
 - Miniconda at `~/miniconda3`: `.bashrc` runs its conda hook, and `claudecmd` runs
   `claudecmd_progress.py` with `~/miniconda3/bin/python` (standard library only).
-- Rust's `~/.cargo/env`, which `.bashrc`, `.bash_profile` and `.profile` source.
+- Rust's `~/.cargo/env`, which `.bash_profile` and `.profile` source.
 - The `claude` CLI for `claudecmd` and the `codex` CLI for `codexcmd`. `switch_provider` also
   needs `~/.codex/switch_provider_codex.py` and `~/.claude/switch_provider_claude.py`, which are
   not in this repository.

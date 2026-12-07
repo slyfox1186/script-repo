@@ -2,14 +2,12 @@
 #
 # 07_execute_scripts.sh
 #
-# Reaches another PC through a file transfer script.
+# Reaches JDESKTOP.
 #
 
 # ==============================================================================
-# FILE TRANSFER
+# JDESKTOP
 # ==============================================================================
 
-# Define WORKSTATION_TRANSFER_SCRIPT in your local environment to enable this shortcut.
-if [[ -n ${WORKSTATION_TRANSFER_SCRIPT:-} ]]; then
-    alias jdesk='"$WORKSTATION_TRANSFER_SCRIPT"'
-fi
+# Files and commands: jdesk send|get|run|shell|check (jdesk -h for help)
+alias jdesk='/home/jman/tmp/transfer_to_jdesktop.py'

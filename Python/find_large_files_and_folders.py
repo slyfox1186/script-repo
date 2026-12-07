@@ -16,13 +16,16 @@ import json
 import csv
 import math
 import re
+import shutil
 import signal
+import textwrap
 from pathlib import Path
 from collections import defaultdict
 from datetime import datetime
 from fnmatch import fnmatch
 from dataclasses import dataclass, field
-from typing import List, Dict, Optional, Tuple, Set
+from collections.abc import Sequence
+from typing import Any, List, Dict, Optional, Tuple, Set
 from enum import Enum
 
 # ────────────────────────────────────────────────────────────────
@@ -897,7 +900,7 @@ class OutputFormatter:
 
         with open(filepath, 'w') as f:
             json.dump(data, f, indent=2)
-        print(f"\n[✓] Exported JSON to: {filepath}")
+        print(f"\nExported JSON to: {filepath}")
 
     def export_csv(self, analyzer: ResultsAnalyzer, filepath: str):
         """Export results to CSV."""
@@ -925,7 +928,7 @@ class OutputFormatter:
                     format_timestamp(folder_entry.newest_file) if folder_entry.newest_file else ''
                 ])
 
-        print(f"[✓] Exported CSV to: {filepath}")
+        print(f"Exported CSV to: {filepath}")
 
 
 # ────────────────────────────────────────────────────────────────
@@ -966,183 +969,350 @@ def _size_unit_arg(s: str) -> SizeUnit:
         raise argparse.ArgumentTypeError(f"Invalid unit '{s}'. Valid: {valid}") from None
 
 
+# ─── Help screen ─────────────────────────────────────────────────────────────
+# The same block is pasted into each standalone script in this folder; keep the copies identical.
+
+_HELP_MAX_WIDTH = 100
+_HELP_FLAG_MAX_WIDTH = 28
+_HELP_DEFAULT_RE = re.compile(r'\s*(\(default: [^)]*\))$')
+_HELP_STYLES = {
+    'heading': '\033[1m\033[96m',
+    'flag': '\033[92m',
+    'value': '\033[93m',
+    'bold': '\033[1m',
+    'dim': '\033[2m',
+}
+
+
+def _metavar(action: argparse.Action) -> str:
+    """Display name for an action's value; argparse also allows a tuple metavar."""
+    if isinstance(action.metavar, tuple):
+        return ' '.join(action.metavar)
+    return action.metavar or action.dest.upper()
+
+
+def _help_color_enabled() -> bool:
+    """Color help on a terminal unless NO_COLOR, TERM=dumb or --no-color opts out; FORCE_COLOR opts in."""
+    if os.environ.get('NO_COLOR') or '--no-color' in sys.argv:
+        return False
+    if os.environ.get('FORCE_COLOR'):
+        return True
+    return sys.stdout.isatty() and os.environ.get('TERM') != 'dumb'
+
+
+class HelpParser(argparse.ArgumentParser):
+    """ArgumentParser with a short usage line and a grouped, colored help screen.
+
+    Sections are the parser's argument groups, in order. ``examples`` holds
+    ``(what it does, arguments after the program name)`` pairs. Automatic -h is
+    off, so add ``-h/--help`` with ``action='help'`` to the group it belongs in.
+    """
+
+    def __init__(self, *, title: str, version: str = '',
+                 examples: Sequence[tuple[str, str]] = (), **kwargs: Any) -> None:
+        super().__init__(add_help=False, **kwargs)
+        self.help_title = title
+        self.help_version = version
+        self.help_examples = examples
+
+    def _positional_usage(self) -> list[str]:
+        parts = []
+        for action in self._actions:
+            if action.option_strings or action.help == argparse.SUPPRESS:
+                continue
+            name = _metavar(action)
+            forms: dict[object, str] = {'?': f'[{name}]', '*': f'[{name} ...]', '+': f'{name} ...'}
+            parts.append(forms.get(action.nargs, name))
+        return parts
+
+    def format_usage(self) -> str:
+        return f"usage: {' '.join([self.prog, '[OPTIONS]', *self._positional_usage()])}\n"
+
+    def error(self, message: str):
+        self.print_usage(sys.stderr)
+        self.exit(2, f"{self.prog}: error: {message}\nRun '{self.prog} --help' to see all options.\n")
+
+    def format_help(self) -> str:
+        use_color = _help_color_enabled()
+
+        def paint(text: str, style: str) -> str:
+            return f"{_HELP_STYLES[style]}{text}\033[0m" if use_color and text else text
+
+        def help_text(action) -> str:
+            text = action.help or ''
+            return text % {**vars(action), 'prog': self.prog} if '%' in text else text
+
+        width = min(shutil.get_terminal_size((_HELP_MAX_WIDTH, 24)).columns, _HELP_MAX_WIDTH)
+        # Action groups are argparse's only record of section membership and order.
+        sections = [
+            (group.title or '', [a for a in group._group_actions
+                           if a.option_strings and a.help != argparse.SUPPRESS])
+            for group in self._action_groups
+        ]
+        sections = [(title, actions) for title, actions in sections if actions]
+        all_options = [a for _, actions in sections for a in actions]
+
+        def split_flags(action) -> tuple[str, str, str]:
+            shorts = [o for o in action.option_strings if not o.startswith('--')]
+            longs = [o for o in action.option_strings if o.startswith('--')]
+            short = ', '.join(shorts) + (', ' if shorts and longs else '')
+            metavar = ''
+            if action.nargs != 0:
+                metavar = _metavar(action)
+                if action.nargs in ('+', '*'):
+                    metavar += '...'
+                elif action.nargs == '?':
+                    metavar = f'[{metavar}]'
+            return short, ', '.join(longs), metavar
+
+        short_col = max((len(split_flags(a)[0]) for a in all_options), default=0)
+
+        def flag_cell(action) -> tuple[str, str]:
+            short, long, metavar = split_flags(action)
+            plain = short.rjust(short_col) + long + (f" {metavar}" if metavar else '')
+            colored = (' ' * (short_col - len(short)) + paint(short, 'flag')
+                       + paint(long, 'flag')
+                       + (f" {paint(metavar, 'value')}" if metavar else ''))
+            return plain, colored
+
+        flag_width = min(max((len(flag_cell(a)[0]) for a in all_options), default=0),
+                         _HELP_FLAG_MAX_WIDTH)
+        help_col = 2 + flag_width + 3
+        # Too narrow for two columns: put each description under its flags.
+        stacked = width - help_col < 24
+        text_col = short_col + 4 if stacked else help_col
+        text_width = max(width - text_col, 20)
+
+        def row(plain: str, colored: str, text: str) -> list[str]:
+            match = _HELP_DEFAULT_RE.search(text)
+            body = text[:match.start()] if match else text
+            lines = textwrap.wrap(body, text_width) or ['']
+            if match:
+                default = match.group(1)
+                if len(lines[-1]) + 1 + len(default) <= text_width:
+                    lines[-1] = f"{lines[-1]} {paint(default, 'dim')}".lstrip()
+                else:
+                    lines.append(paint(default, 'dim'))
+            indent = ' ' * text_col
+            if stacked or len(plain) > flag_width:
+                return [f"  {colored}"] + [indent + line for line in lines]
+            first = f"  {colored}{' ' * (help_col - 2 - len(plain))}{lines[0]}"
+            return [first] + [indent + line for line in lines[1:]]
+
+        def heading(title: str) -> list[str]:
+            return ['', paint(title.upper(), 'heading')]
+
+        out = [paint(self.help_title, 'heading')
+               + (paint(f" v{self.help_version}", 'dim') if self.help_version else '')]
+        if self.description:
+            out += textwrap.wrap(self.description, width)
+
+        out += heading("Usage")
+        out.append(' '.join([f"  {paint(self.prog, 'bold')}", paint('[OPTIONS]', 'flag'),
+                             *(paint(p, 'value') for p in self._positional_usage())]))
+        for action in self._actions:
+            if not action.option_strings and action.help != argparse.SUPPRESS:
+                name = _metavar(action)
+                out.append('')
+                out += row(name, paint(name, 'value'), help_text(action))
+
+        for title, actions in sections:
+            out += heading(title)
+            for action in actions:
+                out += row(*flag_cell(action), help_text(action))
+
+        if self.help_examples:
+            out += heading("Examples")
+            for what, cmd_args in self.help_examples:
+                out.append(f"  {paint('# ' + what, 'dim')}")
+                out.append(f"  {paint('$', 'dim')} {paint(self.prog, 'bold')} {cmd_args}".rstrip())
+        out.append('')
+        return '\n'.join(out)
+
+
+# (what it does, arguments after the program name)
+HELP_EXAMPLES = [
+    ("Biggest files and folders in your home folder", "~"),
+    ("Top 50 largest files, no folders", "-n 50 -t files /var/log"),
+    ("Every file of 1 GB or more on the whole disk", "--min-size 1GB /"),
+    ("Downloads you have not touched in 6 months", "--min-age 180 ~/Downloads"),
+    ("Only videos and photos (PATH goes before -e)", "~/Pictures -e mp4 mkv jpg png"),
+    ("Skip temp files and node_modules folders", "-x '*.tmp' -x node_modules ~/code"),
+    ("Folders holding the most files", "-t folders --sort-folders count /data"),
+    ("Full report, also saved as JSON", "--show-all --json report.json ~/projects"),
+    ("Silent CSV export for scripts", "-q --csv sizes.csv /srv"),
+]
+
+
 def parse_args():
     """Parse and return command line arguments."""
-    parser = argparse.ArgumentParser(
+    parser = HelpParser(
         prog="dsa",
-        description="Disk Space Analyzer (DSA) - High-performance storage scanner",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  %(prog)s /home/user                       Scan home directory recursively
-  %(prog)s -n 50 /var/log                   Show top 50 largest files
-  %(prog)s --no-recursive /downloads        Scan only top-level of downloads
-  %(prog)s -t folders --sort-folders count /data  Sort folders by file count
-  %(prog)s --min-size 1GB /                 Only files >= 1GB
-  %(prog)s --exclude '*.tmp' --exclude '*.log' /tmp
-  %(prog)s --json output.json /projects     Export to JSON
-  %(prog)s --workers 32 --no-bars /         Use 32 threads, no bars
-  %(prog)s --follow-symlinks /mnt           Follow symbolic links
-  %(prog)s --max-age 30 /backups            Files modified within 30 days
-  %(prog)s --dedup-hardlinks /photos        Count hardlinked files once
-  %(prog)s --show-distribution --show-age-distribution ~/Downloads
-""",
+        title="Disk Space Analyzer",
+        version=VERSION,
+        description="Find the largest files and folders on your disk, fast.",
+        examples=HELP_EXAMPLES,
     )
 
     parser.add_argument(
-        'paths', nargs='*', default=['.'],
-        help='One or more paths to scan (default: current directory)',
+        'paths', nargs='*', default=['.'], metavar='PATH',
+        help='Files or folders to scan. Folders are scanned recursively. (default: current folder)',
     )
 
-    # Scanning options
-    scan_group = parser.add_argument_group('Scanning Options')
+    scan_group = parser.add_argument_group('What to scan')
     scan_group.add_argument(
         '-nr', '--no-recursive', dest='recursive', action='store_false',
-        help='Only scan top-level directory (default: recursive)',
+        help='Scan only the top level of each folder',
     )
     scan_group.add_argument(
         '--max-depth', type=int, default=None, metavar='N',
-        help='Maximum recursion depth',
+        help='Go at most N folder levels below each PATH',
     )
     scan_group.add_argument(
         '-L', '--follow-symlinks', action='store_true',
-        help='Follow symbolic links',
+        help='Follow symbolic links (skipped by default)',
     )
     scan_group.add_argument(
         '--dedup-hardlinks', dest='deduplicate_hardlinks', action='store_true',
-        help='Count hardlinked files only once',
-    )
-    scan_group.add_argument(
-        '-w', '--workers', type=int, default=MAX_WORKERS, metavar='N',
-        help=f'Worker threads (default: {MAX_WORKERS})',
-    )
-    scan_group.add_argument(
-        '--no-parallel', action='store_true',
-        help='Disable parallel scanning (single-threaded)',
+        help='Count hard-linked files only once',
     )
 
-    # Filter options
-    filter_group = parser.add_argument_group('Filter Options')
+    filter_group = parser.add_argument_group('Filters')
     filter_group.add_argument(
         '--min-size', type=parse_size, default=None, metavar='SIZE',
-        help='Minimum file size (e.g., 1MB, 500KB, 1.5GB)',
+        help='Only files at least this big, e.g. 500KB, 10MB, 1.5GB',
     )
     filter_group.add_argument(
         '--max-size', type=parse_size, default=None, metavar='SIZE',
-        help='Maximum file size',
+        help='Only files at most this big',
     )
     filter_group.add_argument(
         '--min-age', dest='min_age_days', type=float, default=None, metavar='DAYS',
-        help='Only files older than N days',
+        help='Only files last modified at least DAYS days ago',
     )
     filter_group.add_argument(
         '--max-age', dest='max_age_days', type=float, default=None, metavar='DAYS',
-        help='Only files modified within last N days',
+        help='Only files modified within the last DAYS days',
     )
     filter_group.add_argument(
         '-e', '--extensions', nargs='+', default=None, metavar='EXT',
-        help='Filter by extensions (e.g., -e jpg png mp4)',
+        help='Only these extensions, e.g. -e jpg png. Put it after PATH, or it eats PATH as an extension',
     )
     filter_group.add_argument(
         '-x', '--exclude', action='append', default=[], metavar='PATTERN',
-        help='Glob pattern to exclude (repeatable, e.g., -x "*.tmp")',
+        help="Skip files and folders whose name matches a glob, e.g. '*.tmp' (repeatable)",
     )
     filter_group.add_argument(
         '-X', '--exclude-path', action='append', default=[], metavar='PATH',
-        help='Exact path to exclude (repeatable)',
+        help='Skip this path and everything inside it (repeatable)',
     )
 
-    # Display options
-    display_group = parser.add_argument_group('Display Options')
+    display_group = parser.add_argument_group('Results')
     display_group.add_argument(
         '-n', '--top', type=int, default=DEFAULT_TOP_N, metavar='N',
-        help=f'Show top N entries (default: {DEFAULT_TOP_N})',
+        help=f'How many entries to list (default: {DEFAULT_TOP_N})',
     )
     display_group.add_argument(
-        '-t', '--target', choices=['files', 'folders', 'both'], default='both',
-        help='What to display (default: both)',
+        '-t', '--target', choices=['files', 'folders', 'both'], default='both', metavar='WHAT',
+        help='List files, folders, or both (default: both)',
     )
     display_group.add_argument(
         '--sort-files', type=_sort_by_arg, default=SortBy.SIZE, metavar='KEY',
-        help='Sort files by: size, modified, created, name, ext (default: size)',
+        help='Sort files by size, modified, created, name, or ext (default: size)',
     )
     display_group.add_argument(
         '--sort-folders', type=_sort_by_arg, default=SortBy.SIZE, metavar='KEY',
-        help='Sort folders by: size, count, modified, name (default: size)',
+        help='Sort folders by size, count, modified, or name (default: size)',
     )
     display_group.add_argument(
         '--reverse', action='store_true',
-        help='Reverse sort order (smallest first)',
+        help='Reverse the sort order (smallest or oldest first)',
     )
     display_group.add_argument(
         '-u', '--unit', type=_size_unit_arg, default=SizeUnit.AUTO, metavar='UNIT',
-        help='Size unit: auto, B, KB, MB, GB, TB, PB (default: auto)',
-    )
-    display_group.add_argument(
-        '--bars', action='store_true', default=True,
-        help='Show ASCII bar charts (default)',
-    )
-    display_group.add_argument(
-        '--no-bars', dest='bars', action='store_false',
-        help='Disable bar charts',
-    )
-    display_group.add_argument(
-        '--color', action='store_true', default=True,
-        help='Enable colored output (default)',
-    )
-    display_group.add_argument(
-        '--no-color', dest='color', action='store_false',
-        help='Disable colored output',
-    )
-    display_group.add_argument(
-        '--show-extensions', action='store_true',
-        help='Show breakdown by file extension',
-    )
-    display_group.add_argument(
-        '--show-distribution', action='store_true',
-        help='Show file size distribution histogram',
-    )
-    display_group.add_argument(
-        '--show-age-distribution', action='store_true',
-        help='Show file age distribution histogram',
+        help='Show sizes in auto, B, KB, MB, GB, TB, or PB (default: auto)',
     )
     display_group.add_argument(
         '--show-links', action='store_true',
-        help='Show symlink targets in file listings',
+        help='Show where symlinks point (use with -L)',
+    )
+    # Bars, color and progress are on by default, so help lists only the switch that turns each off.
+    display_group.add_argument(
+        '--bars', action='store_true', default=True, help=argparse.SUPPRESS,
     )
     display_group.add_argument(
-        '--show-all', action='store_true',
-        help='Enable all summary sections (extensions, distributions)',
+        '--no-bars', dest='bars', action='store_false',
+        help='Hide the bar charts',
+    )
+    display_group.add_argument(
+        '--color', action='store_true', default=True, help=argparse.SUPPRESS,
+    )
+    display_group.add_argument(
+        '--no-color', dest='color', action='store_false',
+        help='Plain output without colors',
     )
 
-    # Output options
-    output_group = parser.add_argument_group('Output Options')
+    report_group = parser.add_argument_group('Extra reports')
+    report_group.add_argument(
+        '--show-extensions', action='store_true',
+        help='Space used per file extension',
+    )
+    report_group.add_argument(
+        '--show-distribution', action='store_true',
+        help='Histogram of file sizes',
+    )
+    report_group.add_argument(
+        '--show-age-distribution', action='store_true',
+        help='Histogram of file ages (by last modified)',
+    )
+    report_group.add_argument(
+        '--show-all', action='store_true',
+        help='All three reports above',
+    )
+
+    output_group = parser.add_argument_group('Export')
     output_group.add_argument(
         '--json', dest='json_output', metavar='FILE',
-        help='Export results to JSON file',
+        help='Save the results to a JSON file',
     )
     output_group.add_argument(
         '--csv', dest='csv_output', metavar='FILE',
-        help='Export results to CSV file',
+        help='Save every scanned file and folder to a CSV file',
     )
     output_group.add_argument(
         '-q', '--quiet', action='store_true',
-        help='Suppress console output (use with --json/--csv)',
+        help='Print nothing to the screen (use with --json or --csv)',
     )
-    output_group.add_argument(
-        '--progress', action='store_true', default=True,
-        help='Show scan progress (default)',
+
+    perf_group = parser.add_argument_group('Performance')
+    perf_group.add_argument(
+        '-w', '--workers', type=int, default=MAX_WORKERS, metavar='N',
+        help=f'Number of worker threads (default: {MAX_WORKERS})',
     )
-    output_group.add_argument(
+    perf_group.add_argument(
+        '--no-parallel', action='store_true',
+        help='Scan with a single thread',
+    )
+
+    general_group = parser.add_argument_group('General')
+    general_group.add_argument(
+        '--progress', action='store_true', default=True, help=argparse.SUPPRESS,
+    )
+    general_group.add_argument(
         '--no-progress', dest='progress', action='store_false',
-        help='Disable progress display',
+        help='Hide the live progress counter',
     )
-    output_group.add_argument(
+    general_group.add_argument(
         '-v', '--verbose', action='store_true',
-        help='Verbose error messages',
+        help='Print an error line for each unreadable file or folder',
     )
-    output_group.add_argument(
+    general_group.add_argument(
+        '-h', '--help', action='help',
+        help='Show this help and exit',
+    )
+    general_group.add_argument(
         '--version', action='version', version=f'%(prog)s {VERSION}',
+        help='Show the version and exit',
     )
 
     args = parser.parse_args()
