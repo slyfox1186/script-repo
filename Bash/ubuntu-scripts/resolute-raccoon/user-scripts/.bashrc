@@ -76,17 +76,19 @@ CONDA_CHANGEPS1=false
 export CONDA_CHANGEPS1
 
 __prompt_command() {
-    # Must stay the first statement: any command before it, even "local", resets $?.
-    local exit_code=$?
-    local reset='\[\e[0m\]'
-    local red='\[\e[0;31m\]'
+    # The exit status arrives as $1 (see PROMPT_COMMAND): a "local" line here would reset $?.
+    local exit_code exit_info title reset red env_gray path_yellow user_orange at_lilac host_blue
+    local dollar_white
+    exit_code=$1
+    reset='\[\e[0m\]'
+    red='\[\e[0;31m\]'
     # 24-bit RGB values, so the terminal theme's palette cannot change these colors.
-    local env_gray='\[\e[38;2;167;167;167m\]'
-    local path_yellow='\[\e[38;2;255;255;95m\]'
-    local user_orange='\[\e[38;2;255;175;95m\]'
-    local at_lilac='\[\e[38;2;215;175;255m\]'
-    local host_blue='\[\e[38;2;135;215;255m\]'
-    local dollar_white='\[\e[38;2;255;255;255m\]'
+    env_gray='\[\e[38;2;167;167;167m\]'
+    path_yellow='\[\e[38;2;255;255;95m\]'
+    user_orange='\[\e[38;2;255;175;95m\]'
+    at_lilac='\[\e[38;2;215;175;255m\]'
+    host_blue='\[\e[38;2;135;215;255m\]'
+    dollar_white='\[\e[38;2;255;255;255m\]'
 
     # The env name goes through this global rather than being pasted into PS1, so a name
     # containing "$(cmd)" is shown as text instead of being run.
@@ -97,13 +99,13 @@ __prompt_command() {
         __prompt_venv="(${VIRTUAL_ENV##*/}) "
     fi
 
-    local exit_info=""
+    exit_info=""
     if (( exit_code != 0 )); then
         exit_info=" ${red}[${exit_code}]${reset}"
     fi
 
     # Terminal window title "user@host: dir".
-    local title=""
+    title=""
     case "${TERM-}" in
         xterm*|rxvt*) title='\[\e]0;\u@\h: \w\a\]' ;;
     esac
@@ -111,7 +113,7 @@ __prompt_command() {
     PS1="${title}${env_gray}"'${__prompt_venv}'"${path_yellow}\w${reset}${exit_info}\n${user_orange}\u${at_lilac}@${host_blue}\h${reset} ${dollar_white}\$${reset} "
 }
 
-PROMPT_COMMAND=__prompt_command
+PROMPT_COMMAND='__prompt_command "$?"'
 
 # Replaces the inherited PATH so login and non-login shells start from the same list.
 # conda activation below puts the active environment's bin ahead of all of these.
