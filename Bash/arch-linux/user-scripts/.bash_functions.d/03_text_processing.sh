@@ -581,6 +581,395 @@ find_any() {
   '
 }
 
+# Recursive text search with filters, context and an optional fast mode.
+greps() {
+    # --------------------------------------------------------------------------
+    # Terminal colors (help and error messages only; grep colors its own output)
+    # --------------------------------------------------------------------------
+
+    local orange='' cyan='' green='' red='' reset='' error_reset=''
+
+    if [[ ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]]; then
+        if [[ -t 1 ]]; then
+            orange=$'\e[1;38;5;208m'
+            cyan=$'\e[1;36m'
+            green=$'\e[32m'
+            reset=$'\e[0m'
+        fi
+
+        if [[ -t 2 ]]; then
+            red=$'\e[1;31m'
+            error_reset=$'\e[0m'
+        fi
+    fi
+
+    # Error prefix; messages are printed with: printf '%s ...\n' "$err" ... >&2
+    local err="${red}Error:${error_reset}"
+
+    # --------------------------------------------------------------------------
+    # Default configuration
+    # --------------------------------------------------------------------------
+
+    local arg glob item option search_dir suffix value
+    local added case_sensitive fast has_inline show_help
+    local match_mode='' output_mode='' pattern=''
+    local -a grep_args=() fast_dirs=() items=()
+    local -a positional=() exclude_dirs=()
+    added=0
+    case_sensitive=0
+    fast=0
+    has_inline=0
+    search_dir="$(pwd)"
+    show_help=0
+    
+    # Options that take a value, space-delimited with padding for lookups.
+    local value_options
+    value_options=' -C --context -A --after -B --before -m --max-count -t --type'
+    value_options+=' -d --directory -I --include -X --exclude -D --exclude-dir '
+    value_options=${value_options//$'\n'/ }
+
+    (( $# == 0 )) && show_help=1
+
+    # --------------------------------------------------------------------------
+    # Command-line option parsing
+    # --------------------------------------------------------------------------
+
+    while (( $# > 0 )); do
+        arg=$1
+        has_inline=0
+
+        # Split --option=value into option and value.
+        if [[ $arg == --?*=* ]]; then
+            option=${arg%%=*}
+            value=${arg#*=}
+            has_inline=1
+        else
+            option=$arg
+        fi
+
+        # Fetch the value for options that need one.
+        if [[ $value_options == *" $option "* ]]; then
+            if (( ! has_inline )); then
+                if (( $# < 2 )); then
+                    printf '%s %s requires a value.\n' "$err" "$option" >&2
+                    return 2
+                fi
+                value=$2
+                shift
+            fi
+        elif (( has_inline )); then
+            printf '%s %s does not take a value.\n' "$err" "$option" >&2
+            return 2
+        fi
+
+        case $option in
+
+            # General options
+            # ------------------------------------------------------------------
+
+            -h|--help) show_help=1 ;;
+
+            -F|--fast) fast=1 ;;
+
+            -d|--directory) search_dir=$value ;;
+
+            # Pattern matching
+            # ------------------------------------------------------------------
+
+            -s|--case-sensitive) case_sensitive=1 ;;
+
+            -w|--word) grep_args+=(--word-regexp) ;;
+
+            -x|--exact-line) grep_args+=(--line-regexp) ;;
+
+            -E|--regex|-P|--perl)
+                if [[ -n $match_mode ]]; then
+                    printf '%s Use only one of -E or -P.\n' "$err" >&2
+                    return 2
+                fi
+                case $option in
+                    -E|--regex) match_mode='--extended-regexp' ;;
+                    *)          match_mode='--perl-regexp' ;;
+                esac
+                ;;
+
+            -v|--invert) grep_args+=(--invert-match) ;;
+
+            # Output control (mutually exclusive)
+            # ------------------------------------------------------------------
+
+            -l|--files|-c|--count|-o|--only-match|-q|--quiet)
+                if [[ -n $output_mode ]]; then
+                    printf '%s Use only one of -l, -c, -o, or -q.\n' "$err" >&2
+                    return 2
+                fi
+                case $option in
+                    -l|--files)      output_mode='--files-with-matches' ;;
+                    -c|--count)      output_mode='--count' ;;
+                    -o|--only-match) output_mode='--only-matching' ;;
+                    *)               output_mode='--quiet' ;;
+                esac
+                ;;
+
+            # Options requiring a nonnegative integer
+            # ------------------------------------------------------------------
+
+            -C|--context|-A|--after|-B|--before|-m|--max-count)
+                if [[ ! $value =~ ^[0-9]+$ ]]; then
+                    printf '%s %s requires a nonnegative integer.\n' "$err" "$option" >&2
+                    return 2
+                fi
+
+                case $option in
+                    -C|--context)   grep_args+=("--context=$value") ;;
+                    -A|--after)     grep_args+=("--after-context=$value") ;;
+                    -B|--before)    grep_args+=("--before-context=$value") ;;
+                    -m|--max-count) grep_args+=("--max-count=$value") ;;
+                esac
+                ;;
+
+            # File filtering (each accepts a comma-separated list)
+            # ------------------------------------------------------------------
+
+            -t|--type|-I|--include|-X|--exclude|-D|--exclude-dir)
+                IFS=, read -r -a items <<< "$value"
+                added=0
+
+                for item in "${items[@]}"; do
+                    # Trim surrounding whitespace so "py, sh" also works.
+                    read -r item <<< "$item"
+                    [[ -z $item ]] && continue
+
+                    case $option in
+                        -t|--type)
+                            if [[ -z ${item#.} || $item == */* ]]; then
+                                printf '%s Invalid file extension: %s\n' "$err" "$item" >&2
+                                return 2
+                            fi
+                            grep_args+=("--include=*.${item#.}")
+                            ;;
+                        -I|--include)     grep_args+=("--include=$item") ;;
+                        -X|--exclude)     grep_args+=("--exclude=$item") ;;
+                        -D|--exclude-dir) exclude_dirs+=("$item") ;;
+                    esac
+
+                    added=1
+                done
+
+                if (( ! added )); then
+                    printf '%s %s requires a nonempty value.\n' "$err" "$option" >&2
+                    return 2
+                fi
+                ;;
+
+            # End of option processing
+            # ------------------------------------------------------------------
+
+            --)
+                shift
+                positional+=("$@")
+                break
+                ;;
+
+            # Unknown options
+            # ------------------------------------------------------------------
+
+            -?*)
+                printf '%s Unknown option: %s\n' "$err" "$option" >&2
+                printf 'Run greps --help for available options.\n' >&2
+                return 2
+                ;;
+
+            # Search pattern
+            # ------------------------------------------------------------------
+
+            *) positional+=("$arg") ;;
+
+        esac
+
+        shift
+    done
+
+    # --------------------------------------------------------------------------
+    # Help menu
+    # --------------------------------------------------------------------------
+
+    if (( show_help )); then
+        echo "${orange}GREPS${reset} - Advanced recursive text search"
+        echo
+        echo "${cyan}USAGE${reset}"
+        echo '  greps [OPTIONS] [--] "search text"'
+        echo '  greps -h|--help'
+        echo
+        echo "${cyan}DESCRIPTION${reset}"
+        echo "  Recursively searches text files, including hidden files,"
+        echo "  displaying absolute paths, line numbers, and highlighted matches."
+        echo "  Defaults to case-insensitive literal matching."
+        echo "  Skips binary files, devices, FIFOs, sockets, and nested symlinks."
+        echo "  Value options also accept --option=value."
+        echo
+        echo "${cyan}GENERAL OPTIONS${reset}"
+        echo "  -h, --help                        Display this help menu"
+        echo "  -d, --directory DIR               Search a specific directory"
+        echo "  -F, --fast                        Skip VCS, dependency, cache, and build directories"
+        echo "  --                                End option processing"
+        echo
+        echo "${cyan}PATTERN MATCHING${reset}"
+        echo "  -s, --case-sensitive              Enable case-sensitive matching"
+        echo "  -w, --word                        Match whole words only"
+        echo "  -x, --exact-line                  Match complete lines only"
+        echo "  -E, --regex                       Extended regular expressions"
+        echo "  -P, --perl                        Perl-compatible regular expressions"
+        echo "  -v, --invert                      Display nonmatching lines"
+        echo
+        echo "${cyan}OUTPUT CONTROL${reset} (use at most one of -l, -c, -o, -q)"
+        echo "  -l, --files                       Display matching file paths only"
+        echo "  -c, --count                       Count matching lines per file"
+        echo "  -o, --only-match                  Display only matching text"
+        echo "  -q, --quiet                       Suppress output and return exit status"
+        echo "  -m, --max-count NUM               Limit matching lines per file"
+        echo
+        echo "${cyan}CONTEXT CONTROL${reset}"
+        echo "  -C, --context NUM                 Show lines before and after matches"
+        echo "  -A, --after NUM                   Show lines after matches"
+        echo "  -B, --before NUM                  Show lines before matches"
+        echo
+        echo "${cyan}FILE FILTERING${reset} (separate multiple values with commas)"
+        echo "  -t, --type EXT[,EXT...]           Search these extensions (py,sh,txt)"
+        echo "  -I, --include GLOB[,GLOB...]      Include matching filenames ('*.conf,*.ini')"
+        echo "  -X, --exclude GLOB[,GLOB...]      Exclude matching filenames ('*.bak,*.old')"
+        echo "  -D, --exclude-dir GLOB[,GLOB...]  Exclude matching directories (logs,tmp)"
+        echo
+        echo "${cyan}EXAMPLES${reset}"
+        echo "  ${green}greps \"timeout\"${reset}"
+        echo "      Search all text files recursively"
+        echo "  ${green}greps -F -t py \"import\"${reset}"
+        echo "      Search Python source files, skipping dependencies"
+        echo "  ${green}greps -t py,sh,txt -D logs,tmp \"TODO\"${reset}"
+        echo "      Search several file types, skipping two directories"
+        echo "  ${green}greps -I '*.conf,*.ini' -X '*.bak,*.old' \"port\"${reset}"
+        echo "      Search config files, skipping backup copies"
+        echo "  ${green}greps -C 3 \"connection refused\"${reset}"
+        echo "      Display matches with three surrounding lines"
+        echo "  ${green}greps -d ~/.config -l \"agent-instructions\"${reset}"
+        echo "      Find configuration files containing specific text"
+        echo "  ${green}greps -E 'error|failed|fatal'${reset}"
+        echo "      Search for multiple patterns using regex"
+        echo "  ${green}greps -- \"--verbose\"${reset}"
+        echo "      Search for text that begins with a dash"
+        echo
+        echo "${cyan}EXIT STATUS${reset}"
+        echo "  0    Matches found"
+        echo "  1    No matches found"
+        echo "  2    Invalid input or search error"
+
+        return 0
+    fi
+
+    # --------------------------------------------------------------------------
+    # Argument validation
+    # --------------------------------------------------------------------------
+
+    if (( ${#positional[@]} != 1 )); then
+        printf '%s Expected exactly one search pattern, got %d.\n' "$err" "${#positional[@]}" >&2
+        printf 'Usage: greps [OPTIONS] [--] "search text"\n' >&2
+        return 2
+    fi
+
+    pattern=${positional[0]}
+
+    if [[ -z $pattern || $pattern == *$'\n'* ]]; then
+        printf '%s Search pattern must be nonempty and single-line.\n' "$err" >&2
+        return 2
+    fi
+
+    # --------------------------------------------------------------------------
+    # Resolve and validate search directory (absolute, normalized, no CDPATH)
+    # --------------------------------------------------------------------------
+
+    if [[ ! -d $search_dir ]]; then
+        printf '%s Directory does not exist: %s\n' "$err" "$search_dir" >&2
+        return 2
+    fi
+
+    if [[ ! -r $search_dir || ! -x $search_dir ]]; then
+        printf '%s Directory is not readable: %s\n' "$err" "$search_dir" >&2
+        return 2
+    fi
+
+    search_dir=$(CDPATH='' cd -- "$search_dir" && pwd) || return 2
+
+    # --------------------------------------------------------------------------
+    # Directory exclusions
+    #
+    # GNU grep also applies --exclude-dir to the starting directory, matching
+    # the glob against every trailing part of its path. Without this check,
+    # "greps -F" run inside a folder named build, or "-D '*cache*'" run under
+    # ~/.cache, would silently search nothing.
+    # --------------------------------------------------------------------------
+
+    if (( fast )); then
+        fast_dirs=(
+            .git .svn .hg node_modules .venv venv coverage
+            __pycache__ .cache .pytest_cache .mypy_cache
+            .ruff_cache .next .nuxt dist build target vendor
+        )
+
+        # Searching inside one of these on purpose: do not exclude it.
+        for glob in "${fast_dirs[@]}"; do
+            [[ $glob == "${search_dir##*/}" ]] && continue
+            grep_args+=("--exclude-dir=$glob")
+        done
+    fi
+
+    for glob in "${exclude_dirs[@]}"; do
+        suffix=$search_dir
+
+        while :; do
+            # Unquoted on purpose: glob is a pattern.
+            # shellcheck disable=SC2053
+            if [[ $suffix == $glob ]]; then
+                printf '%s -D %s would exclude the search directory.\n' "$err" "$glob" >&2
+                printf 'Use a narrower pattern.\n' >&2
+                return 2
+            fi
+            [[ $suffix == */* ]] || break
+            suffix=${suffix#*/}
+        done
+
+        grep_args+=("--exclude-dir=$glob")
+    done
+
+    # --------------------------------------------------------------------------
+    # Apply search configuration
+    # --------------------------------------------------------------------------
+
+    # GNU grep ignores NO_COLOR, so honor it here.
+    if [[ -n ${NO_COLOR:-} ]]; then
+        grep_args+=(--color=never)
+    else
+        grep_args+=(--color=auto)
+    fi
+
+    grep_args+=(
+        --recursive
+        --binary-files=without-match
+        --devices=skip
+        --line-number
+        --with-filename
+        "${match_mode:---fixed-strings}"
+    )
+
+    (( case_sensitive )) || grep_args+=(--ignore-case)
+    [[ -n $output_mode ]] && grep_args+=("$output_mode")
+
+    # --------------------------------------------------------------------------
+    # Execute recursive search
+    # --------------------------------------------------------------------------
+
+    command grep "${grep_args[@]}" --regexp="$pattern" -- "$search_dir"
+}
+
 
 # ==============================================================================
 # VIEW AND COMPARE
@@ -588,14 +977,13 @@ find_any() {
 
 # `type -P` returns the on-disk binary path, ignoring this function shadow
 bat() {
-    if type -P bat &>/dev/null; then
-        command bat "$@"
-    else
+    if ! type -P bat &>/dev/null; then
         echo "Installing bat now."
-        sudo pacman -S --noconfirm bat
+        sudo pacman -Syu
+        sudo pacman -S bat
     fi
+
+    command bat "$@"
 }
 
-batn() {
-    bat -n "$@"
-}
+batn() { bat -n "$@"; }

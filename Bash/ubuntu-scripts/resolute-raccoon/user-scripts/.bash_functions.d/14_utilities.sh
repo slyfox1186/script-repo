@@ -194,6 +194,7 @@ func_help() {
         # Utility functions
         ["rdvc"]="Reddit downvote calculator"
         ["airules"]="AI helper rules for bash scripting"
+        ["testapi"]="Read-only Hugging Face and OpenRouter key checks"
         ["script_repo"]="GitHub script repository installer menu"
         ["rftn"]="Refresh thumbnail cache"
     )

@@ -606,7 +606,8 @@ EOF
   fi
 
   # Build rsync command
-  local cmd=(rsync -a)
+  local -a cmd=()
+  cmd=(rsync -a)
   $QUIET || cmd+=(-v)
   $DRY_RUN && cmd+=(--dry-run)
 

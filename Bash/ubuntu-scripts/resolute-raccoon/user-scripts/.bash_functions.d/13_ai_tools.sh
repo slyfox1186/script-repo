@@ -2,7 +2,7 @@
 #
 # 13_ai_tools.sh
 #
-# Runs Claude Code and Codex, switches their providers, and checks model jobs.
+# Runs Claude Code and Codex, switches their providers, checks model jobs, and tests API keys.
 #
 
 # ==============================================================================
@@ -821,6 +821,255 @@ llm_status() {
 }
 
 alias llms='llm_status'
+
+
+# ==============================================================================
+# API CREDENTIAL CHECKS
+# ==============================================================================
+
+# Read-only API credential and balance diagnostics.
+testapi() (
+    # Subshell keeps helper functions, variables and shell options private.
+    set +x
+    set +e
+    set +u
+    set -o pipefail
+
+    local mode=summary color=auto timeout=15 override='' prompt=0
+    local provider='' action='' arg name rc
+    local reset='' bold='' dim='' cyan='' green='' yellow='' red=''
+    local -a pos=() jq_color=()
+
+    _ta_colors() {
+        reset='' bold='' dim='' cyan='' green='' yellow='' red=''
+        jq_color=(-M)
+        if [[ $color == always || ( $color == auto && -t 2 && -z ${NO_COLOR+x} && ${TERM:-dumb} != dumb ) ]]; then
+            reset=$'\e[0m'; bold=$'\e[1m'; dim=$'\e[2m'; cyan=$'\e[36m'
+            green=$'\e[32m'; yellow=$'\e[33m'; red=$'\e[31m'
+        fi
+        if [[ $color == always || ( $color == auto && -t 1 && -z ${NO_COLOR+x} && ${TERM:-dumb} != dumb ) ]]; then
+            jq_color=(-C)
+        fi
+    }
+    _ta_msg() { printf '%s%s%s\n' "$1" "$2" "$reset" >&2; }
+    _ta_error() { _ta_msg "$red" "ERROR: $*"; }
+    _ta_usage_error() { _ta_error "$*"; printf 'Run testapi --help for usage.\n' >&2; return 2; }
+    _ta_help() {
+        printf '%s%sTESTAPI%s  %sAPI credential diagnostics%s\n' "$bold" "$cyan" "$reset" "$dim" "$reset"
+        printf 'Read-only checks for Hugging Face and OpenRouter. No inference calls.\n\n'
+        printf '%sUSAGE%s\n' "$bold" "$reset"
+        printf '  testapi [provider [action]] [options]\n  testapi [all|status|menu|help] [options]\n\n'
+        printf '%sCOMMANDS%s\n' "$bold" "$reset"
+        printf '  %-24s %s\n' 'hf [whoami]' 'Hugging Face identity and token role' 'or [key|credits]' 'OpenRouter key details or account credits' 'all' 'Both standard checks; credits if management key is set' 'status, --test-keys' 'Show all three credential variables (no network)' 'menu' 'Open interactive menu (default without arguments)' 'help' 'Show this help screen'
+        printf '\n%sOPTIONS%s\n' "$bold" "$reset"
+        printf '  %-24s %s\n' '-j, --json' 'Full response JSON (one object per API response)' '-q, --quiet' 'Status only, no response body' '--summary' 'Readable selected fields (default)' '-e, --env NAME' 'Read key from a different shell variable' '-t, --timeout SECONDS' 'Total timeout per request (default 15; 1-600)' '--test-keys' 'Check all three key variables without API calls' '--prompt' 'Prompt securely for a missing key on a terminal' '--color' 'Force ANSI color' '--no-color' 'Disable ANSI color (also honors NO_COLOR)' '-h, --help' 'Show help'
+        printf '\n%sCREDENTIAL VARIABLES%s\n' "$bold" "$reset"
+        printf '  %-32s %s\n' HF_TOKEN 'Hugging Face access token' OPENROUTER_API_KEY 'OpenRouter API key' OPENROUTER_MANAGEMENT_API_KEY 'OpenRouter management key for account credits'
+        printf '\n%sEXAMPLES%s\n' "$bold" "$reset"
+        printf '  %s\n' 'testapi' 'testapi --test-keys' 'testapi hf --json' 'testapi openrouter key' 'testapi or credits --env OR_ADMIN_KEY' 'testapi all --quiet --timeout 10' 'testapi hf --env HF_TOKEN_STAGING --prompt'
+        printf '\n%sEXIT CODES%s\n' "$bold" "$reset"
+        printf '  0  Success          1  One or more checks failed\n  2  Usage error      3  Missing dependency\n  4  Missing or unusable credential\n  5  Network error    6  HTTP or unexpected response\n\n'
+        printf '%sNOTES%s\n' "$bold" "$reset"
+        printf '  --test-keys checks nonempty variables only; it does not authenticate them.\n  --env is valid for a single API check only.\n  For scripts, specify a complete command; no menu is opened without a TTY.\n  JSON output goes to stdout; API status messages go to stderr.\n  A valid key does not guarantee model access or sufficient credit.\n  Key allowance is different from the account credit balance.\n'
+    }
+    _ta_presence() {
+        local n=$1
+        if [[ -n ${!n-} ]]; then printf '%sFOUND%s' "$green" "$reset"; else printf '%sMISSING%s' "$yellow" "$reset"; fi
+    }
+    _ta_status() {
+        local n
+        printf '%sCredential variables%s\n' "$bold" "$reset"
+        for n in HF_TOKEN OPENROUTER_API_KEY OPENROUTER_MANAGEMENT_API_KEY; do
+            printf '  %-34s ' "$n"; _ta_presence "$n"; printf '\n'
+        done
+    }
+    _ta_deps() {
+        local dep missing=0
+        for dep in curl jq; do
+            if ! command -v "$dep" >/dev/null 2>&1; then _ta_error "Missing dependency: $dep"; missing=1; fi
+        done
+        if (( missing )); then
+            printf 'Debian/Ubuntu: sudo apt install curl jq\n' >&2; return 3
+        fi
+        return 0
+    }
+    _ta_check() {
+        local kind=$1 envname url title token response http body curl_rc msg filter expected
+        local -a ua=()
+        case "$kind" in
+            hf) envname=HF_TOKEN; url=https://huggingface.co/api/whoami-v2; title='Hugging Face / identity'
+                expected='type == "object" and (.name | type == "string")'
+                filter='{username: .name, full_name: .fullname, account_type: .type, email_verified: .emailVerified, token_name: .auth.accessToken.displayName, token_role: .auth.accessToken.role, organizations: [.orgs[]? | .name]}';;
+            key) envname=OPENROUTER_API_KEY; url=https://openrouter.ai/api/v1/key; title='OpenRouter / API key'
+                expected='type == "object" and (.data | type == "object")'
+                filter='.data | {label, is_management_key, is_free_tier, usage_total_usd: .usage, usage_today_usd: .usage_daily, usage_week_usd: .usage_weekly, usage_month_usd: .usage_monthly, key_limit_usd: .limit, key_limit_remaining_usd: .limit_remaining, limit_reset, expires_at}';;
+            credits) envname=OPENROUTER_MANAGEMENT_API_KEY; url=https://openrouter.ai/api/v1/credits; title='OpenRouter / account credits'
+                expected='type == "object" and (.data.total_credits | type == "number") and (.data.total_usage | type == "number")'
+                filter='.data | {total_purchased_usd: .total_credits, total_used_usd: .total_usage, balance_remaining_usd: ((.total_credits - .total_usage)*1000000 | round / 1000000)}';;
+            *) _ta_usage_error 'Unknown check'; return 2;;
+        esac
+        _ta_deps || return $?
+        envname=${override:-$envname}
+        token=${!envname-}
+        if [[ -z $token && $prompt == 1 && -t 0 && -t 2 ]]; then
+            printf 'Enter %s (hidden; not saved): ' "$envname" >&2
+            IFS= read -rs token || token=''
+            printf '\n' >&2
+        fi
+        if [[ -z $token ]]; then
+            _ta_error "$title — \$$envname is missing or empty."
+            if [[ $kind == credits ]]; then printf 'Account credits require a management API key. Use --env NAME to select another variable.\n' >&2; fi
+            return 4
+        fi
+        # Bearer-token character set also prevents injection into curl's config.
+        if [[ ! $token =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
+            _ta_error "$title — \$$envname contains unsupported characters or whitespace."; return 4
+        fi
+        if [[ -n ${USER_AGENT-} ]]; then ua=(--user-agent "$USER_AGENT"); fi
+        # Send the header via stdin, never through curl's argument list.
+        # -q disables ~/.curlrc; no redirects, verbose logging or TLS bypass.
+        response=$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
+            command curl -q --config - --silent --show-error --proto '=https' \
+                --connect-timeout "$timeout" --max-time "$timeout" \
+                --header 'Accept: application/json' "${ua[@]}" --write-out '\n%{http_code}' --url "$url")
+        curl_rc=$?
+        if (( curl_rc != 0 )); then
+            _ta_error "$title — network/transport failure (curl exit $curl_rc)."; return 5
+        fi
+        http=${response##*$'\n'}; body=${response%$'\n'*}
+        if [[ $http != 2[0-9][0-9] ]]; then
+            case "$http" in
+                401) msg='Unauthorized: invalid, expired or revoked credential';;
+                403) msg='Forbidden: insufficient permissions';;
+                429) msg='Rate limited';;
+                5??) msg='Provider server error';;
+                *) msg='Unexpected HTTP status';;
+            esac
+            _ta_msg "$red" "FAIL  $title — HTTP $http ($msg)"
+            if [[ $kind == credits && ( $http == 401 || $http == 403 ) ]]; then
+                _ta_msg "$yellow" 'Hint: the credits endpoint requires a management key.'
+            fi
+            if [[ $mode != quiet ]] && jq -e 'type == "object"' >/dev/null 2>&1 <<< "$body"; then
+                if [[ $mode == json ]]; then jq "${jq_color[@]}" . <<< "$body"; else
+                    jq "${jq_color[@]}" '{error: (.error // .message // "Request failed" )}' <<< "$body"
+                fi
+            fi
+            return 6
+        fi
+        if ! jq -e "$expected" >/dev/null 2>&1 <<< "$body"; then
+            _ta_error "$title — HTTP $http but unexpected response schema."; return 6
+        fi
+        _ta_msg "$green" "PASS  $title — HTTP $http (\$$envname)"
+        case "$mode" in
+            json) jq "${jq_color[@]}" . <<< "$body" || return 6;;
+            summary) jq "${jq_color[@]}" "$filter" <<< "$body" || return 6;;
+        esac
+        if [[ $kind == key && $mode != quiet ]]; then
+            if jq -e '.data.limit_remaining | type == "number" and . <= 0' >/dev/null 2>&1 <<< "$body"; then
+                _ta_msg "$yellow" 'WARNING: key spending allowance is exhausted.'
+            fi
+        elif [[ $kind == credits && $mode != quiet ]]; then
+            if jq -e '.data | (.total_credits - .total_usage) <= 0' >/dev/null 2>&1 <<< "$body"; then
+                _ta_msg "$yellow" 'WARNING: account credits are exhausted.'
+            fi
+        fi
+        return 0
+    }
+    _ta_all() {
+        local failures=0
+        _ta_check hf || failures=$((failures + 1))
+        _ta_check key || failures=$((failures + 1))
+        if [[ -n ${OPENROUTER_MANAGEMENT_API_KEY:-} ]]; then
+            _ta_check credits || failures=$((failures + 1))
+        else
+            _ta_msg "$yellow" 'SKIP  OpenRouter account credits — management key not set.'
+        fi
+        if (( failures )); then _ta_msg "$red" "Completed with $failures failed check(s)."; return 1; fi
+        _ta_msg "$green" 'All attempted checks passed.'; return 0
+    }
+    _ta_menu() {
+        local scope=$1 choice last=0 menu_prompt=$prompt
+        if [[ ! -t 0 || ! -t 2 ]]; then
+            _ta_usage_error 'Interactive menu requires a terminal. Specify a complete command.'; return 2
+        fi
+        # Interactive users may enter a missing credential without saving it.
+        prompt=1
+        while true; do
+            printf '\n%s%sTESTAPI%s  /  %s\n' "$bold" "$cyan" "$reset" "$scope" >&2
+            if [[ $scope == main ]]; then
+                printf '  1) Hugging Face identity           [' >&2; _ta_presence HF_TOKEN >&2; printf ']\n' >&2
+                printf '  2) OpenRouter API key              [' >&2; _ta_presence OPENROUTER_API_KEY >&2; printf ']\n' >&2
+                printf '  3) OpenRouter account credits      [' >&2; _ta_presence OPENROUTER_MANAGEMENT_API_KEY >&2; printf ']\n' >&2
+                printf '  4) Run all configured checks\n  5) Test API key variables (presence only)\n' >&2
+            else
+                printf '  1) Validate API key                [' >&2; _ta_presence OPENROUTER_API_KEY >&2; printf ']\n' >&2
+                printf '  2) Account credits                 [' >&2; _ta_presence OPENROUTER_MANAGEMENT_API_KEY >&2; printf ']\n' >&2
+            fi
+            printf '  h) Help\n  q) Quit\n\nSelect an option: ' >&2
+            IFS= read -r choice || break
+            case "$scope:$choice" in
+                main:1) _ta_check hf; last=$?;;
+                main:2|openrouter:1) _ta_check key; last=$?;;
+                main:3|openrouter:2) _ta_check credits; last=$?;;
+                main:4) prompt=0; _ta_all; last=$?; prompt=1;;
+                main:5) _ta_status >&2;;
+                *:h|*:help) _ta_help >&2;;
+                *:q|*:Q|*:0|*:quit|*:exit) break;;
+                *) _ta_msg "$yellow" 'Invalid selection. Choose a listed option.';;
+            esac
+        done
+        prompt=$menu_prompt
+        return "$last"
+    }
+
+    _ta_colors
+    while (( $# )); do
+        arg=$1; shift
+        case "$arg" in
+            -h|--help) provider=help;;
+            --test-keys) pos+=(status);;
+            -j|--json) mode=json;;
+            -q|--quiet) mode=quiet;;
+            --summary) mode=summary;;
+            --color) color=always;;
+            --no-color) color=never;;
+            --prompt) prompt=1;;
+            -e|--env|-t|--timeout)
+                if (( $# == 0 )); then _ta_usage_error "$arg requires a value"; return 2; fi
+                if [[ $arg == -e || $arg == --env ]]; then override=$1; else timeout=$1; fi; shift;;
+            --env=*) override=${arg#*=};;
+            --timeout=*) timeout=${arg#*=};;
+            --) pos+=("$@"); break;;
+            -*) _ta_usage_error "Unknown option: $arg"; return 2;;
+            *) pos+=("$arg");;
+        esac
+    done
+    _ta_colors
+    if [[ $provider == help || ${pos[0]-} == help ]]; then _ta_help; return 0; fi
+    if (( ${#pos[@]} > 2 )); then _ta_usage_error 'Too many positional arguments'; return 2; fi
+    if [[ ! $timeout =~ ^[1-9][0-9]{0,2}$ ]] || (( timeout > 600 )); then _ta_usage_error 'Timeout must be an integer from 1 to 600'; return 2; fi
+    if [[ -n $override && ! $override =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then _ta_usage_error 'Invalid shell variable name'; return 2; fi
+    provider=${pos[0]:-menu}; action=${pos[1]-}
+    case "$provider" in
+        hf|huggingface|hugging-face) provider=hf; action=${action:-whoami};;
+        or|openrouter|open-router) provider=or;;
+        all|status|menu) if [[ -n $action ]]; then _ta_usage_error "$provider takes no action"; return 2; fi;;
+        *) _ta_usage_error "Unknown provider or command: $provider"; return 2;;
+    esac
+    if [[ -n $override && ! ( $provider == hf || ( $provider == or && -n $action ) ) ]]; then
+        _ta_usage_error '--env requires a single API check'; return 2
+    fi
+    case "$provider:$action" in
+        hf:whoami|hf:key|hf:auth) _ta_check hf;;
+        or:key|or:auth|or:whoami) _ta_check key;;
+        or:credits|or:balance) _ta_check credits;;
+        or:) _ta_menu openrouter;;
+        menu:) _ta_menu main;;
+        status:) _ta_status;;
+        all:) _ta_all;;
+        *) _ta_usage_error "Unknown action: $action"; return 2;;
+    esac
+)
 
 
 # ==============================================================================

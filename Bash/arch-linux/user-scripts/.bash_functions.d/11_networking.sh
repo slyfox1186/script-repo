@@ -822,7 +822,8 @@ speed_test() {
     echo "Testing connectivity..."
 
     # Test connectivity to common sites
-    local sites=("google.com" "github.com" "stackoverflow.com")
+    local -a sites=()
+    sites=("google.com" "github.com" "stackoverflow.com")
     for site in "${sites[@]}"; do
         local response_time=$(ping -c 1 "$site" 2>/dev/null | awk -F'time=' 'NR==2{print $2}' | awk '{print $1}')
         if [[ -n "$response_time" ]]; then
