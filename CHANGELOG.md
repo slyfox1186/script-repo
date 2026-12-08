@@ -2,6 +2,12 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-07 Removed the GitHub Actions workflow
+
+- Deleted `.github/workflows/python-package.yml` at Jeff's request. It was already disabled on
+  GitHub; the baseline it described (Ruff, `py_compile`, `bash -n`, `shellcheck -S error`,
+  pytest) now runs only locally.
+
 ## 2026-11-08 Ubuntu 26.04 (Resolute Raccoon) dotfile set
 
 - New `Bash/ubuntu-scripts/resolute-raccoon/` holds the Bash configuration from an Ubuntu workstation
