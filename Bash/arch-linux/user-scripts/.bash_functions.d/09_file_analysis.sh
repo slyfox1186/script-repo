@@ -125,7 +125,7 @@ find_large() {
 # (which searches), this operates only on the files you hand it.
 file_size() {
     local ascending no_sort top_n show_words show_chars show_bytes no_blanks no_total quiet
-    local -a files=() _split
+    local -a files=() _split=()
     ascending=0
     no_sort=0
     top_n=0

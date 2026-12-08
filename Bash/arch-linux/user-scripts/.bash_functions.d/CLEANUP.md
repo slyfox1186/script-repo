@@ -4,6 +4,9 @@ All issues from the function review were handled locally. Familiar names remain
 where they provide useful shortcuts. No system package upgrades, container
 updates, clipboard writes, or FFmpeg builds were performed to validate them.
 
+This cleanup ran on JSERVERPC; its backup and regression paths below are on that PC.
+`fix` and `sai` exist only there (see README.md), not in this PC's copy of the files.
+
 | Functions | Full path | Decision and reason |
 |---|---|---|
 | `7z_1`, `7z_5`, `7z_9` | `~/.bash_functions.d/04_compression.sh` | Keep the presets and share `_7z_archive`. Include hidden files, normalize trailing slashes, stage archives privately, verify before publication, check source metadata during compression and before deletion, and reject protected targets, symbolic links, existing archives, or an output inside the source. |

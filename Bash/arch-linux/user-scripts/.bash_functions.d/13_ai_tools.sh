@@ -930,7 +930,7 @@ testapi() (
             if ! command -v "$dep" >/dev/null 2>&1; then _ta_error "Missing dependency: $dep"; missing=1; fi
         done
         if (( missing )); then
-            printf 'Debian/Ubuntu: sudo apt install curl jq\n' >&2; return 3
+            printf 'Install with: sudo pacman -S --needed curl jq\n' >&2; return 3
         fi
         return 0
     }

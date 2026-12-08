@@ -651,7 +651,7 @@ port_manager() (
 
     close_port() {
         local answer backend item port port_list protocol
-        local -a items pids ports confirmed=()
+        local -a items=() pids=() ports=() confirmed=()
         IFS=',' read -r -a items <<< "$port_number"
         if ! port_list=$(expand_ports "$port_number"); then
             display_help
