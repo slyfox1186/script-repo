@@ -12,7 +12,8 @@
 # Usage: _test_c_compiler COMPILER [EXTRA_FLAGS...]
 # Compiles and runs a hello-world program in a private temporary directory.
 _test_c_compiler() {
-    local compiler="$1" status work_dir
+    local compiler status work_dir
+    compiler="$1"
     shift
     if [[ -z "$compiler" ]] || ! command -v -- "$compiler" > /dev/null; then
         printf 'Compiler not found: %s\n' "$compiler" >&2
@@ -27,7 +28,8 @@ _test_c_compiler() {
 }
 
 test_gcc() {
-    local choice="${1-}"
+    local choice
+    choice="${1-}"
     if [[ -z "$choice" ]]; then
         read -r -p "Enter the GCC binary you wish to test (example: gcc-11): " choice || return 1
         echo
@@ -36,7 +38,8 @@ test_gcc() {
 }
 
 test_clang() {
-    local choice="${1-}"
+    local choice
+    choice="${1-}"
     if [[ -z "$choice" ]]; then
         read -r -p "Enter the Clang binary you wish to test (example: clang-11): " choice || return 1
         echo
@@ -56,7 +59,8 @@ gcc_native() {
 }
 
 c_cmake() {
-    local dir="${1-}"
+    local dir
+    dir="${1-}"
     if [[ $(dpkg-query -W -f='${Status}' cmake-curses-gui 2>/dev/null) != "install ok installed" ]]; then
         sudo apt -y install cmake-curses-gui || return
         echo
@@ -71,7 +75,8 @@ c_cmake() {
 }
 
 show_rpath() {
-    local binary find_rpath="${1-}"
+    local binary find_rpath
+    find_rpath="${1-}"
     clear
 
     if [[ -z "$find_rpath" ]]; then
@@ -175,12 +180,14 @@ run_linter() {
 
 # Quick git commit with automatic message
 git_quick_commit() {
-    local message="$1"
+    local message
+    message="$1"
 
     if [[ -z "$message" ]]; then
         # Generate automatic commit message based on changes
-        local added=$(git diff --cached --name-only | wc -l)
-        local modified=$(git diff --name-only | wc -l)
+        local added modified
+        added=$(git diff --cached --name-only | wc -l)
+        modified=$(git diff --name-only | wc -l)
         message="Quick update: $added added, $modified modified files"
     fi
 
@@ -203,9 +210,8 @@ git_status_all() {
     echo "=================================="
     echo
 
-    local found_repos=0
-    local dir unpushed
-    local _nullglob_state
+    local found_repos dir unpushed _nullglob_state
+    found_repos=0
     _nullglob_state=$(shopt -p nullglob)
     shopt -s nullglob
 
@@ -245,7 +251,8 @@ git_status_all() {
 
 # Enhanced Git utilities
 git_utils() {
-    local command="$1"
+    local command
+    command="$1"
 
     if [[ -z "$command" ]]; then
         echo "Git Utilities"
@@ -292,9 +299,10 @@ alias gitutils='git_utils'
 
 # Project template creator
 create_project() {
-    local project_name="$1"
-    local project_type="$2"
+    local project_name project_type
     local -A templates
+    project_name="$1"
+    project_type="$2"
 
     # Define project templates
     templates=(
@@ -398,7 +406,7 @@ EOF
 }
 
 run_cursor() {
-    nohup "$HOME"/tmp/Cursor-0.46.11-ae.AppImage >/dev/null 2>&1 &
+    nohup /home/jman/tmp/Cursor-0.46.11-ae.AppImage >/dev/null 2>&1 &
     disown
     exit
 }

@@ -60,7 +60,8 @@ listd() {
 
 # Fix broken APT packages
 fix() {
-    local retry_configuration=false
+    local retry_configuration
+    retry_configuration=false
 
     # Missing dependencies can prevent configuration until APT repairs them.
     if ! sudo dpkg --configure -a; then
@@ -77,7 +78,9 @@ fix() {
 # Installs a repository signing key as /etc/apt/keyrings/NAME.gpg. Reference it from that
 # repository's entry with signed-by, so APT trusts the key for that repository only.
 fix_key() {
-    local file="${1-}" url="${2-}" downloaded key
+    local file url downloaded key
+    file="${1-}"
+    url="${2-}"
 
     if (($# == 0)); then
         read -r -p "Enter the key file name (ending in .gpg): " file || return 1
@@ -123,8 +126,8 @@ fix_key() {
 # dpkg itself is never signalled: interrupting it mid-write leaves packages half-installed.
 tkapt() {
     local pid
-    local -a dpkg_pids=() frontends=() holders=() others=()
-    local -a locks=(/var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock /var/cache/apt/archives/lock)
+    local -a dpkg_pids=() frontends=() holders=() others=() locks=()
+    locks=(/var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock /var/cache/apt/archives/lock)
 
     mapfile -t holders < <(sudo fuser -- "${locks[@]}" 2>/dev/null | tr -s ' ' '\n' | grep -E '^[0-9]+$' | sort -un)
     if ((${#holders[@]} == 0)); then
@@ -163,7 +166,8 @@ tkapt() {
 
 # Use dpkg to search for all apt packages by passing a name to the function
 function dl() {
-    local input="$1"
+    local input
+    input="$1"
 
     if [[ -z "$input" ]]; then
         read -r -p "Enter the string to search: " input
@@ -174,7 +178,8 @@ function dl() {
 }
 
 dL() {
-    local input="$1"
+    local input
+    input="$1"
 
     if [[ -z "$input" ]]; then
         read -r -p "Enter the string to search: " input
@@ -189,8 +194,9 @@ dL() {
 # a machine without network access. Resolving against an empty dpkg status makes APT include
 # dependencies that are already installed here.
 dl_apt() {
-    local package="${1-}" empty_status target
+    local package empty_status target
     local -a urls
+    package="${1-}"
 
     if [[ -z "$package" ]]; then
         printf 'Usage: dl_apt PACKAGE\n' >&2
@@ -233,8 +239,9 @@ rm_deb() {
 #   - an NVIDIA userspace upgrade that leaves no matching kernel module behind,
 #     which kills the GPU at the next boot without apt reporting anything
 health() {
-    local running newest rc=0
+    local running newest rc
     local -a kernels
+    rc=0
     running=$(uname -r)
 
     # A glob lists kernel directories without depending on `ls` formatting. It matches version

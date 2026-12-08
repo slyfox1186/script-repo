@@ -30,7 +30,8 @@ cd() {
 # ==============================================================================
 
 mf() {
-    local file="${1-}"
+    local file
+    file="${1-}"
 
     if [[ -z "$file" ]]; then
         read -r -p "Enter filename: " file || return 1
@@ -41,7 +42,8 @@ mf() {
 }
 
 mdir() {
-    local dir="${1-}"
+    local dir
+    dir="${1-}"
 
     if [[ -z "$dir" ]]; then
         read -r -p "Enter directory name: " dir || return 1
@@ -53,9 +55,10 @@ mdir() {
 
 # Enhanced file creation with templates
 mf_enhanced() {
-    local file="$1"
-    local template="$2"
+    local file template
     local -A templates
+    file="$1"
+    template="$2"
 
     # Define file templates
     templates=(
@@ -92,8 +95,9 @@ mf_enhanced() {
 
 # Smart directory creation with git init option
 mdir_enhanced() {
-    local dir="$1"
-    local init_git="$2"
+    local dir init_git
+    dir="$1"
+    init_git="$2"
 
     if [[ -z "$dir" ]]; then
         read -rp "Enter directory name: " dir
@@ -150,8 +154,11 @@ EOF
 # ==============================================================================
 
 ffind() {
-    local fname="${1-}" ftype="${2-}" fpath="${3-}"
+    local fname ftype fpath
     local -a find_args
+    fname="${1-}"
+    ftype="${2-}"
+    fpath="${3-}"
 
     if (($# == 0)); then
         read -r -p "Enter the name to search for: " fname
@@ -180,12 +187,13 @@ ffind() {
 
 # Improved find with better error handling and features
 ffind_enhanced() {
-    local fname="$1"
-    local ftype="$2"
-    local fpath="${3:-.}"
-    local max_depth="$4"
-    local case_sensitive="$5"
+    local fname ftype fpath max_depth case_sensitive
     local -a find_args
+    fname="$1"
+    ftype="$2"
+    fpath="${3:-.}"
+    max_depth="$4"
+    case_sensitive="$5"
 
     # Interactive mode if no arguments
     if [[ "$#" -eq 0 ]]; then
@@ -234,17 +242,20 @@ ffind_enhanced() {
     echo
 
     # Execute find and format output
-    local results=0
+    local results
+    results=0
     while IFS= read -r result; do
         ((results++))
 
         # Get file info
         if [[ -f "$result" ]]; then
-            local size=$(du -h "$result" 2>/dev/null | cut -f1)
-            local modified=$(stat -c '%Y' "$result" 2>/dev/null | xargs -I {} date -d '@{}' '+%Y-%m-%d %H:%M')
+            local size modified
+            size=$(du -h "$result" 2>/dev/null | cut -f1)
+            modified=$(stat -c '%Y' "$result" 2>/dev/null | xargs -I {} date -d '@{}' '+%Y-%m-%d %H:%M')
             echo "$result ($size, modified: $modified)"
         elif [[ -d "$result" ]]; then
-            local items=$(find "$result" -maxdepth 1 2>/dev/null | wc -l)
+            local items
+            items=$(find "$result" -maxdepth 1 2>/dev/null | wc -l)
             echo "$result ($((items-1)) items)"
         else
             echo "$result"
@@ -261,10 +272,11 @@ ffind_enhanced() {
 
 # Smart file search with content preview
 search_files() {
-    local search_term="$1"
-    local file_pattern="${2:-*}"
-    local search_path="${3:-.}"
-    local show_content="${4:-n}"
+    local search_term file_pattern search_path show_content
+    search_term="$1"
+    file_pattern="${2:-*}"
+    search_path="${3:-.}"
+    show_content="${4:-n}"
 
     if [[ -z "$search_term" ]]; then
         echo "Usage: search_files <search_term> [file_pattern] [path] [show_content]"
@@ -277,10 +289,12 @@ search_files() {
     echo "=================================================="
     echo
 
-    local results=0
+    local results
+    results=0
     while IFS= read -r file; do
         ((results++))
-        local matches=$(grep -c "$search_term" "$file" 2>/dev/null)
+        local matches
+        matches=$(grep -c "$search_term" "$file" 2>/dev/null)
         echo "$file ($matches matches)"
 
         if [[ "$show_content" == "y" ]]; then
@@ -442,10 +456,11 @@ count_chars() {
 # Get system space specs
 fs_info() {
     # Default values
-    local show_inode=0
-    local specific_dir=""
-    local threshold=80
-    local show_summary=0
+    local show_inode specific_dir threshold show_summary
+    show_inode=0
+    specific_dir=""
+    threshold=80
+    show_summary=0
 
     # Parse options
     local OPTIND
@@ -533,10 +548,10 @@ mvf() {
 
 # Define this function in your ~/.bashrc (or source it from a script file)
 copy_this() {
-  local src dest
+  local src dest DRY_RUN QUIET script_dir
   local -a INCLUDE=() EXCLUDE=()
-  local DRY_RUN=false QUIET=false
-  local script_dir
+  DRY_RUN=false
+  QUIET=false
 
   # Determine the directory where this function was defined (i.e. the script/rc file)
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -606,7 +621,8 @@ EOF
   fi
 
   # Build rsync command
-  local cmd=(rsync -a)
+  local -a cmd=()
+  cmd=(rsync -a)
   $QUIET || cmd+=(-v)
   $DRY_RUN && cmd+=(--dry-run)
 
@@ -789,9 +805,10 @@ rsrd() {
 
 # Quick backup utility
 quick_backup() {
-    local source_path="$1"
-    local backup_name="${2:-backup_$(date +%Y%m%d_%H%M%S)}"
-    local backup_dir="$HOME/backups"
+    local source_path backup_name backup_dir
+    source_path="$1"
+    backup_name="${2:-backup_$(date +%Y%m%d_%H%M%S)}"
+    backup_dir="$HOME/backups"
 
     if [[ -z "$source_path" ]]; then
         echo "Usage: quick_backup <source_path> [backup_name]"
@@ -815,7 +832,8 @@ quick_backup() {
 
     # Create compressed backup
     if tar -czf "$backup_dir/$backup_name.tar.gz" -C "$(dirname "$source_path")" "$(basename "$source_path")"; then
-        local backup_size=$(du -h "$backup_dir/$backup_name.tar.gz" | cut -f1)
+        local backup_size
+        backup_size=$(du -h "$backup_dir/$backup_name.tar.gz" | cut -f1)
         echo "Backup created successfully!"
         echo "Size: $backup_size"
         echo "Location: $backup_dir/$backup_name.tar.gz"
@@ -827,7 +845,8 @@ quick_backup() {
 
 # List all backups
 list_backups() {
-    local backup_dir="$HOME/backups"
+    local backup_dir
+    backup_dir="$HOME/backups"
 
     if [[ ! -d "$backup_dir" ]]; then
         echo "No backup directory found at $backup_dir"

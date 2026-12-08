@@ -12,7 +12,9 @@
 # Helper: print the installed package whose Provides list contains $1, or nothing.
 # $2 is a pre-fetched `pacman -Qi` snapshot (avoids reparsing per call).
 _install_find_provider() {
-    local target=$1 db=$2
+    local target db
+    target=$1
+    db=$2
     awk -v t="$target" '
         /^Name[[:space:]]*:/ { name=$NF; next }
         /^Provides[[:space:]]*:/ {
@@ -51,8 +53,8 @@ install() {
         return 1
     }
 
-    local -a pacman_pkgs=() rebuild_pkgs=() notes=()
     local pkg provider
+    local -a pacman_pkgs=() rebuild_pkgs=() notes=()
 
     for pkg in "$@"; do
         # Exact-name match. `pacman -Qq foo` also succeeds when foo is only
@@ -74,7 +76,8 @@ install() {
 
     (( ${#notes[@]} )) && printf '%s\n' "${notes[@]}"
 
-    local rc=0
+    local rc
+    rc=0
     if (( ${#pacman_pkgs[@]} )); then
         sudo pacman -S --noconfirm -- "${pacman_pkgs[@]}" || rc=$?
     fi

@@ -12,7 +12,9 @@
 # Prints a usage error for command $1 (codexcmd or claudecmd) to stderr, in red only when
 # stderr is a terminal.
 _aicmd_error() {
-    local red='' r=''
+    local red r
+    red=''
+    r=''
     if [[ -t 2 && -z ${NO_COLOR-} ]]; then
         red=$'\033[0;31m'
         r=$'\033[0m'
@@ -23,7 +25,12 @@ _aicmd_error() {
 # Prints the MULTI-LINE QUERIES help section shared by codexcmd and claudecmd. $1 is the
 # command name, $2 the program it asks, and $3 to $5 the heading, command and reset colors.
 _aicmd_help_multiline() {
-    local name=$1 tool=$2 h=$3 c=$4 r=$5 text
+    local name tool h c r text
+    name=$1
+    tool=$2
+    h=$3
+    c=$4
+    r=$5
     printf '%sMULTI-LINE QUERIES%s\n' "$h" "$r"
     printf '  Type %s """ and press Enter. Type or paste the query, then """ alone on the\n' "$name"
     printf '  last line and press Enter:\n\n'
@@ -68,7 +75,9 @@ HELP
 # pasted block, where the rest of the query is already in the line buffer. History keeps the
 # rewritten command, which re-runs as is.
 _aicmd_triple_quote() {
-    local first rest='' opening='^([[:blank:]]*(codexcmd|claudecmd([[:blank:]]+(--(opus|sonnet|haiku|continue|quiet|help)|-c|-h|--effort(=|[[:blank:]]+)(low|medium|high|xhigh|max)))*([[:blank:]]+--)?))[[:blank:]]+"""[[:blank:]]*$'
+    local first rest opening
+    rest=''
+    opening='^([[:blank:]]*(codexcmd|claudecmd([[:blank:]]+(--(opus|sonnet|haiku|continue|quiet|help)|-c|-h|--effort(=|[[:blank:]]+)(low|medium|high|xhigh|max)))*([[:blank:]]+--)?))[[:blank:]]+"""[[:blank:]]*$'
     first=${READLINE_LINE%%$'\n'*}
     [[ $first =~ $opening ]] || return 0
     if [[ $READLINE_LINE == *$'\n'* ]]; then
@@ -88,7 +97,14 @@ fi
 # Prints codexcmd's help to file descriptor $1, in color only when that descriptor is a
 # terminal and NO_COLOR is unset (https://no-color.org), so piped or saved help stays plain.
 _codexcmd_help() {
-    local fd=$1 h='' c='' y='' d='' b='' r=''
+    local fd h c y d b r
+    fd=$1
+    h=''
+    c=''
+    y=''
+    d=''
+    b=''
+    r=''
     if [[ -t $fd && -z ${NO_COLOR-} ]]; then
         h=$'\033[1;36m'
         c=$'\033[0;32m'
@@ -191,7 +207,14 @@ codexcmd() {
 
 # Prints claudecmd's help to file descriptor $1, with the same color rules as _codexcmd_help.
 _claudecmd_help() {
-    local fd=$1 h='' c='' y='' d='' b='' r=''
+    local fd h c y d b r
+    fd=$1
+    h=''
+    c=''
+    y=''
+    d=''
+    b=''
+    r=''
     if [[ -t $fd && -z ${NO_COLOR-} ]]; then
         h=$'\033[1;36m'
         c=$'\033[0;32m'
@@ -448,7 +471,8 @@ claude_code_search() {
   # --- Command Execution ---
 
   # Store the search pattern provided by the user ($1)
-  local search_pattern="$1"
+  local search_pattern
+  search_pattern="$1"
 
   # Announce the action
   echo "Running TypeScript type check..."
@@ -491,8 +515,8 @@ alias acm='add_claude_mcp'
 
 # Choose a provider switcher, then enter its arguments with shell-style quoting.
 switch_provider() {
-  local choice script arguments
-  local provider_python="$HOME/miniconda3/bin/python"
+  local choice script arguments provider_python
+  provider_python="$HOME/miniconda3/bin/python"
 
   printf '1) Codex\n2) Claude Code\nq) Cancel\n\n'
   while true; do
@@ -770,7 +794,9 @@ PY
 }
 
 llm_status() {
-  local watch_seconds='' recent_hours=2
+  local watch_seconds recent_hours
+  watch_seconds=''
+  recent_hours=2
   while (($# > 0)); do
     case "$1" in
       -w|--watch)
@@ -835,10 +861,23 @@ testapi() (
     set +u
     set -o pipefail
 
-    local mode=summary color=auto timeout=15 override='' prompt=0
-    local provider='' action='' arg name rc
-    local reset='' bold='' dim='' cyan='' green='' yellow='' red=''
+    local mode color timeout override prompt provider action arg name rc reset bold dim cyan green
+    local yellow red
     local -a pos=() jq_color=()
+    mode=summary
+    color=auto
+    timeout=15
+    override=''
+    prompt=0
+    provider=''
+    action=''
+    reset=''
+    bold=''
+    dim=''
+    cyan=''
+    green=''
+    yellow=''
+    red=''
 
     _ta_colors() {
         reset='' bold='' dim='' cyan='' green='' yellow='' red=''
@@ -873,7 +912,8 @@ testapi() (
         printf '  --test-keys checks nonempty variables only; it does not authenticate them.\n  --env is valid for a single API check only.\n  For scripts, specify a complete command; no menu is opened without a TTY.\n  JSON output goes to stdout; API status messages go to stderr.\n  A valid key does not guarantee model access or sufficient credit.\n  Key allowance is different from the account credit balance.\n'
     }
     _ta_presence() {
-        local n=$1
+        local n
+        n=$1
         if [[ -n ${!n-} ]]; then printf '%sFOUND%s' "$green" "$reset"; else printf '%sMISSING%s' "$yellow" "$reset"; fi
     }
     _ta_status() {
@@ -884,7 +924,8 @@ testapi() (
         done
     }
     _ta_deps() {
-        local dep missing=0
+        local dep missing
+        missing=0
         for dep in curl jq; do
             if ! command -v "$dep" >/dev/null 2>&1; then _ta_error "Missing dependency: $dep"; missing=1; fi
         done
@@ -894,8 +935,9 @@ testapi() (
         return 0
     }
     _ta_check() {
-        local kind=$1 envname url title token response http body curl_rc msg filter expected
+        local kind envname url title token response http body curl_rc msg filter expected
         local -a ua=()
+        kind=$1
         case "$kind" in
             hf) envname=HF_TOKEN; url=https://huggingface.co/api/whoami-v2; title='Hugging Face / identity'
                 expected='type == "object" and (.name | type == "string")'
@@ -976,7 +1018,8 @@ testapi() (
         return 0
     }
     _ta_all() {
-        local failures=0
+        local failures
+        failures=0
         _ta_check hf || failures=$((failures + 1))
         _ta_check key || failures=$((failures + 1))
         if [[ -n ${OPENROUTER_MANAGEMENT_API_KEY:-} ]]; then
@@ -988,7 +1031,10 @@ testapi() (
         _ta_msg "$green" 'All attempted checks passed.'; return 0
     }
     _ta_menu() {
-        local scope=$1 choice last=0 menu_prompt=$prompt
+        local scope choice last menu_prompt
+        scope=$1
+        last=0
+        menu_prompt=$prompt
         if [[ ! -t 0 || ! -t 2 ]]; then
             _ta_usage_error 'Interactive menu requires a terminal. Specify a complete command.'; return 2
         fi

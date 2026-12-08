@@ -10,8 +10,10 @@
 # ==============================================================================
 
 _run_ffmpeg_builder() {
-    local mode="$1" script="${2-}"
-    local builder_python="$HOME/miniconda3/envs/install-ffmpeg/bin/python"
+    local mode script builder_python
+    mode="$1"
+    script="${2-}"
+    builder_python="$HOME/miniconda3/envs/install-ffmpeg/bin/python"
     if (($# < 2)) || [[ ! -r "$script" ]]; then
         printf 'Usage: ffr|ffrv PATH_TO_BUILD_SCRIPT [OPTIONS...]\n' >&2
         return 1
@@ -45,8 +47,9 @@ ffr() { _run_ffmpeg_builder normal "$@"; }
 ffrv() { _run_ffmpeg_builder verbose "$@"; }
 
 ffs() {
-    local repo_dir="$HOME/.local/share/ffmpeg-build-script" repo_status
-    local repo_url='https://github.com/slyfox1186/ffmpeg-build-script.git'
+    local repo_dir repo_status repo_url
+    repo_dir="$HOME/.local/share/ffmpeg-build-script"
+    repo_url='https://github.com/slyfox1186/ffmpeg-build-script.git'
 
     if [[ -e "$repo_dir" ]]; then
         if [[ ! -d "$repo_dir/.git" ]] || [[ $(git -C "$repo_dir" remote get-url origin) != "$repo_url" ]]; then

@@ -60,7 +60,10 @@ new_key() {
 # Writes the public half of PRIVATE_KEY to PUBLIC_KEY (default: PRIVATE_KEY.pub), then offers to
 # add it to ~/.ssh/authorized_keys. Existing authorized keys are always kept.
 keytopub() {
-    local answer authorized="$HOME/.ssh/authorized_keys" okey="${1-}" opub="${2-}" pub_line
+    local answer authorized okey opub pub_line
+    authorized="$HOME/.ssh/authorized_keys"
+    okey="${1-}"
+    opub="${2-}"
 
     if [[ -z "$okey" ]]; then
         read -r -p "Private key: " okey || return 1
@@ -101,7 +104,8 @@ keytopub() {
 
 # Public keys stay readable; every other file in ~/.ssh and ~/.gnupg becomes private to you.
 fix_up() {
-    local file status=0
+    local file status
+    status=0
 
     if [[ -d "$HOME/.gnupg" ]]; then
         find "$HOME/.gnupg" -type d -exec chmod 700 {} + || status=1
@@ -127,7 +131,9 @@ fix_up() {
 
 # Show whether ufw is running and what it has blocked today. Uses the loader's shared colors.
 fwa() {
-    local bold='\033[1m' log count fw_ok=1
+    local bold log count fw_ok
+    bold='\033[1m'
+    fw_ok=1
     echo -e "${bold}Firewall report for $(date '+%A, %B %-d, %Y')${NC}"
     echo
 

@@ -14,8 +14,9 @@
 # placed there directly. Single-file .gz, .bz2, .xz and .lz files are decompressed beside the
 # original, which is kept. Returns 1 if any archive failed.
 untar() (
-    local archive dirname lower source_dir staging status=0
+    local archive dirname lower source_dir staging status
     local -a items
+    status=0
 
     shopt -s nullglob dotglob
     for archive in *; do
@@ -75,7 +76,9 @@ _7z_dir_snapshot() (
 )
 
 _7z_archive() (
-    local level="$1" source_dir="${2-}" archive_name choice snapshot current_snapshot staging_dir
+    local level source_dir archive_name choice snapshot current_snapshot staging_dir
+    level="$1"
+    source_dir="${2-}"
 
     if (($# > 2)); then
         printf 'Usage: 7z_1|7z_5|7z_9 [DIRECTORY]\n' >&2
@@ -165,7 +168,9 @@ _7z_archive() (
 # changed since it was read.
 # Usage: _7z_archive_then_offer_delete <source_dir> <extension> <7z switches...>
 _7z_archive_then_offer_delete() {
-    local source_dir="$1" extension="$2" archive_name archive_parent source_real snapshot status choice
+    local source_dir extension archive_name archive_parent source_real snapshot status choice
+    source_dir="$1"
+    extension="$2"
     shift 2
 
     while [[ "$source_dir" == */ && "$source_dir" != "/" ]]; do
@@ -241,7 +246,8 @@ _7z_archive_then_offer_delete() {
 
 # Create a .7z file with configurable compression level
 7z_compress() {
-    local source_dir compression_level="$1"
+    local source_dir compression_level
+    compression_level="$1"
 
     # Default to level 9 if not specified
     [[ -z "$compression_level" ]] && compression_level=9
@@ -290,7 +296,11 @@ _7z_archive_then_offer_delete() {
 # Usage: _7z_tarball FORMAT EXTENSION [SOURCE]
 # Streams SOURCE through 7-Zip's tar writer into SOURCE.tar.EXTENSION at maximum compression.
 _7z_tarball() (
-    local format="$1" extension="$2" source="${3-}" output=""
+    local format extension source output
+    format="$1"
+    extension="$2"
+    source="${3-}"
+    output=""
 
     set -o pipefail
     if [[ -z "$source" ]]; then
@@ -335,7 +345,8 @@ _7z_tarball() (
 
 # Create a .zip file with configurable compression level using 7-Zip
 zip_compress() {
-    local source_dir compression_level="$1"
+    local source_dir compression_level
+    compression_level="$1"
 
     # Default to level 9 if not specified
     [[ -z "$compression_level" ]] && compression_level=9

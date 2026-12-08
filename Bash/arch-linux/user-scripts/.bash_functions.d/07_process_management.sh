@@ -30,8 +30,9 @@ _port_listeners() {
 }
 
 _terminate_pids() {
-    local allow_sudo=false answer pid owner signal tries
+    local allow_sudo answer pid owner signal tries
     local -a pids=() survivors=()
+    allow_sudo=false
 
     if [[ ${1-} == --sudo ]]; then
         allow_sudo=true
@@ -86,7 +87,8 @@ _terminate_pids() {
 # Matches the exact process name; -f matches NAME anywhere in the full command line.
 kill_process() {
     local pid
-    local -a pgrep_args=(-x) protected=() targets=()
+    local -a pgrep_args=() protected=() targets=()
+    pgrep_args=(-x)
 
     if [[ ${1-} == -f ]]; then
         pgrep_args=(-f)
@@ -116,8 +118,9 @@ kill_process() {
 
 # Usage: taskkill_pid PORT...
 taskkill_pid() {
-    local port status=0
+    local port status
     local -a pids
+    status=0
 
     if (($# == 0)); then
         printf 'Usage: tkpid PORT...\nExample: tkpid 3000 8080\n' >&2
@@ -164,7 +167,8 @@ kill_pid() {
 }
 
 killpy() {
-    local script_name="${1:-app.py}"
+    local script_name
+    script_name="${1:-app.py}"
     echo "Searching for Python processes running '${script_name}'..."
 
     # Use pgrep to find PIDs by matching the full command-line (-f).
@@ -206,8 +210,9 @@ killpy() {
 
 # Monitor specific process
 monitor_process() {
-    local process_name="$1"
-    local refresh_rate="${2:-2}"
+    local process_name refresh_rate
+    process_name="$1"
+    refresh_rate="${2:-2}"
 
     if [[ -z "$process_name" ]]; then
         echo "Usage: monitor_process <process_name> [refresh_rate]"
@@ -221,7 +226,8 @@ monitor_process() {
         echo "Refresh rate: ${refresh_rate}s (Ctrl+C to exit)"
         echo
 
-        local pids=$(pgrep "$process_name")
+        local pids
+        pids=$(pgrep "$process_name")
 
         if [[ -z "$pids" ]]; then
             echo "Process '$process_name' not found"
@@ -246,8 +252,9 @@ monitor_process() {
 
 # Enhanced process management
 proc_manager() {
-    local action="$1"
-    local process_name="$2"
+    local action process_name
+    action="$1"
+    process_name="$2"
 
     if [[ -z "$action" ]]; then
         echo "Process Manager"
@@ -380,8 +387,9 @@ myptd() {
 
 # Run Python scripts with options
 run_py() {
-    local do_clear=true
-    local do_flush=false
+    local do_clear do_flush
+    do_clear=true
+    do_flush=false
 
     # Parse arguments
     while [[ "$#" -gt 0 ]]; do

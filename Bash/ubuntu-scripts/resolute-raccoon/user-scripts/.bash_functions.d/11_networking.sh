@@ -28,7 +28,11 @@ aria2_off() {
 }
 
 aria2_download() {
-    local output_path="" url="" user_agent="" rc=""
+    local output_path url user_agent rc
+    output_path=""
+    url=""
+    user_agent=""
+    rc=""
 
     if [[ -z "${USER_AGENT:-}" ]]; then
         printf 'Error: USER_AGENT is not set (it is exported in ~/.bashrc)\n' >&2
@@ -103,7 +107,8 @@ aria2_download() {
 
     # Detect being launched as a background job: an unquoted URL containing '&'
     # makes bash split the command there, backgrounding adl with a truncated URL.
-    local bg_job=0
+    local bg_job
+    bg_job=0
     if [[ -t 2 ]]; then
         local self_pgid fg_pgid
         self_pgid=$(ps -o pgid= -p "$BASHPID" 2>/dev/null | tr -d ' ')
@@ -252,7 +257,11 @@ dlnow() (
             printf 'Usage: dlnow --help\n' >&2
             return 2
         fi
-        local title='' heading='' example='' reset=''
+        local title heading example reset
+        title=''
+        heading=''
+        example=''
+        reset=''
         if [[ -t 1 && ${TERM-} != dumb ]]; then
             title=$'\e[1;36m'
             heading=$'\e[1;33m'
@@ -325,8 +334,9 @@ mywget() {
 
 # The master script download menu for github repository script-repo
 dlmaster() {
-    local script_path="/usr/local/bin/download-master.py"
-    local script_url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/download_master.py"
+    local script_path script_url
+    script_path="/usr/local/bin/download-master.py"
+    script_url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/download_master.py"
 
     # Check if the script exists
     if [[ ! -f "$script_path" ]]; then
@@ -347,9 +357,11 @@ dlmaster() {
 
 # Domain Lookup
 dlu() {
-    local script="/usr/local/bin/domain_lookup.py" temp
-    local url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/domain_lookup.py"
-    local -a domain_list=("$@")
+    local script temp url
+    local -a domain_list=()
+    script="/usr/local/bin/domain_lookup.py"
+    url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/domain_lookup.py"
+    domain_list=("$@")
 
     if ((${#domain_list[@]} == 0)); then
         read -r -a domain_list -p "Enter the domain(s) to pass: " || return 1
@@ -422,8 +434,9 @@ myip() {
 # Usage: check_port [PORT]
 # Lists the processes listening on PORT and offers to stop them.
 check_port() {
-    local name pid port="${1-}" protocol
+    local name pid port protocol
     local -a pids=()
+    port="${1-}"
 
     if [[ -z "$port" ]]; then
         read -r -p 'Enter the port number: ' port || return 1
@@ -476,10 +489,14 @@ kill_ports() {
 }
 
 port_manager() (
-    local action="" port_number="" verbose=false
+    local action port_number verbose
+    action=""
+    port_number=""
+    verbose=false
 
     display_help() {
-        local function_name="port_manager"
+        local function_name
+        function_name="port_manager"
         echo "Usage: $function_name [options] <action> [ports]"
         echo
         echo "Options:"
@@ -553,7 +570,8 @@ port_manager() (
 
     # Succeeds when an iptables INPUT rule accepts PORT, alone or within a --dports range.
     iptables_allows() {
-        local port="$1" protocol
+        local port protocol
+        port="$1"
         for protocol in tcp udp; do
             sudo iptables -C INPUT -p "$protocol" --dport "$port" -j ACCEPT &>/dev/null && return 0
         done
@@ -770,8 +788,9 @@ port_manager() (
 
 # Quick port scanner
 port_scan() {
-    local target="${1:-localhost}"
-    local port_range="${2:-1-1000}"
+    local target port_range
+    target="${1:-localhost}"
+    port_range="${2:-1-1000}"
 
     echo "Scanning ports on $target"
     echo "Port range: $port_range"
@@ -837,7 +856,8 @@ speed_test() {
 
     # Test download speed
     echo "Testing download speed..."
-    local download_url="http://speedtest.tele2.net/10MB.zip"
+    local download_url
+    download_url="http://speedtest.tele2.net/10MB.zip"
     curl -o /dev/null -s -w "Download: %{speed_download} bytes/sec (%.2f KB/s)\n" "$download_url" | \
     awk '{printf "Download: %.2f KB/s (%.2f Mbps)\n", $2/1024, ($2*8)/(1024*1024)}'
 
@@ -845,9 +865,11 @@ speed_test() {
     echo "Testing connectivity..."
 
     # Test connectivity to common sites
-    local sites=("google.com" "github.com" "stackoverflow.com")
+    local -a sites=()
+    sites=("google.com" "github.com" "stackoverflow.com")
     for site in "${sites[@]}"; do
-        local response_time=$(ping -c 1 "$site" 2>/dev/null | awk -F'time=' 'NR==2{print $2}' | awk '{print $1}')
+        local response_time
+        response_time=$(ping -c 1 "$site" 2>/dev/null | awk -F'time=' 'NR==2{print $2}' | awk '{print $1}')
         if [[ -n "$response_time" ]]; then
             echo "  $site: ${response_time}ms"
         else
@@ -863,7 +885,8 @@ speed_test() {
 
 # Print the current Windows Chrome user agent and its shell assignment.
 getua() {
-    local version ua request_ua=${USER_AGENT:-}
+    local version ua request_ua
+    request_ua=${USER_AGENT:-}
 
     if [[ -z $request_ua ]]; then
         request_ua=$(bash -ic 'printf "%s" "$USER_AGENT"' 2>/dev/null) || return 1

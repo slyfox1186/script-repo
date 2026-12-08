@@ -102,17 +102,18 @@ mysed() {
     return 1
   fi
 
-  local search="$1"
-  local replace="$2"
-  local extList="$3"
-  local i ext
+  local search replace extList i ext
   local -a exts
+  search="$1"
+  replace="$2"
+  extList="$3"
 
   # Convert the semicolon-separated list to an array.
   IFS=';' read -r -a exts <<< "$extList"
 
   # Build the find command parameters dynamically.
-  local -a find_args=(.)
+  local -a find_args=()
+  find_args=(.)
   find_args+=(-type f)
 
   # Begin the grouped file extension tests.
@@ -136,7 +137,8 @@ mysed() {
 
 rpt() {
   # usage text
-  local usage="Usage: rpt <find_text> <replace_text> <ext1;ext2;...> [exclude1;exclude2;...]
+  local usage
+  usage="Usage: rpt <find_text> <replace_text> <ext1;ext2;...> [exclude1;exclude2;...]
 
   Quickly find-and-replace across multiple file extensions.
 
@@ -166,15 +168,16 @@ rpt() {
     return 1
   fi
 
-  local find_text="$1"
-  local replace_text="$2"
-  local ext_list="$3"
-  local exclude_list="${4:-}"
-  local ext file
+  local find_text replace_text ext_list exclude_list ext file
   local -a excludes exts
+  find_text="$1"
+  replace_text="$2"
+  ext_list="$3"
+  exclude_list="${4:-}"
 
   # build exclude regex if provided
-  local exclude_regex=""
+  local exclude_regex
+  exclude_regex=""
   if [[ -n "$exclude_list" ]]; then
     IFS=';' read -ra excludes <<< "$exclude_list"
     exclude_regex=$(printf "%s|" "${excludes[@]}")
@@ -204,7 +207,8 @@ rpt() {
 # Rewrites ${name} as $name only where the next character cannot extend the name, so
 # ${name}_suffix, ${10} and every other brace are left untouched.
 rm_curly() {
-    local file status=0
+    local file status
+    status=0
 
     for file in "$@"; do
         if [[ -f "$file" ]]; then
@@ -224,8 +228,10 @@ rm_curly() {
 # Usage: bvar [FILE]
 # Shows the effect of rewriting $name and $1 as ${name} and ${1}, then optionally applies it.
 bvar() {
-    local choice fname="${1-}"
-    local -a expressions=(-e "s/\\\$([A-Za-z_][A-Za-z0-9_]*)/\${\\1}/g" -e "s/\\\$([0-9])/\${\\1}/g")
+    local choice fname
+    local -a expressions=()
+    fname="${1-}"
+    expressions=(-e "s/\\\$([A-Za-z_][A-Za-z0-9_]*)/\${\\1}/g" -e "s/\\\$([0-9])/\${\\1}/g")
 
     if [[ -z "$fname" ]]; then
         read -r -p "Please enter the file path: " fname || return 1
@@ -269,10 +275,10 @@ ripgrep() {
   fi
 
   # --- 2. Build Arguments ---
-  local search_term="$1"
-  local exclude_types_string="$2"
-  local rg_args=()
-  local type
+  local search_term exclude_types_string type
+  local -a rg_args=()
+  search_term="$1"
+  exclude_types_string="$2"
 
   # If an exclude string is provided, process it
   if [[ -n "$exclude_types_string" ]]; then
@@ -398,9 +404,10 @@ alias rgs='ripgrep_search'
 # Search for string in files
 findtext() {
   # Initialize flag variables and the search pattern
-  local whole_word=0
-  local case_exact=0
-  local pattern=""
+  local whole_word case_exact pattern
+  whole_word=0
+  case_exact=0
+  pattern=""
 
   # Iterate over all arguments
   for arg in "$@"; do
@@ -442,7 +449,8 @@ findtext() {
   # Set up the basic grep arguments.
   # -rn: search recursively and show line numbers.
   # --color=always: highlight matches.
-  local args=( "-rn" "--color=always" )
+  local -a args=()
+  args=( "-rn" "--color=always" )
 
   # By default, search is case-insensitive unless a case-exact flag is given.
   if [[ $case_exact -eq 0 ]]; then
@@ -456,7 +464,8 @@ findtext() {
 
   local ext exts
   # Specify file extensions to search: ts, tsx, and js.
-  local ext_list="ts;tsx;js;py"
+  local ext_list
+  ext_list="ts;tsx;js;py"
   IFS=';' read -ra exts <<< "$ext_list"
   for ext in "${exts[@]}"; do
     args+=( "--include=*.$ext" )
@@ -472,7 +481,8 @@ findtext() {
 
 # Recursively search for a string, with optional extension filter and path exclusion
 sst() {
-  local usage="Usage: sst [--case] <search_pattern> \
+  local usage
+  usage="Usage: sst [--case] <search_pattern> \
 [avoid_patterns separated by ';'] \
 [extensions separated by ';'] \
 [exclude_patterns separated by ';']
@@ -495,7 +505,8 @@ Arguments:
   fi
 
   # Case flag?
-  local case_sensitive=false
+  local case_sensitive
+  case_sensitive=false
   if [[ "$1" == "--case" ]]; then
     case_sensitive=true
     shift
@@ -507,13 +518,15 @@ Arguments:
     return 1
   fi
 
-  local pattern="$1"; shift
-  local avoid_str="$1"; shift || true
-  local extensions="$1"; shift || true
-  local exclude_str="$1"; shift || true
+  local pattern avoid_str extensions exclude_str
+  pattern="$1"; shift
+  avoid_str="$1"; shift || true
+  extensions="$1"; shift || true
+  exclude_str="$1"; shift || true
 
   # Build grep args
-  local args=( -rn --color=always )
+  local -a args=()
+  args=( -rn --color=always )
 
   # default to case-insensitive unless --case passed
   if ! $case_sensitive; then
@@ -542,7 +555,8 @@ Arguments:
   # Run grep, then drop any lines containing avoid_patterns
   if [[ -n "$avoid_str" ]]; then
     IFS=';' read -ra avoids <<< "$avoid_str"
-    local vopts=( -vF )
+    local -a vopts=()
+    vopts=( -vF )
     for a in "${avoids[@]}"; do
       vopts+=( -e "$a" )
     done
@@ -553,7 +567,8 @@ Arguments:
 }
 
 find_any() {
-  local dirs=(./src/frontend ./src/backend)
+  local -a dirs=()
+  dirs=(./src/frontend ./src/backend)
   # 1) find standalone "any" in TS/TSX
   # 2) feed into awk for filtering and colouring
   grep -RIn --color=never '\bany\b' "${dirs[@]}" --exclude-dir=node_modules --include='*.ts' --include='*.tsx' | awk -F: '
@@ -587,7 +602,13 @@ greps() {
     # Terminal colors (help and error messages only; grep colors its own output)
     # --------------------------------------------------------------------------
 
-    local orange='' cyan='' green='' red='' reset='' error_reset=''
+    local orange cyan green red reset error_reset
+    orange=''
+    cyan=''
+    green=''
+    red=''
+    reset=''
+    error_reset=''
 
     if [[ ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]]; then
         if [[ -t 1 ]]; then
@@ -604,17 +625,19 @@ greps() {
     fi
 
     # Error prefix; messages are printed with: printf '%s ...\n' "$err" ... >&2
-    local err="${red}Error:${error_reset}"
+    local err
+    err="${red}Error:${error_reset}"
 
     # --------------------------------------------------------------------------
     # Default configuration
     # --------------------------------------------------------------------------
 
-    local arg glob item option search_dir suffix value
-    local added case_sensitive fast has_inline show_help
-    local match_mode='' output_mode='' pattern=''
-    local -a grep_args=() fast_dirs=() items=()
-    local -a positional=() exclude_dirs=()
+    local arg glob item option search_dir suffix value added case_sensitive fast has_inline
+    local show_help match_mode output_mode pattern
+    local -a grep_args=() fast_dirs=() items=() positional=() exclude_dirs=()
+    match_mode=''
+    output_mode=''
+    pattern=''
     added=0
     case_sensitive=0
     fast=0

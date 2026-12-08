@@ -38,9 +38,10 @@ sys_info() {
 
     # Hardware info
     echo "HARDWARE:"
-    local cpu_model=$(grep "model name" /proc/cpuinfo | head -1 | cut -d: -f2 | xargs)
-    local cpu_cores=$(nproc)
-    local total_mem=$(free -h | awk 'NR==2{print $2}')
+    local cpu_model cpu_cores total_mem
+    cpu_model=$(grep "model name" /proc/cpuinfo | head -1 | cut -d: -f2 | xargs)
+    cpu_cores=$(nproc)
+    total_mem=$(free -h | awk 'NR==2{print $2}')
     echo "  CPU: $cpu_model ($cpu_cores cores)"
     echo "  Memory: $total_mem"
     echo
@@ -64,8 +65,9 @@ sys_info() {
 
     # Process count
     echo "PROCESSES:"
-    local total_processes=$(ps aux | wc -l)
-    local running_processes=$(ps aux | grep -c " R ")
+    local total_processes running_processes
+    total_processes=$(ps aux | wc -l)
+    running_processes=$(ps -eo stat= | grep -c '^R')
     echo "  Total: $total_processes"
     echo "  Running: $running_processes"
 }
@@ -74,7 +76,8 @@ alias sysinfo='sys_info'
 
 # Real-time system monitoring dashboard
 sys_monitor() {
-    local refresh_rate="${1:-2}"
+    local refresh_rate
+    refresh_rate="${1:-2}"
 
     while true; do
         clear
@@ -119,7 +122,9 @@ sys_monitor() {
 }
 
 nvme_temp() {
-    local device found=false status=0
+    local device found status
+    found=false
+    status=0
 
     for device in /dev/nvme*n1; do
         [[ -b "$device" ]] || continue
@@ -177,8 +182,9 @@ chostname() {
 
 # Analyze system logs
 analyze_logs() {
-    local log_file="${1:-/var/log/syslog}"
-    local lines="${2:-100}"
+    local log_file lines
+    log_file="${1:-/var/log/syslog}"
+    lines="${2:-100}"
 
     echo "Log Analysis: $log_file"
     echo "=========================="
@@ -219,7 +225,8 @@ analyze_logs() {
 
 # Succeeds when UNIT names an installed unit file; a bare name means NAME.service.
 _unit_exists() {
-    local unit="$1"
+    local unit
+    unit="$1"
     [[ "$unit" == *.* ]] || unit+=".service"
     [[ -n $(systemctl list-unit-files --no-legend -- "$unit" 2>/dev/null) ]]
 }
@@ -235,7 +242,8 @@ find_service() {
         return 1
     fi
     # Use '|' as an OR operator for grep to find any of the keywords
-    local IFS='|'
+    local IFS
+    IFS='|'
     systemctl list-units --type=service --all | grep -E --color=always "$*"
 }
 
@@ -271,11 +279,12 @@ _start_service_usage() {
 # Starts and optionally enables one or more systemd services.
 # Usage: start_service [-s] [-e] [-h] service1.service [service2.service ...]
 start_service() {
-    local start=false opt service
-    local enable=false
-    local show_help=false
-    local error_occurred=false
-    local OPTIND=1
+    local start opt service enable show_help error_occurred OPTIND
+    start=false
+    enable=false
+    show_help=false
+    error_occurred=false
+    OPTIND=1
 
     # --- Argument Parsing ---
     while getopts ":seh" opt; do
@@ -312,9 +321,10 @@ start_service() {
         return 1
     fi
 
-    local started_count=0
-    local enabled_count=0
-    local services_processed=0
+    local started_count enabled_count services_processed
+    started_count=0
+    enabled_count=0
+    services_processed=0
 
     # --- Service Processing Loop ---
     for service in "$@"; do
@@ -381,9 +391,10 @@ start_service() {
 # Stops and optionally disables one or more systemd services.
 # Usage: kill_service [-d] service1.service [service2.service ...]
 kill_service() {
-    local disable=false opt service
-    local error_occurred=false
-    local OPTIND=1
+    local disable opt service error_occurred OPTIND
+    disable=false
+    error_occurred=false
+    OPTIND=1
 
     # --- Argument Parsing ---
     while getopts "d" opt; do
@@ -404,9 +415,10 @@ kill_service() {
         return 1
     fi
 
-    local stopped_count=0
-    local disabled_count=0
-    local services_processed=0
+    local stopped_count disabled_count services_processed
+    stopped_count=0
+    disabled_count=0
+    services_processed=0
 
     # --- Service Processing Loop ---
     for service in "$@"; do

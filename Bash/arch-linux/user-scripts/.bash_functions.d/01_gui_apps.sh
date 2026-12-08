@@ -33,7 +33,8 @@ gteds() {
 
 # Usage: gch [URL]
 gch() {
-    local url="${1-}"
+    local url
+    url="${1-}"
     if [[ -z "$url" ]]; then
         read -r -p "Enter a URL: " url || return 1
     fi
@@ -42,8 +43,8 @@ gch() {
 
 # Open a browser and search the string passed to the function
 www() {
-    local browser input url
-    local url_regex='^(https?://)?[a-z0-9]+([.-][a-z0-9]+)*\.[a-z]{2,63}(:[0-9]{1,5})?(/.*)?$'
+    local browser input url url_regex
+    url_regex='^(https?://)?[a-z0-9]+([.-][a-z0-9]+)*\.[a-z]{2,63}(:[0-9]{1,5})?(/.*)?$'
 
     if (($# == 0)); then
         echo "Usage: www <url or keywords>"
@@ -87,7 +88,8 @@ nopen() {
 
 # Restart Nautilus for this user and reopen the current directory.
 tkan() {
-    local parent_dir=$PWD
+    local parent_dir
+    parent_dir=$PWD
     nautilus -q &>/dev/null
     sleep 1
     nohup nautilus -w "$parent_dir" &>/dev/null &
@@ -104,7 +106,8 @@ rftn() {
 }
 
 update_icons() {
-    local pkg pkgs
+    local pkg
+    local -a pkgs=()
     pkgs=(gtk-update-icon-cache hicolor-icon-theme)
     for pkg in "${pkgs[@]}"; do
         if ! pacman -Qi "$pkg" &>/dev/null; then

@@ -2,7 +2,8 @@
 # Line format: YYYY-MM-DD<TAB>days of warning<TAB>message. Delete a line once it's handled.
 # REMINDERS_FILE overrides the path (used for testing).
 _reminders_show() {
-    local file="${REMINDERS_FILE:-$HOME/.config/reminders.tsv}" due lead msg due_s now_s days
+    local file due lead msg due_s now_s days
+    file="${REMINDERS_FILE:-$HOME/.config/reminders.tsv}"
     [[ -r $file ]] || return 0
     now_s=$(date -d 'today 00:00' +%s)
     while IFS=$'\t' read -r due lead msg; do

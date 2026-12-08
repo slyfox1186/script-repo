@@ -11,8 +11,9 @@
 
 # Helper function to show category
 _show_category() {
-    local category="$1"
-    local bash_func_dir="$HOME/.bash_functions.d"
+    local category bash_func_dir
+    category="$1"
+    bash_func_dir="$HOME/.bash_functions.d"
 
     # Find the file matching the category
     local _nullglob_state
@@ -26,7 +27,8 @@ _show_category() {
             echo
 
             while IFS= read -r func_name; do
-                local desc="${func_descriptions[$func_name]:-Function: $func_name}"
+                local desc
+                desc="${func_descriptions[$func_name]:-Function: $func_name}"
                 printf "  %-20s %s\n" "$func_name" "$desc"
             done < <(grep -oP '^(?:function\s+)?\s*[\w-]+\s*\(\)' "$script" | sed -E 's/^(function[[:space:]]+)?\s*([a-zA-Z0-9_-]+)\s*\(\)/\2/' | sort)
 
@@ -41,9 +43,10 @@ _show_category() {
 
 # Helper function to search functions
 _search_functions() {
-    local search_term="$1"
-    local bash_func_dir="$HOME/.bash_functions.d"
-    local found=0
+    local search_term bash_func_dir found
+    search_term="$1"
+    bash_func_dir="$HOME/.bash_functions.d"
+    found=0
 
     local _nullglob_state
     _nullglob_state=$(shopt -p nullglob)
@@ -55,7 +58,8 @@ _search_functions() {
         # Search function names
         while IFS= read -r func_name; do
             if [[ "$func_name" =~ $search_term ]]; then
-                local desc="${func_descriptions[$func_name]:-Function in $filename}"
+                local desc
+                desc="${func_descriptions[$func_name]:-Function in $filename}"
                 printf "  %-20s %s\n" "$func_name" "$desc"
                 ((found++))
             fi
@@ -68,7 +72,8 @@ _search_functions() {
                     local func_body
                     func_body=$(sed -n "/^$func_name()/,/^}/p" "$script" 2>/dev/null)
                     if [[ "$func_body" =~ $search_term ]]; then
-                        local desc="${func_descriptions[$func_name]:-Contains '$search_term' in $filename}"
+                        local desc
+                        desc="${func_descriptions[$func_name]:-Contains '$search_term' in $filename}"
                         printf "  %-20s %s\n" "$func_name" "$desc"
                         ((found++))
                     fi
@@ -88,11 +93,10 @@ _search_functions() {
 
 # Enhanced function listing with categories, search, and better UX
 func_help() {
-    local search_term="$1"
-    local show_category="$2"
-    local show_definitions=""
-    local -A categories
-    local -A func_descriptions
+    local search_term show_category
+    local -A categories func_descriptions
+    search_term="$1"
+    show_category="$2"
 
     # Function categories and descriptions
     categories=(
@@ -224,11 +228,6 @@ func_help() {
         return 0
     fi
 
-    # Parse arguments
-    case "$1" in
-        -d|--definitions) show_definitions="true"; shift ;;
-    esac
-
     # Header
     echo "Bash Function Library"
     echo "========================"
@@ -254,7 +253,8 @@ func_help() {
     echo "All Functions by Category"
     echo "----------------------------"
 
-    local bash_func_dir="$HOME/.bash_functions.d"
+    local bash_func_dir
+    bash_func_dir="$HOME/.bash_functions.d"
     [[ ! -d "$bash_func_dir" ]] && { echo "Bash functions directory not found"; return 1; }
 
     local _nullglob_state
@@ -263,7 +263,8 @@ func_help() {
     for script in "$bash_func_dir"/*.sh; do
         local filename
         filename=$(basename "$script")
-        local category="${categories[$filename]:-Unknown Category}"
+        local category
+        category="${categories[$filename]:-Unknown Category}"
 
         echo
         echo "$category ($filename)"
@@ -271,7 +272,8 @@ func_help() {
 
         # Extract function names and show with descriptions
         while IFS= read -r func_name; do
-            local desc="${func_descriptions[$func_name]:-Function: $func_name}"
+            local desc
+            desc="${func_descriptions[$func_name]:-Function: $func_name}"
             printf "  %-20s %s\n" "$func_name" "$desc"
         done < <(grep -oP '^(?:function\s+)?\s*[\w-]+\s*\(\)' "$script" | sed -E 's/^(function[[:space:]]+)?\s*([a-zA-Z0-9_-]+)\s*\(\)/\2/' | sort)
     done
@@ -298,7 +300,8 @@ alias list_loaded_functions='func_list'
 
 # Quick function search
 func_search() {
-    local search_term="$1"
+    local search_term
+    search_term="$1"
     [[ -z "$search_term" ]] && { echo "Usage: func_search <search_term>"; return 1; }
 
     func_help "$search_term"
@@ -306,7 +309,8 @@ func_search() {
 
 # Function to show detailed information about a specific function
 func_info() {
-    local func_name="$1"
+    local func_name
+    func_name="$1"
     [[ -z "$func_name" ]] && { echo "Usage: func_info <function_name>"; return 1; }
 
     # Check if function exists
@@ -320,8 +324,9 @@ func_info() {
     echo
 
     # Find the source file
-    local bash_func_dir="$HOME/.bash_functions.d"
-    local source_file=""
+    local bash_func_dir source_file
+    bash_func_dir="$HOME/.bash_functions.d"
+    source_file=""
 
     local _nullglob_state
     _nullglob_state=$(shopt -p nullglob)
@@ -346,7 +351,8 @@ func_info() {
         echo
 
         # Show description if available
-        local desc="${func_descriptions[$func_name]}"
+        local desc
+        desc="${func_descriptions[$func_name]}"
         if [[ -n "$desc" ]]; then
             echo "Description: $desc"
         fi
@@ -364,11 +370,13 @@ func_stats() {
     echo "==================================="
     echo
 
-    local bash_func_dir="$HOME/.bash_functions.d"
-    local total_files=0
-    local total_functions=0
+    local bash_func_dir total_files total_functions
+    bash_func_dir="$HOME/.bash_functions.d"
+    total_files=0
+    total_functions=0
     # Declare local associative array so non-numeric filename keys work in this scope
-    local -A stats_categories=(
+    local -A stats_categories=()
+    stats_categories=(
         ["01_gui_apps.sh"]="GUI Applications"
         ["02_filesystem.sh"]="File System"
         ["03_text_processing.sh"]="Text Processing"
@@ -396,7 +404,8 @@ func_stats() {
 
         local filename
         filename=$(basename "$script")
-        local category="${stats_categories[$filename]:-Unknown}"
+        local category
+        category="${stats_categories[$filename]:-Unknown}"
         printf "  %-30s %2d functions\n" "$category" "$func_count"
     done
     eval "$_nullglob_state"
@@ -412,7 +421,8 @@ func_stats() {
 
 # Show functions by category
 func_cat() {
-    local category="$1"
+    local category
+    category="$1"
     [[ -z "$category" ]] && { echo "Usage: func_cat <category>"; return 1; }
 
     func_help "" "$category"
@@ -425,7 +435,8 @@ func_cat() {
 
 sbrc() {
     # Sourcing ~/.bashrc can cd to $HOME, so put the cwd back afterwards.
-    local _pwd="$PWD"
+    local _pwd
+    _pwd="$PWD"
     source "$HOME/.bashrc"
     [[ "$PWD" != "$_pwd" && -d "$_pwd" ]] && { cd "$_pwd" || return; }
     clear; ls -1AhFv --color --group-directories-first
@@ -518,28 +529,36 @@ st() {
 # Add this to ~/.bashrc or ~/.bash_aliases, then run `source ~/.bashrc`
 gettime() {
   # Color setup
-  local CYAN=$(tput setaf 6) RESET=$(tput sgr0)
+  local CYAN RESET
+  CYAN=$(tput setaf 6)
+  RESET=$(tput sgr0)
 
   # Time & date
-  local local_time=$(date +"%H:%M:%S")
-  local date_full=$(date +"%A, %d %B %Y")
-  local utc_time=$(date -u +"%H:%M:%S")
-  local epoch=$(date +%s)
+  local local_time date_full utc_time epoch
+  local_time=$(date +"%H:%M:%S")
+  date_full=$(date +"%A, %d %B %Y")
+  utc_time=$(date -u +"%H:%M:%S")
+  epoch=$(date +%s)
 
   # Day-of-year and ISO week
-  local day_year=$(date +"%j")
-  local week_num=$(date +"%V")
+  local day_year week_num
+  day_year=$(date +"%j")
+  week_num=$(date +"%V")
 
   # Timezone detection
   if command -v timedatectl &>/dev/null; then
-    local tz_name=$(timedatectl show -p Timezone --value)
+    local tz_name
+    tz_name=$(timedatectl show -p Timezone --value)
   else
-    local tz_name=$(date +"%Z")
+    local tz_name
+    tz_name=$(date +"%Z")
   fi
-  local tz_offset=$(date +"%:::z")
+  local tz_offset
+  tz_offset=$(date +"%:::z")
 
   # Uptime
-  local up=$(uptime -p | sed 's/up //')
+  local up
+  up=$(uptime -p | sed 's/up //')
 
   # Output
   echo -e "${CYAN}Local Time:${RESET}    ${local_time}"
@@ -561,7 +580,9 @@ alias ti='gettime'
 # ==============================================================================
 
 aie() {
-    local arg1="$1" arg2="$2"
+    local arg1 arg2
+    arg1="$1"
+    arg2="$2"
 
     [[ ! -f $HOME/custom-scripts/instructions-existing.sh ]] && {
         echo "Please create or install the bash script: $HOME/custom-scripts/instructions-existing.sh"
@@ -649,10 +670,10 @@ rdvc() {
         return 1
     fi
 
-    local total_upvotes="${args["total_upvotes"]}"
-    local upvote_percentage="${args["upvote_percentage"]}"
-    local downvotes i lower_limit next_lower_limit next_lower_limit_adjusted
-    local total_votes total_votes_rounded upvote_percentage_decimal
+    local total_upvotes upvote_percentage downvotes i lower_limit next_lower_limit
+    local next_lower_limit_adjusted total_votes total_votes_rounded upvote_percentage_decimal
+    total_upvotes="${args["total_upvotes"]}"
+    upvote_percentage="${args["upvote_percentage"]}"
 
     upvote_percentage_decimal=$(bc <<< "scale=4; $upvote_percentage / 100")
     total_votes=$(bc <<< "scale=2; $total_upvotes / $upvote_percentage_decimal")
@@ -714,7 +735,8 @@ perf_snapshot() {
 }
 
 watch_log() {
-    local log_file="${1:-/var/log/syslog}"
+    local log_file
+    log_file="${1:-/var/log/syslog}"
 
     if [[ ! -f "$log_file" ]]; then
         echo "Log file not found: $log_file"

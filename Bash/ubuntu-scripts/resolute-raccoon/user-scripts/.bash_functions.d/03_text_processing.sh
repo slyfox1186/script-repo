@@ -810,10 +810,9 @@ greps() {
     # Default configuration
     # --------------------------------------------------------------------------
 
-    local added arg case_sensitive fast glob has_inline item
-    local match_mode option output_mode pattern search_dir show_help suffix value
-    local -a grep_args=() fast_dirs=() items=()
-    local -a positional=() exclude_dirs=()
+    local added arg case_sensitive fast glob has_inline item match_mode option output_mode pattern
+    local search_dir show_help suffix value
+    local -a grep_args=() fast_dirs=() items=() positional=() exclude_dirs=()
     added=0
     case_sensitive=0
     fast=0
@@ -1176,18 +1175,13 @@ greps() {
 
 # View files with syntax highlighting using Ubuntu's batcat.
 bat() {
-    local executable
-
-    if executable=$(type -P batcat); then
-        "$executable" "$@"
-    elif executable=$(type -P bat); then
-        "$executable" "$@"
-    else
+    if ! type -P batcat &>/dev/null; then
         echo "Installing batcat now."
-        sudo apt update && sudo apt -y install bat
+        sudo apt update
+        sudo apt -y install batcat
     fi
+
+    command batcat "$@"
 }
 
-batn() {
-    bat -n "$@"
-}
+batn() { batcat -n "$@"; }

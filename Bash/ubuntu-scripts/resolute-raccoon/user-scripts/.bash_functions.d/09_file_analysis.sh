@@ -10,7 +10,8 @@
 # ==============================================================================
 
 big_file() (
-    local count="${1:-20}"
+    local count
+    count="${1:-20}"
 
     [[ "$count" =~ ^[1-9][0-9]*$ ]] || {
         printf 'Usage: big_file [POSITIVE_COUNT]\n' >&2
@@ -21,7 +22,8 @@ big_file() (
 )
 
 big_files() {
-    local count="${1-}"
+    local count
+    count="${1-}"
     if [[ -z "$count" ]]; then
         read -r -p 'Number of results: ' count || return 1
     fi
@@ -41,7 +43,8 @@ big_files() {
 # Usage: large_files [EXTENSION]
 # Lists every file with EXTENSION under the current folder, largest first, with full paths.
 large_files() {
-    local choice="${1-}"
+    local choice
+    choice="${1-}"
 
     if [[ -z "$choice" ]]; then
         read -r -p "Enter the file extension to search for (without a dot): " choice || return 1
@@ -61,10 +64,11 @@ large_files() {
 # A unified function to find large files or directories with flexible options.
 # Replaces big_files, big_file, big_vids, big_img, jpgsize, large_files.
 find_large() {
-    local count=10
-    local min_size=""
-    local type_filter=""
-    local search_mode="file" # 'file' or 'dir'
+    local count min_size type_filter search_mode
+    count=10
+    min_size=""
+    type_filter=""
+    search_mode="file" # 'file' or 'dir'
 
     # Simple and portable argument parsing
     while [[ "$#" -gt 0 ]]; do
@@ -94,7 +98,8 @@ find_large() {
         du -h -d 1 . 2>/dev/null | sort -hr | head -n "${count}"
     else
         echo "Searching for files..."
-        local -a find_cmd=(find . -type f)
+        local -a find_cmd=()
+        find_cmd=(find . -type f)
         [[ -n "$type_filter" ]] && find_cmd+=(-name "*.${type_filter}")
         [[ -n "$min_size" ]] && find_cmd+=(-size "+${min_size}")
 
@@ -119,11 +124,17 @@ find_large() {
 # files passed via -f/--file or as positional arguments. Unlike find_large
 # (which searches), this operates only on the files you hand it.
 file_size() {
-    local ascending=0 no_sort=0 top_n=0
-    local show_words=0 show_chars=0 show_bytes=0
-    local no_blanks=0 no_total=0 quiet=0
-    local -a files=()
-    local -a _split
+    local ascending no_sort top_n show_words show_chars show_bytes no_blanks no_total quiet
+    local -a files=() _split
+    ascending=0
+    no_sort=0
+    top_n=0
+    show_words=0
+    show_chars=0
+    show_bytes=0
+    no_blanks=0
+    no_total=0
+    quiet=0
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -210,8 +221,8 @@ EOF
     fi
 
     # Validate input: skip non-existent / unreadable / directory entries.
-    local -a valid=()
     local f
+    local -a valid=()
     for f in "${files[@]}"; do
         if [[ ! -e "$f" ]]; then
             echo "file_size: skipping (not found): $f" >&2
@@ -230,9 +241,12 @@ EOF
     fi
 
     # Collect metrics into TSV rows: lines<TAB>words<TAB>chars<TAB>bytes<TAB>path
+    local lines words chars bytes total_lines total_words total_chars total_bytes
     local -a rows=()
-    local lines words chars bytes
-    local total_lines=0 total_words=0 total_chars=0 total_bytes=0
+    total_lines=0
+    total_words=0
+    total_chars=0
+    total_bytes=0
     for f in "${valid[@]}"; do
         if (( no_blanks )); then
             # grep -c always prints a count; exit 1 when zero matches is fine.
@@ -261,7 +275,8 @@ EOF
     if (( no_sort )); then
         sorted=$(printf '%s\n' "${rows[@]}")
     else
-        local sort_flag="-rn"
+        local sort_flag
+        sort_flag="-rn"
         (( ascending )) && sort_flag="-n"
         sorted=$(printf '%s\n' "${rows[@]}" | sort -t$'\t' -k1,1 "$sort_flag")
     fi
@@ -279,7 +294,8 @@ EOF
 
     # Pretty table. Columns: LINES [WORDS] [CHARS] [BYTES] FILE
     {
-        local hdr="LINES"
+        local hdr
+        hdr="LINES"
         (( show_words )) && hdr+=$'\t'"WORDS"
         (( show_chars )) && hdr+=$'\t'"CHARS"
         (( show_bytes )) && hdr+=$'\t'"BYTES"
@@ -297,7 +313,8 @@ EOF
             }'
 
         if (( ! no_total )) && (( ${#valid[@]} > 1 )); then
-            local trow="$total_lines"
+            local trow
+            trow="$total_lines"
             (( show_words )) && trow+=$'\t'"$total_words"
             (( show_chars )) && trow+=$'\t'"$total_chars"
             (( show_bytes )) && trow+=$'\t'"$total_bytes"
@@ -311,10 +328,16 @@ EOF
 # When stderr is a terminal, a progress bar shows percent done, elapsed time and time left.
 # A first pass counts entries without reading their metadata so that the bar has an end.
 dsize() (
-    local recurse=0 show=0 cols=${COLUMNS:-80} path abs status=0 errors skipped entries began
-    local opt value kib min_kib='' max_kib=''
+    local recurse show cols path abs status errors skipped entries began opt value kib min_kib
+    local max_kib usage
     local -a paths=()
-    local usage='Usage: dsize [-r] [-min SIZE] [-max SIZE] [PATH...]
+    recurse=0
+    show=0
+    cols=${COLUMNS:-80}
+    status=0
+    min_kib=''
+    max_kib=''
+    usage='Usage: dsize [-r] [-min SIZE] [-max SIZE] [PATH...]
   Show the total size of each PATH (default: current directory) with its full path.
   -r         List every file beneath PATH, recursively, with full paths, largest first.
   -min SIZE  List only files of at least SIZE (implies -r).
@@ -324,7 +347,8 @@ dsize() (
 
     # Prints SIZE in KiB, the unit find reports disk usage in.
     size_kib() {
-        local re='^([0-9]+([.][0-9]*)?|[.][0-9]+)[[:space:]]*([kmgtpe]?)(i?b)?$' power
+        local re power
+        re='^([0-9]+([.][0-9]*)?|[.][0-9]+)[[:space:]]*([kmgtpe]?)(i?b)?$'
         [[ ${1,,} =~ $re ]] || return 1
         [[ -z ${BASH_REMATCH[3]} && ${BASH_REMATCH[4]} == ib ]] && return 1
         case ${BASH_REMATCH[3]} in
@@ -334,7 +358,8 @@ dsize() (
         gawk -v n="${BASH_REMATCH[1]}" -v p="$power" 'BEGIN { printf "%.6f\n", n * 1024 ^ (p - 1) }'
     }
 
-    local awk_lib='@load "time"
+    local awk_lib count_awk
+    awk_lib='@load "time"
 function clock(s) {
     s = int(s)
     return s >= 3600 ? sprintf("%d:%02d:%02d", s / 3600, s % 3600 / 60, s % 60) : sprintf("%d:%02d", s / 60, s % 60)
@@ -344,13 +369,14 @@ function show_line(text) { printf "\r\033[K%s", substr(text, 1, cols - 1) > "/de
 function due(  now) { now = gettimeofday(); if (now - last < 0.1) return 0; last = now; return 1 }
 BEGIN { start = gettimeofday() }
 '
-    local count_awk='
+    count_awk='
 show && NR % 1024 == 0 && due() { show_line(sprintf("Counting entries... %\047d  %s", NR, clock(gettimeofday() - start))) }
 END { printf "%d %.6f\n", NR, start }
 '
     # Input: type, link count, device:inode, KiB used, path. Output records sort with the
     # total (kind 0) first, then files (kind 1) largest first.
-    local scan_awk='
+    local scan_awk
+    scan_awk='
 function repeat(c, n,  s) { s = ""; while (n-- > 0) s = s c; return s }
 function bar(  width, fill, elapsed, left) {
     if (NR > entries) entries = NR
@@ -380,7 +406,8 @@ BEGIN {
 }
 '
     # Rounds like du -h: up, with one decimal below 10.
-    local format_awk='
+    local format_awk
+    format_awk='
 function ceil(x) { return x == int(x) ? x : int(x) + 1 }
 function human(kb,  v, i) {
     if (kb == 0) return "0"
@@ -484,7 +511,8 @@ BEGIN {
 # ==============================================================================
 
 _jpg_files_over_size() {
-    local size="$1"
+    local size
+    size="$1"
     [[ "$size" =~ ^[0-9]+$ ]] || {
         printf 'Image size must be a nonnegative whole number of MiB.\n' >&2
         return 1
@@ -497,7 +525,8 @@ big_img() {
 }
 
 jpgsize() {
-    local size="${1-}"
+    local size
+    size="${1-}"
     if [[ -z "$size" ]]; then
         read -r -p 'Minimum image size (MiB): ' size || return 1
     fi
@@ -505,7 +534,8 @@ jpgsize() {
 }
 
 big_vids() {
-    local count="${1-}"
+    local count
+    count="${1-}"
     if [[ -z "$count" ]]; then
         read -r -p "Enter the max number of results: " count || return 1
         echo
