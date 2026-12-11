@@ -16,7 +16,10 @@ gnu_wget() {
 }
 
 gnu_link_dir() {
-    local source_dir="$1" destination="$2" pattern="${3:-*}" file target
+    local source_dir destination pattern file target
+    source_dir=$1
+    destination=$2
+    pattern=${3:-*}
     [[ -d "$source_dir" ]] || return 0
     for file in "$source_dir"/*; do
         [[ -e "$file" || -L "$file" ]] || continue
@@ -31,7 +34,8 @@ gnu_link_dir() {
 }
 
 gnu_new_workdir() {
-    local base="${TMPDIR:-/tmp}"
+    local base
+    base=${TMPDIR:-/tmp}
     [[ "$base" == /* && -d "$base" ]] || { printf 'TMPDIR must be an existing absolute directory.\n' >&2; return 1; }
     mktemp -d -- "$base/${0##*/}.XXXXXX"
 }
@@ -92,8 +96,11 @@ log() {
 }
 
 show_dependency_progress() {
-    local current="$1" total="$2" package="$3"
-    local width=20 filled percent filled_bar empty_bar
+    local current total package width filled percent filled_bar empty_bar
+    current=$1
+    total=$2
+    package=$3
+    width=20
     [[ -t 1 ]] || return 0
     filled=$((current * width / total))
     percent=$((current * 100 / total))
@@ -113,8 +120,23 @@ fail() {
     exit 1
 }
 
+configure_pkg_config() {
+    local macros
+    local -a compiler=()
+    read -r -a compiler <<< "$CC $CFLAGS ${CPPFLAGS:-}"
+    macros=$("${compiler[@]}" -dM -E -include iconv.h -x c /dev/null) || return 1
+
+    # Bundled GLib checks libc first even when the compiler uses GNU's iconv.h.
+    if grep -Eq '^#define _LIBICONV_H([[:space:]]|$)' <<< "$macros"; then
+        set -- "$@" --with-libiconv=gnu
+    fi
+    "$@"
+}
+
 apply_pkg_config_c23_fix() {
-    local source_dir="$1" source_file="$1/glib/glib/goption.c"
+    local source_dir source_file
+    source_dir=$1
+    source_file="$source_dir/glib/glib/goption.c"
     [[ -f "$source_file" ]] || fail "Bundled GLib source is missing: $source_file"
 
     # Backport GNOME GLib 9e320e1c43a4770ed1532248fe5416eb0c618120 for C23.
@@ -151,7 +173,8 @@ PATCH
 
 apply_tar_libiconv_fix() {
     [[ "$version" == "1.35" ]] || return 0
-    local source_dir="$1" makefile_am makefile_in
+    local source_dir makefile_am makefile_in
+    source_dir=$1
     makefile_am="$source_dir/src/Makefile.am"
     makefile_in="$source_dir/src/Makefile.in"
     [[ -f "$makefile_am" && -f "$makefile_in" ]] || fail "The tar build makefiles are missing."
@@ -259,9 +282,8 @@ fi
 
 # Function to check and install required packages
 required_packages() {
-    local -a pkgs
-    local pkg prog extra
-    local -a additions
+    local pkg prog extra total current
+    local -a pkgs=() additions=() available_pkgs=()
     local -A seen=()
 
     read -r -a pkgs <<< "$MASTER_PKGS"
@@ -314,7 +336,7 @@ required_packages() {
     # Remove duplicate packages and sort alphabetically
     extra="${pkgs[*]}"
     read -r -a additions <<< "$extra"
-    local total current=0
+    current=0
     pkgs=()
     for pkg in "${additions[@]}"; do
         [[ -z ${seen[$pkg]:-} ]] || continue
@@ -323,7 +345,6 @@ required_packages() {
     done
 
     total="${#pkgs[@]}"
-    local -a available_pkgs=()
     for pkg in "${pkgs[@]}"; do
         current=$((current + 1))
         show_dependency_progress "$current" "$total" "$pkg"
@@ -370,7 +391,8 @@ get_latest_version_url() {
 }
 
 download_and_extract() {
-    local archive_url found=false
+    local archive_url found
+    found=false
 
     if [[ "$prog_name" == "pkg-config" ]]; then
         archive_url="https://pkgconfig.freedesktop.org/releases/pkg-config-$version.tar.gz"
@@ -424,7 +446,7 @@ configure_build() {
             ;;
         pkg-config)
             apply_pkg_config_c23_fix "$cwd/$archive_name"
-            ./configure CPPFLAGS="-isystem /usr/include${CPPFLAGS:+ $CPPFLAGS}" \
+            configure_pkg_config ./configure \
                         --prefix="$install_dir" --with-internal-glib --disable-nls || fail "Failed to execute: configure. Line: $LINENO"
             ;;
         sed)
@@ -464,7 +486,8 @@ create_soft_links() {
 }
 
 ld_linker_path() {
-    local ld_file="/etc/ld.so.conf.d/custom_libs.conf"
+    local ld_file
+    ld_file="/etc/ld.so.conf.d/custom_libs.conf"
     if [[ ! -f "$ld_file" ]]; then
         echo -e "$install_dir/lib" | sudo tee "$ld_file" >/dev/null
     else

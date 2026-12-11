@@ -11,7 +11,10 @@ gnu_curl() {
 }
 
 gnu_link_dir() {
-    local source_dir="$1" destination="$2" pattern="${3:-*}" file target
+    local source_dir destination pattern file target
+    source_dir=$1
+    destination=$2
+    pattern=${3:-*}
     [[ -d "$source_dir" ]] || return 0
     for file in "$source_dir"/*; do
         [[ -e "$file" || -L "$file" ]] || continue
@@ -26,7 +29,8 @@ gnu_link_dir() {
 }
 
 gnu_new_workdir() {
-    local base="${TMPDIR:-/tmp}"
+    local base
+    base=${TMPDIR:-/tmp}
     [[ "$base" == /* && -d "$base" ]] || { printf 'TMPDIR must be an existing absolute directory.\n' >&2; return 1; }
     mktemp -d -- "$base/${0##*/}.XXXXXX"
 }
@@ -56,8 +60,23 @@ fail() {
     exit 1
 }
 
+configure_pkg_config() {
+    local macros
+    local -a compiler=()
+    read -r -a compiler <<< "$CC $CFLAGS ${CPPFLAGS:-}"
+    macros=$("${compiler[@]}" -dM -E -include iconv.h -x c /dev/null) || return 1
+
+    # Bundled GLib checks libc first even when the compiler uses GNU's iconv.h.
+    if grep -Eq '^#define _LIBICONV_H([[:space:]]|$)' <<< "$macros"; then
+        set -- "$@" --with-libiconv=gnu
+    fi
+    "$@"
+}
+
 apply_pkg_config_c23_fix() {
-    local source_dir="$1" source_file="$1/glib/glib/goption.c"
+    local source_dir source_file
+    source_dir=$1
+    source_file="$source_dir/glib/glib/goption.c"
     [[ -f "$source_file" ]] || fail "Bundled GLib source is missing: $source_file"
 
     # Backport GNOME GLib 9e320e1c43a4770ed1532248fe5416eb0c618120 for C23.
@@ -123,7 +142,7 @@ dependencies=(
 
 # Function to check and install missing dependencies
 install_dependencies() {
-    local to_install=()
+    local -a to_install=()
     for dep in "${dependencies[@]}"; do
         if ! dpkg-query -W -f='${Status}' "$dep" 2>/dev/null | grep -q "ok installed"; then
             to_install+=("$dep")
@@ -154,7 +173,8 @@ cleanup() {
 
 # Main function to build pkg-config
 build_pkg_config() {
-    local archive_url="https://pkgconfig.freedesktop.org/releases/pkg-config-$version.tar.gz"
+    local archive_url
+    archive_url="https://pkgconfig.freedesktop.org/releases/pkg-config-$version.tar.gz"
 
     # Download and extract source
     cwd=$(gnu_new_workdir)
@@ -168,7 +188,7 @@ build_pkg_config() {
     # Build and install
 
     cd build || exit 1
-    ../configure CPPFLAGS="-isystem /usr/include${CPPFLAGS:+ $CPPFLAGS}" \
+    configure_pkg_config ../configure \
                  --prefix="$install_dir" \
                  --enable-indirect-deps \
                  --with-internal-glib \
