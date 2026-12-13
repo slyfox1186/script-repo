@@ -541,6 +541,24 @@ OPTION_GROUPS: tuple[tuple[str, tuple[Opt, ...]], ...] = (
                 dest="no_pgo",
             ),
             Opt(
+                ("--quick",),
+                "Build GCC once with the compiler your OS already has, then install it. By "
+                "default the script compiles GCC four times in a row so that the last copy can be "
+                "optimized with measurements of GCC at work (profile-guided optimization) and "
+                "with link-time optimization (LTO). Both make GCC itself run faster. --quick "
+                "passes --disable-bootstrap to configure and runs 'make all', one compile pass in "
+                "place of four, so the build ends much sooner and loads the CPU for a shorter "
+                "time. The installed GCC has the same languages, options and optimizations for "
+                "the programs you compile. In exchange, GCC itself runs slower every time you "
+                "compile with it, and GCC is never rebuilt by itself, a step the GCC install "
+                "guide suggests because it tests the new compiler more completely. The script "
+                "still compiles and runs its test programs with the new GCC. Adding --no-pgo "
+                "changes nothing, because --quick already leaves out profile-guided "
+                "optimization. Switching between --quick and a full build starts the build over, "
+                "because the two cannot resume each other.",
+                dest="quick",
+            ),
+            Opt(
                 ("--run-tests",),
                 "Run 'make -k check' before installing. Needs DejaGnu and Expect. Can add hours.",
                 dest="run_tests",
@@ -638,6 +656,7 @@ EXAMPLES = (
     ("--major 14-16", "Build GCC 14, 15 and 16 in order"),
     ("--gcc-version 16.2.0", "Build exactly GCC 16.2.0"),
     ("--resume", "Continue a matching build"),
+    ("--quick", "Build GCC once, without the self-rebuild"),
     ("--dry-run", "Preview the build plan"),
     ("--clean --dry-run", "Preview cleanup"),
 )
@@ -2699,6 +2718,7 @@ def build_plan(
     resources: Resources,
     portable: bool,
     pgo: bool,
+    quick: bool = False,
     multilib: bool = False,
     multiarch: bool = True,
     isl: bool = True,
@@ -2754,7 +2774,15 @@ def build_plan(
     make_vars: list[str] = []
     build_config: list[str] = []
     binutils = binutils_version(toolchain.ld_version)
-    if binutils is None or binutils < MIN_LTO_BINUTILS:
+    if quick:
+        # INSTALL/build.html: --disable-bootstrap turns off the 3-stage bootstrap, so the OS
+        # compiler builds GCC once and the bootstrap-only BUILD_CONFIG files do not apply.
+        args.append("--disable-bootstrap")
+        notes.append(
+            "--quick: the OS compiler builds GCC once (--disable-bootstrap, 'make all'). GCC "
+            "itself gets no profile-guided or link-time optimization and is not rebuilt by itself."
+        )
+    elif binutils is None or binutils < MIN_LTO_BINUTILS:
         found = (
             "an unknown binutils" if binutils is None else f"binutils {binutils[0]}.{binutils[1]}"
         )
@@ -2778,11 +2806,13 @@ def build_plan(
                 "Use --portable.",
             )
         args += ["--with-arch=native", "--with-tune=native"]
-        if (src / "config" / "bootstrap-native.mk").is_file():
-            build_config.append("bootstrap-native")
-        else:
-            # INSTALL/build.html: stage2+ compiler flags go into BOOT_CFLAGS (default -g -O2).
-            make_vars.append("BOOT_CFLAGS=-g -O2 -march=native -mtune=native")
+        # Both settings tune stage 2 and later, which a --quick build does not have.
+        if not quick:
+            if (src / "config" / "bootstrap-native.mk").is_file():
+                build_config.append("bootstrap-native")
+            else:
+                # INSTALL/build.html: stage2+ compiler flags go into BOOT_CFLAGS (default -g -O2).
+                make_vars.append("BOOT_CFLAGS=-g -O2 -march=native -mtune=native")
     else:
         notes.append(f"No CPU-specific tuning on {triplet}: only x86_64 tuning is validated.")
     if build_config:
@@ -2793,7 +2823,7 @@ def build_plan(
         prefix=prefix,
         languages=languages,
         configure_args=args,
-        make_target="profiledbootstrap" if pgo else "bootstrap",
+        make_target="all" if quick else "profiledbootstrap" if pgo else "bootstrap",
         make_vars=make_vars,
         jobs=resources.jobs,
         notes=notes,
@@ -4585,6 +4615,7 @@ class Session:
             resources=resources,
             portable=self.args.portable,
             pgo=not self.args.no_pgo,
+            quick=self.args.quick,
             multilib=self.args.multilib,
             multiarch=self.distro.family == "debian",
             isl=self.has_isl,
@@ -5121,6 +5152,7 @@ def validate_args(args: argparse.Namespace) -> None:
         "--portable": args.portable,
         "--multilib": args.multilib,
         "--no-pgo": args.no_pgo,
+        "--quick": args.quick,
         "--run-tests": args.run_tests,
         "--keep-cache": args.keep_cache,
         "--versioned-commands": args.versioned_commands,
