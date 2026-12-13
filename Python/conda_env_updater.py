@@ -46,6 +46,7 @@ from urllib.parse import unquote, urlsplit
 CACHE_ROOT = Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache"))) / "pip-updater"
 CACHE_FILE = str(CACHE_ROOT / "cache-v2.json")
 CACHE_VERSION = 2
+FILE_HOLD_VERSION = 2
 BACK_TO_ENV = "__BACK_TO_ENV__"
 QUIT = "__QUIT__"
 STALE_METADATA_SUFFIX = ".pip-updater-stale"
@@ -2626,6 +2627,7 @@ def _hold_cappers(hold, package, versions):
     installed = _installed_version(versions, package["name"])
     if (
         not isinstance(hold, dict)
+        or (hold.get("files") and hold["files"] != FILE_HOLD_VERSION)
         or hold.get("latest") != package["latest_version"]
         or hold.get("installed") != installed
     ):
@@ -3330,6 +3332,7 @@ def print_package_locations(prefix, inventory, *, details=False):
     """Report overlapping installations without importing the packages."""
     user_rows = get_user_site_inventory(prefix)
     matching = []
+    mismatches = []
     for row in user_rows:
         current = inventory.get(canonicalize_name(row["name"]))
         if not current or row["metadata_path"] == current["metadata_path"]:
@@ -3337,11 +3340,18 @@ def print_package_locations(prefix, inventory, *, details=False):
         if row["version"] == current["version"]:
             matching.append(row["name"])
         else:
-            announce(
-                "!",
-                f"{row['name']} {row['version']} in {row['location']} can hide "
-                f"version {current['version']} in {current['location']}.",
+            mismatches.append((row, current))
+    if mismatches:
+        announce("!", "Python can load these user-site packages before the environment copies.")
+        for row, current in mismatches:
+            print_labeled(
+                row["name"],
+                f"{row['version']} in {row['location']} vs {current['version']} in {current['location']}",
+                role="strong",
             )
+        announce(
+            "INFO", "The updater ignores the user site. PYTHONNOUSERSITE=1 does the same for applications."
+        )
     if matching:
         announce(
             "INFO",
@@ -3354,7 +3364,6 @@ def print_package_locations(prefix, inventory, *, details=False):
         ):
             for row in _by_name(rows):
                 print(f"    {label}  {row['name']} {row['version']}  {row['metadata_path']}")
-    if details:
         announce("INFO", "Updates and repairs target only the selected environment.")
 
 
@@ -4012,18 +4021,19 @@ def preflight_health(prefix, *, dry_run=False, repair=None, allow_missing_pip=Fa
     }
 
 
-def plan_signature(plan):
-    return sorted(
-        (
-            canonicalize_name(item["name"]),
-            item.get("current_version"),
-            item["version"],
-            item["sha256"],
-            bool(item["requested"]),
-            item.get("conda", ""),
-        )
-        for item in plan
+def _change_signature(item):
+    return (
+        canonicalize_name(item["name"]),
+        item.get("current_version"),
+        item["version"],
+        item["sha256"],
+        bool(item["requested"]),
+        item.get("conda", ""),
     )
+
+
+def plan_signature(plan):
+    return sorted(map(_change_signature, plan))
 
 
 def retained_environment_pins(inventory, targets):
@@ -5002,7 +5012,7 @@ def _report_holds(prefix, outcome, plan, installed, *, explain=True):
             )
         for name in ({wheel} | parents) & records.keys():
             record = records[name]
-            record["files"] = True
+            record["files"] = FILE_HOLD_VERSION
             record.setdefault("refused", []).append([wheel, version])
             for owner in owners:
                 if owner == name:
@@ -6539,18 +6549,20 @@ def apply_conda_moves(prefix, env_label, items):
 MAX_REMOVAL_PASSES = 3
 
 
-def resolve_update_plan(prefix, names, *, explain=True, refused=None):
+def resolve_update_plan(prefix, names, *, explain=True, refused=None, snapshot=None):
     """
     Resolve updates and repairs without changing packages. Recompute caps after each removal. A
-    Conda move runs separately and requires a fresh pip solve. The locked recheck keeps the same
-    wheel exclusions.
+    Conda move runs separately and requires a fresh pip solve. Automatic updates use the
+    installed inventory captured under the environment lock.
     """
     for name in names:
         if not SAFE_PROJECT_NAME.fullmatch(name):
             raise UpdaterError(f"Unsafe project name in selection: {name!r}")
 
-    inventory = _installed_inventory(prefix)
-    ownership = load_conda_ownership(prefix)
+    if snapshot is None:
+        inventory, ownership = _installed_inventory(prefix), load_conda_ownership(prefix)
+    else:
+        inventory, ownership = snapshot
     _check_selected_ownership(names, inventory, ownership, prefix)
     installed = InstalledRequirements.load(inventory, marker_environment(prefix), refused=refused)
     updatable = {
@@ -7078,22 +7090,23 @@ def declared_dependents(rows):
     return dependents
 
 
-def shared_file_report(prefix, plan):
+def shared_file_report(prefix, plan, *, inventory=None, shared_claims=None):
     """
     Group installed paths shared with owners outside the plan. Show hash matches and declared
     dependents before confirmation. Undeclared uses still preclude inferring that a package can be
     removed.
     """
     planned = {canonicalize_name(item["name"]) for item in plan}
-    rows = get_environment_inventory(prefix)
-    inventory = index_inventory(rows, prefix)
-    _, _, shared_claims = installed_file_owners(prefix, inventory)
+    if inventory is None:
+        inventory = _installed_inventory(prefix)
+    if shared_claims is None:
+        _, _, shared_claims = installed_file_owners(prefix, inventory)
     paths_by_group = {}
     for relative, claimants in shared_claims.items():
         if not claimants & planned or claimants <= planned:
             continue
         paths_by_group.setdefault(frozenset(claimants), []).append(relative)
-    dependents = declared_dependents(rows)
+    dependents = declared_dependents(inventory.values())
     details = {
         key: {
             "on_disk": current_copy_owners(prefix, inventory, key, paths),
@@ -7493,6 +7506,9 @@ def _check_downloaded_artifacts(plan, new_wheels, *, require_complete):
             raise UpdaterError(f"Downloaded artifact for {item['name']} does not match the resolved report.")
 
 
+_EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
+
+
 class _WheelOwnershipCheck:
     """
     File-ownership rules for installing one transaction's new wheels.
@@ -7517,6 +7533,38 @@ class _WheelOwnershipCheck:
         self._hashes = {}
         self._shared_copies = {}
         self._check_installed_records(inventory, with_records)
+        self.markers = self._shared_package_markers()
+
+    def _shared_package_markers(self):
+        """
+        Some wheels stop shipping an empty top-level __init__.py while others
+        keep it. Only a verified replacement in this transaction can restore
+        the file after pip uninstalls its former owners.
+        """
+        markers = {}
+        empty = _hash_field(bytes.fromhex(_EMPTY_SHA256))
+        for target, owners in self.shared.items():
+            if target in self.conda_paths or not re.fullmatch(
+                r"lib/python[0-9.]+/site-packages/[A-Za-z_]\w*/__init__\.py", target
+            ):
+                continue
+            writers = {name for name, wheel in self.wheels.items() if target in wheel["targets"]}
+            if not writers or writers == owners & self.downloaded:
+                continue
+            if any(
+                self.wheels[name].get("target_hashes", {}).get(target) != _EMPTY_SHA256 for name in writers
+            ):
+                continue
+            path = Path(self.prefix) / target
+            if not path.is_file() or path.is_symlink() or _file_hash_field(path) != empty:
+                continue
+            if all(
+                self.inventory[name].get("installer") in UPDATABLE_INSTALLERS
+                and self._recorded_hash(name, target) == empty
+                for name in owners
+            ):
+                markers[target] = writers
+        return markers
 
     def _check_installed_records(self, inventory, with_records):
         for name in self.downloaded:
@@ -7554,6 +7602,8 @@ class _WheelOwnershipCheck:
         # in-place replacement, not a takeover -- generated console
         # scripts especially are claimed by every distribution that
         # declares them, in whichever order RECORDs were read.
+        if target in self.markers:
+            claimants = claimants | self.markers[target]
         if claimants and normalized not in claimants:
             # Gathered rather than raised one at a time: a single filename
             # says nothing, but the whole set names the two packages that
@@ -7573,7 +7623,7 @@ class _WheelOwnershipCheck:
         if target_path.is_symlink() or (target_path.exists() and not target_path.is_file()):
             raise UpdaterError(f"Wheel target is not a regular file: {target}.")
         if len(claimants) > 1:
-            self._check_shared_copy(normalized, wheel, target, claimants, target_path)
+            self._check_shared_copy(normalized, wheel, target, self.shared[target], target_path)
         if target_path.exists() and installed_owner not in self.planned and target not in self.shared:
             raise UpdaterError(f"Wheel {wheel['name']} would overwrite unowned existing file {target}.")
 
@@ -7643,6 +7693,8 @@ class _WheelOwnershipCheck:
             if not missing:
                 continue
             source = _bytecode_source(target)
+            if target in self.markers or (source in self.markers and claimants <= self.shared[source]):
+                continue
             if source in self.owners and all(source in self.wheels[name]["targets"] for name in implicated):
                 # --no-compile intentionally removes stale bytecode; every
                 # updated owner writes the shared source back, and Python
@@ -7670,6 +7722,18 @@ def _check_wheel_ownership(prefix, plan, new_wheels, inventory, ownership):
             owners,
         )
     check.check_stranded_shared_files()
+    # A wheel cannot both drop one marker and be needed in the final group
+    # for another. Do not guess which pip will install last.
+    last = {
+        name
+        for path, writers in check.markers.items()
+        if (check.shared[path] & check.downloaded) - writers
+        for name in writers
+    }
+    for path, writers in check.markers.items():
+        if (check.shared[path] - writers) & last:
+            raise UpdaterError(f"Conflicting installation order for shared package marker {path}.")
+    return check.markers, last
 
 
 def validate_wheels(prefix, plan, new_wheels, inventory, ownership, *, complete, final=False):
@@ -7690,7 +7754,7 @@ def validate_wheels(prefix, plan, new_wheels, inventory, ownership, *, complete,
         title = "Rechecking file ownership before installation"
     with _FileProgress().track(title):
         _check_downloaded_artifacts(plan, new_wheels, require_complete=complete)
-        _check_wheel_ownership(prefix, plan, new_wheels, inventory, ownership)
+        return _check_wheel_ownership(prefix, plan, new_wheels, inventory, ownership)
 
 
 def _cache_subdir(name):
@@ -8177,7 +8241,12 @@ def _download_new_wheels(prefix, plan, transaction_dir, inventory, ownership, re
     return wheels
 
 
-def prepare_transaction(prefix, plan, baseline, *, recheck=frozenset()):
+def _plan_inputs(prefix, inventory, ownership):
+    """Detect changes by installers that do not honor the updater lock."""
+    return _environment_identity(prefix), ownership["records_digest"], inventory, _inventory_state(inventory)
+
+
+def prepare_transaction(prefix, plan, baseline, *, recheck=frozenset(), planned_inputs=None):
     """Validate new wheels and save the exact files this transaction can change."""
     transaction_dir = None
     try:
@@ -8185,6 +8254,10 @@ def prepare_transaction(prefix, plan, baseline, *, recheck=frozenset()):
         _initialize_transaction(transaction_dir, prefix)
         inventory = _installed_inventory(prefix)
         ownership = load_conda_ownership(prefix)
+        inputs = _plan_inputs(prefix, inventory, ownership)
+        if planned_inputs is not None and planned_inputs != inputs:
+            raise UpdaterError("The environment changed during planning. No packages were modified.")
+        identity, _, _, metadata = inputs
         old_versions = {}
         new_only = []
         for item in plan:
@@ -8204,6 +8277,13 @@ def prepare_transaction(prefix, plan, baseline, *, recheck=frozenset()):
         with _FileProgress().track("Checking installed file ownership"):
             ownership["installed_files"] = installed_file_owners(prefix, inventory)
         owners, _, shared = ownership["installed_files"]
+        if planned_inputs is not None:
+            try:
+                print_shared_file_warning(
+                    shared_file_report(prefix, plan, inventory=inventory, shared_claims=shared)
+                )
+            except (UpdaterError, OSError) as exc:
+                announce("INFO", f"Could not describe shared files ({exc}).")
         shared_names = {name for group in shared.values() for name in group}
         new_wheels = _download_new_wheels(
             prefix,
@@ -8230,8 +8310,8 @@ def prepare_transaction(prefix, plan, baseline, *, recheck=frozenset()):
             "new_versions": {item["name"]: item["version"] for item in installs},
             "removed": removed,
             "plan_signature": plan_signature(plan),
-            "environment_identity": _environment_identity(prefix),
-            "inventory": _inventory_state(inventory),
+            "environment_identity": identity,
+            "inventory": metadata,
             "files": snapshot,
             "directories": directories,
             "artifacts": [
@@ -8280,7 +8360,8 @@ def installed_record_targets(prefix, wheel_dir):
 def _install_local_wheels(prefix, wheel_dir, artifacts):
     """Install the approved wheels offline, checking each pinned hash again."""
     try:
-        expected = installed_record_targets(prefix, wheel_dir)
+        filenames = {item["filename"] for item in artifacts}
+        expected = [row for row in installed_record_targets(prefix, wheel_dir) if row["wheel"] in filenames]
     except (UpdaterError, OSError):
         # Progress is advisory: a failed layout probe must not stop the
         # transaction, so the bar only loses its per-package counter, and any
@@ -8389,7 +8470,7 @@ def apply_transaction(transaction_dir, manifest):
         prefix,
         stage="Rechecking saved wheels before installation",
     )
-    validate_wheels(
+    markers, last = validate_wheels(
         prefix,
         manifest["artifacts"],
         wheels,
@@ -8409,21 +8490,40 @@ def apply_transaction(transaction_dir, manifest):
         if removed:
             _uninstall_packages(prefix, removed)
         if manifest["new_versions"]:
-            _install_local_wheels(prefix, Path(transaction_dir) / "new", manifest["artifacts"])
-        announce("INFO", "Verifying the updated environment...")
-        _verify_transaction_result(
-            prefix,
-            manifest["new_versions"],
-            manifest["baseline"],
-            (
-                "the update would have created new dependency conflicts",
-                "Conda package records changed during the pip transaction.",
-                "Conda-managed files or health changed during the pip transaction.",
-            ),
-            removed=removed,
-        )
+            artifacts = manifest["artifacts"]
+            if last:
+                announce(
+                    "INFO", f"Installing {len(artifacts)} packages in two groups to preserve shared files."
+                )
+                first = [row for row in artifacts if canonicalize_name(row["name"]) not in last]
+                if first:
+                    _install_local_wheels(prefix, Path(transaction_dir) / "new", first)
+                artifacts = [row for row in artifacts if canonicalize_name(row["name"]) in last]
+                announce("INFO", "Final group provides the shared files. " + ", ".join(sorted(last)))
+            _install_local_wheels(prefix, Path(transaction_dir) / "new", artifacts)
+        with _FileProgress().track("Verifying installed packages and environment health"):
+            _verify_transaction_result(
+                prefix,
+                manifest["new_versions"],
+                manifest["baseline"],
+                (
+                    "the update would have created new dependency conflicts",
+                    "Conda package records changed during the pip transaction.",
+                    "Conda-managed files or health changed during the pip transaction.",
+                ),
+                removed=removed,
+            )
         verified = _installed_inventory(prefix)
         _verify_shared_launchers(prefix, verified, wheels)
+        for target, writers in markers.items():
+            path = Path(prefix) / target
+            if (
+                path.is_symlink()
+                or not path.is_file()
+                or path.stat().st_size != 0
+                or current_copy_owners(prefix, verified, writers, [target]) != writers
+            ):
+                raise UpdaterError(f"Shared package marker {target} failed verification.")
         after = _inventory_state(verified)
         changed = {canonicalize_name(name) for name in manifest["new_versions"]}
         changed.update(canonicalize_name(name) for name in removed)
@@ -8466,32 +8566,25 @@ def update_packages(prefix, env_label, names, expected_plan, *, refused=None):
     if expected_plan and all(item.get("conda") for item in expected_plan):
         apply_conda_moves(prefix, env_label, expected_plan)
         return
-    # ``names`` also counts selections the resolver held back; the plan is
-    # what actually changes, matching the PACKAGE CHANGES summary.
-    print(
-        f"\nPreparing the safe update of {count_label(len(expected_plan), 'package')}...",
-        flush=True,
-    )
-    announce("INFO", "Rechecking the plan while the environment is locked.")
+    announce("INFO", "Rechecking the approved selection under the environment lock.")
     with environment_lock(prefix):
         recover_incomplete_transactions(prefix)
         baseline = preflight_health(prefix)
         current_plan = resolve_update_plan(prefix, names, explain=False, refused=refused)
         if plan_signature(current_plan) != plan_signature(expected_plan):
             raise UpdaterError("The update plan changed during recheck. No packages were modified.")
-        announce("INFO", "Plan confirmed. Preparing downloads and recovery copies.")
-        transaction_dir, manifest = prepare_transaction(
-            prefix, current_plan, baseline, recheck={name for name, _ in refused or ()}
-        )
-        announce(
-            "OK",
-            "Downloads, checksums, file ownership, and recovery backups passed.",
-        )
-        announce(
-            "INFO",
-            f"Final checks before installing into '{env_label}'.",
-        )
-        apply_transaction(transaction_dir, manifest)
+        _install_plan(prefix, env_label, current_plan, baseline, refused)
+
+
+def _install_plan(prefix, env_label, plan, baseline, refused, *, planned_inputs=None):
+    """Prepare and apply the exact plan while its environment lock is held."""
+    print(f"\nPreparing the safe update of {count_label(len(plan), 'package')}...", flush=True)
+    transaction_dir, manifest = prepare_transaction(
+        prefix, plan, baseline, recheck={name for name, _ in refused or ()}, planned_inputs=planned_inputs
+    )
+    announce("OK", "Downloads, checksums, file ownership, and recovery backups passed.")
+    announce("INFO", f"Final checks before installing into '{env_label}'.")
+    apply_transaction(transaction_dir, manifest)
 
 
 # ─── Help screen ─────────────────────────────────────────────────────────────
@@ -8910,11 +9003,11 @@ def _plan_groups(plan):
     return groups
 
 
-def print_resolved_plan(plan, *, show_details=False):
+def print_resolved_plan(plan, *, show_details=False, revised=False):
     """Explain direct, dependency, and major-version changes in plain language."""
     groups = _plan_groups(plan)
     repaired = len(groups["repairs"]) + len(groups["downgrades"])
-    print_section("PACKAGE CHANGES")
+    print_section("CHANGES SINCE THE PREVIOUS PLAN" if revised else "PACKAGE CHANGES")
     counts = [count_label(sum(bool(item["requested"]) for item in plan), "selected package")]
     if repaired:
         counts.append(
@@ -9590,6 +9683,45 @@ def _conda_only(plan):
     return bool(plan) and all(item.get("conda") for item in plan)
 
 
+def _pip_pass(target, selected, refused, *, repair_round=None):
+    """
+    Resolve once under lock for automatic updates. A user confirmation or
+    removal still needs a fresh solve after the prompt or removal proof.
+    Conda plans return to the caller for their own locked transaction.
+    """
+    args, prefix = target.args, target.prefix
+    with contextlib.ExitStack() as stack:
+        snapshot = inputs = None
+        if not args.dry_run and not args.confirm:
+            stack.enter_context(environment_lock(prefix))
+            recover_incomplete_transactions(prefix)
+            snapshot = _installed_inventory(prefix), load_conda_ownership(prefix)
+            inputs = _plan_inputs(prefix, *snapshot)
+        plan = resolve_update_plan(prefix, selected, refused=refused, snapshot=snapshot)
+        if not plan or _conda_only(plan):
+            return plan
+        if any(item.get("remove") for item in plan):
+            # Removal eligibility also depends on user-site packages outside the lock.
+            stack.close()
+            inputs = None
+        if repair_round:
+            announce("INFO", f"Repair round {repair_round}. Checking newly available repairs.")
+        else:
+            announce("OK", "pip found a compatible update plan.")
+        print_resolved_plan(plan, show_details=args.details)
+        if inputs is None:
+            try:
+                with _FileProgress().track("Finding shared files"):
+                    shared = shared_file_report(prefix, plan)
+                print_shared_file_warning(shared)
+            except (UpdaterError, OSError) as exc:
+                announce("INFO", f"Could not check for shared files ({exc}).")
+        if args.dry_run:
+            return plan
+        result = _apply_with_holds(target, selected, plan, refused, planned_inputs=inputs)
+        return None if result is None else result[1]
+
+
 def _plan_and_apply(target, selected, live_packages, baseline):
     """
     Resolve and apply updates. Return True to choose another environment.
@@ -9635,8 +9767,11 @@ def _plan_and_apply(target, selected, live_packages, baseline):
             target.result = "Planned"
             print_dry_run_result(target.env_name, args, requested, preview, baseline)
             return _another_environment_wanted(target)
-    plan = conda_plan or resolve_update_plan(target.prefix, selected)
+    refused = {}
+    plan = conda_plan or _pip_pass(target, selected, refused)
     while True:
+        if plan is None:
+            return _another_environment_wanted(target)
         if not plan:
             if selected:
                 remove_cached_packages(target.env_key, selected)
@@ -9667,30 +9802,14 @@ def _plan_and_apply(target, selected, live_packages, baseline):
             else:
                 selected, _ = reconcile_selected(selected, pip_offers)
             waiting = _unselected(live_packages, selected)
-            plan = resolve_update_plan(target.prefix, selected)
+            plan = _pip_pass(target, selected, refused)
             continue
-        announce("OK", "pip found a compatible update plan.")
-        print_resolved_plan(plan, show_details=args.details)
-        try:
-            with _FileProgress().track("Finding shared files"):
-                shared = shared_file_report(target.prefix, plan)
-            print_shared_file_warning(shared)
-        except (UpdaterError, OSError) as exc:
-            announce("INFO", f"Could not check for shared files ({exc}).")
         break
 
     if args.dry_run:
         target.result = "Planned"
         print_dry_run_result(target.env_name, args, selected, plan, baseline)
         return _another_environment_wanted(target)
-    refused = {}
-    applied = _apply_with_holds(target, selected, plan, refused)
-    if applied is None:
-        return _another_environment_wanted(target)
-    selected, plan = applied
-    if not plan:
-        remove_cached_packages(target.env_key, selected)
-        return _nothing_to_update(target, waiting, all_held=True)
     # The plan can also update unselected offered packages (conflict repairs,
     # dependencies); one now at its offered version is no longer waiting.
     # pip reports raw METADATA text but normalized latest_version, so a
@@ -9737,7 +9856,7 @@ def _refused_wheels(plan, refusal):
     }
 
 
-def _apply_with_holds(target, selected, plan, refused=None):
+def _apply_with_holds(target, selected, plan, refused=None, *, planned_inputs=None):
     """
     Keep conflicting installed packages in place and recheck the remaining plan.
     A refused new dependency can still be replaced by a compatible version.
@@ -9752,7 +9871,14 @@ def _apply_with_holds(target, selected, plan, refused=None):
             print(paint("Cancelled. This plan was not applied.", "warn"))
             return None
         try:
-            update_packages(target.prefix, target.env_name, selected, plan, refused=refused)
+            if planned_inputs is None:
+                update_packages(target.prefix, target.env_name, selected, plan, refused=refused)
+            else:
+                with _FileProgress().track("Verifying environment health before downloads"):
+                    baseline = preflight_health(target.prefix)
+                _install_plan(
+                    target.prefix, target.env_name, plan, baseline, refused, planned_inputs=planned_inputs
+                )
             return selected, plan
         except WheelRefusal as refusal:
             rejected = _refused_wheels(plan, refusal)
@@ -9791,6 +9917,10 @@ def _apply_with_holds(target, selected, plan, refused=None):
             protected.update(held)
             previous = [item for item in plan if canonicalize_name(item["name"]) not in held]
             plan = resolve_update_plan(target.prefix, selected, refused=refused)
+            if _conda_only(plan) or any(item.get("remove") for item in plan):
+                raise UpdaterError(
+                    "A file conflict cannot authorize a removal or a Conda change."
+                ) from refusal
             for item in plan:
                 name = canonicalize_name(item["name"])
                 if name in protected or name in holds or (name, item["version"]) in refused:
@@ -9801,13 +9931,17 @@ def _apply_with_holds(target, selected, plan, refused=None):
             if not plan:
                 announce("OK", "Nothing else can be updated or repaired right now.")
                 return selected, []
-            if target.args.confirm or target.args.details or plan_signature(previous) != plan_signature(plan):
+            if target.args.confirm or target.args.details:
                 print_resolved_plan(plan, show_details=target.args.details)
             else:
-                announce(
-                    "INFO",
-                    f"The remaining {count_label(len(plan), 'change')} can proceed.",
-                )
+                prior = {_change_signature(item) for item in previous}
+                changed = [item for item in plan if _change_signature(item) not in prior]
+                dropped = _unselected(previous, [item["name"] for item in plan])
+                if dropped:
+                    print_labeled("No longer planned", ", ".join(item["name"] for item in dropped))
+                if changed:
+                    print_resolved_plan(changed, revised=True)
+                announce("INFO", f"Revised plan includes {count_label(len(plan), 'change')} in total.")
 
 
 MAX_REPAIR_ROUNDS = 3
@@ -9819,19 +9953,17 @@ def _repair_until_settled(target, refused=None):
     if refused is None:
         refused = {}
     for round_number in range(2, MAX_REPAIR_ROUNDS + 2):
-        baseline = preflight_health(target.prefix)
-        plan = resolve_update_plan(target.prefix, [], refused=refused)
+        with _FileProgress().track("Checking for remaining dependency problems"):
+            baseline = preflight_health(target.prefix)
+        plan = _pip_pass(target, [], refused, repair_round=round_number)
         if not plan:
             return
-        announce(
-            "INFO",
-            f"Repair round {round_number}: the previous changes left conflicts that can still be repaired.",
-        )
-        print_resolved_plan(plan, show_details=args.details)
-        applied = _apply_with_holds(target, [], plan, refused)
-        if applied is None or not applied[1]:
-            return
-        _report_success(target, applied[1], baseline)
+        if _conda_only(plan):
+            announce("INFO", f"Repair round {round_number}. Checking Conda repairs.")
+            print_resolved_plan(plan, show_details=args.details)
+            if _apply_with_holds(target, [], plan, refused) is None:
+                return
+        _report_success(target, plan, baseline)
     announce(
         "!",
         f"Stopped after {MAX_REPAIR_ROUNDS} repair rounds; run the updater again to continue.",
@@ -9868,7 +10000,7 @@ def _update_environment(target, root_prefix):
             return False
         selected, packages, live = chosen
 
-    # Reuse a completed scan. The locked solve still revalidates the exact plan.
+    # Reuse a completed scan. The solver reads fresh metadata before applying changes.
     return _plan_and_apply(target, selected, packages if live else None, baseline)
 
 
