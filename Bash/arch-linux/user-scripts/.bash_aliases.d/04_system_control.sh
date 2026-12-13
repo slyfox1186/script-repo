@@ -34,4 +34,9 @@ alias ka9='sudo killall -9'
 
 alias wgpu='watch -n 0.5 nvidia-smi'
 alias wmem='watch -n 0.5 free -m'
-alias wtemp='watch -n 0.5 sensors'
+
+# ==============================================================================
+# TERMINAL COMMANDS
+# ==============================================================================
+
+alias e='exit'
