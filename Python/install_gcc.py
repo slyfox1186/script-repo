@@ -374,20 +374,61 @@ def out(text: str = "") -> None:
     print(text, flush=True)
 
 
+def _flow(text: str, width: int) -> list[str]:
+    """Wrap each paragraph independently, without counting or splitting color codes."""
+    lines = []
+    for line in text.expandtabs().splitlines() or [""]:
+        if visible_len(line) <= width:
+            lines.append(line)
+        else:
+            lines.extend(
+                textwrap.wrap(_ANSI_RE.sub("", line), width, break_on_hyphens=False) or [""]
+            )
+    return lines
+
+
+def _message(label: str, text: str, color: str, *, error: bool = False) -> None:
+    prefix = f"  {S(label, color, 'bold')}  "
+    indent = " " * (len(label) + 4)
+    lines = _flow(text, min(term_width(), 96) - len(indent))
+    print(
+        prefix + ("\n" + indent).join(lines), file=sys.stderr if error else sys.stdout, flush=True
+    )
+
+
 def info(text: str) -> None:
-    out(f"  {S('Info', 'bcyan')} {text}")
+    _message("Info", text, "bcyan")
 
 
 def ok(text: str) -> None:
-    out(f"  {S('OK', 'bgreen', 'bold')} {text}")
+    _message("OK", text, "bgreen")
 
 
 def warn(text: str) -> None:
-    out(f"  {S('Warning', 'byellow', 'bold')} {S(text, 'yellow')}")
+    _message("Warning", text, "byellow")
 
 
 def fail(text: str) -> None:
-    print(f"  {S('Error', 'bred', 'bold')} {S(text, 'red')}", file=sys.stderr, flush=True)
+    _message("Error", text, "bred", error=True)
+
+
+def heading(title: str, color: str = "bcyan") -> None:
+    out()
+    for line in _flow(title, min(term_width(), 96) - 2):
+        out("  " + S(line, "bold", color))
+
+
+def report_row(label: str, value: str, col: int = 13) -> None:
+    width = min(term_width(), 96) - 4
+    # Put wide paths on their own line when that keeps them intact.
+    if len(label) + 2 > col or any(
+        len(word) > width - col for word in _ANSI_RE.sub("", value).split()
+    ):
+        out("    " + S(label, "bold"))
+        label, col = "", 2
+    for i, part in enumerate(_flow(value, width - col)):
+        key = S(label, "bold") if i == 0 else ""
+        out("    " + key + " " * (col - visible_len(key)) + part)
 
 
 class Phases:
@@ -396,9 +437,13 @@ class Phases:
 
     def start(self, title: str) -> None:
         self.number += 1
-        rule = S.sym("─", "-") * max(4, min(term_width(), 100) - len(title) - 10)
+        width = min(term_width(), 96)
+        title_lines = _flow(title, width - 5)
+        rule = S.sym("─", "-") * max(0, width - visible_len(title_lines[-1]) - 6)
         out()
-        out(f"{S(f' {self.number:>2} ', 'bold', 'bcyan')}{S(title, 'bold')} {S(rule, 'dim')}")
+        number = S(f"{self.number:>3}", "bold", "bcyan")
+        title = "\n     ".join(title_lines)
+        out(f"{number}  {S(title, 'bold')}" + (" " + S(rule, "dim") if rule else ""))
 
 
 def term_width() -> int:
@@ -437,29 +482,23 @@ OPTION_GROUPS: tuple[tuple[str, tuple[Opt, ...]], ...] = (
         (
             Opt(
                 ("--major",),
-                "GCC series to build: one (15), several (13,15), a range (11-13) or all. Several "
-                "are built in turn. Asked for when omitted.",
+                "Build the newest release in each series. Use one number (15), a list (13,15), "
+                "a range (11-13) or all.",
                 "LIST",
                 "str",
                 "major",
             ),
             Opt(
                 ("--gcc-version",),
-                "Exact release(s), e.g. 16.2.0 or 14.3.0,16.2.0. Skips both prompts.",
+                "Build exact releases, such as 16.2.0 or 14.3.0,16.2.0.",
                 "X.Y.Z",
                 "str",
                 "gcc_version",
             ),
             Opt(
-                ("--latest",),
-                "Take the newest release of each --major series (default: the newest series) "
-                "without asking.",
-                dest="latest",
-            ),
-            Opt(
                 ("--trust-key",),
-                "Also accept signatures from this key (40-hex fingerprint; comma-separate "
-                f"several). Only for a new GCC release key listed on {RELEASE_KEYS_PAGE}.",
+                "Trust additional 40-digit hex fingerprints, comma-separated. "
+                f"Verify each key at {RELEASE_KEYS_PAGE}.",
                 "FPR",
                 "str",
                 "trust_key",
@@ -471,8 +510,8 @@ OPTION_GROUPS: tuple[tuple[str, tuple[Opt, ...]], ...] = (
         (
             Opt(
                 ("--languages",),
-                "Comma-separated front ends; c and c++ are always built. Also available where the "
-                "release has them: obj-c++, go, d, ada, m2, rust, cobol, algol68.",
+                "Choose front ends by name, separated by commas. C and C++ are required. "
+                "Other options include obj-c++, go, d, ada, m2, rust, cobol and algol68.",
                 "LIST",
                 "str",
                 "languages",
@@ -480,35 +519,30 @@ OPTION_GROUPS: tuple[tuple[str, tuple[Opt, ...]], ...] = (
             ),
             Opt(
                 ("--jobs",),
-                f"Parallel make jobs. Default: available CPUs, at most one per {MEM_GIB_PER_JOB} "
-                "GiB of free memory. If the compiler runs out of memory, the build resumes "
-                f"with half the jobs (up to {MAX_OOM_RETRIES} times).",
+                f"Set parallel jobs. By default each needs a CPU and {MEM_GIB_PER_JOB} GiB free. "
+                f"Memory failures halve the job count up to {MAX_OOM_RETRIES} times.",
                 "N",
                 "int",
                 "jobs",
             ),
             Opt(
                 ("--multilib",),
-                "x86_64 only: also build the 32-bit (-m32) runtime libraries, so the compiler can "
-                "build 32-bit programs. Installs the distribution's 32-bit C library packages.",
+                "Build 32-bit runtimes on x86_64. Requires 32-bit C library packages.",
                 dest="multilib",
             ),
             Opt(
                 ("--portable",),
-                "Build a compiler that runs on any CPU of this architecture and emits generic code"
-                " (no -march=native).",
+                "Disable native CPU tuning for GCC and the code it generates.",
                 dest="portable",
             ),
             Opt(
                 ("--no-pgo",),
-                "Use 'make bootstrap' (with the stage 2/3 comparison) instead of the "
-                "profile-guided 'make profiledbootstrap'.",
+                "Skip profile-guided optimization and compare bootstrap stages 2 and 3.",
                 dest="no_pgo",
             ),
             Opt(
                 ("--run-tests",),
-                "Run the test suite ('make -k check') before installing and report the results. "
-                "Installs DejaGnu and Expect. Adds hours.",
+                "Run 'make -k check' before installing. Needs DejaGnu and Expect. Can add hours.",
                 dest="run_tests",
             ),
             Opt(
@@ -547,14 +581,12 @@ OPTION_GROUPS: tuple[tuple[str, tuple[Opt, ...]], ...] = (
             ),
             Opt(
                 ("--keep-cache",),
-                "Keep the source and build trees after a verified install (answers no to the "
-                "cleanup prompt).",
+                "Keep source and build trees without prompting.",
                 dest="keep_cache",
             ),
             Opt(
                 ("--versioned-commands",),
-                f"Add gcc-X.Y.Z, g++-X.Y.Z, … to {ALT_BIN_DIR} without asking, so each "
-                "release can be run by name. The default compiler is unchanged.",
+                f"Add gcc-X.Y.Z and related commands to {ALT_BIN_DIR} without changing the default.",
                 dest="versioned_commands",
             ),
         ),
@@ -564,8 +596,8 @@ OPTION_GROUPS: tuple[tuple[str, tuple[Opt, ...]], ...] = (
         (
             Opt(
                 ("--switch-only",),
-                "Skip building: list every GCC on this computer and choose which one gcc, cc, g++ "
-                "… run by default.",
+                "Choose the default GCC without building. On Debian and Ubuntu, you can transfer "
+                "existing build-gcc.sh links to update-alternatives after confirmation.",
                 dest="switch_only",
             ),
         ),
@@ -575,16 +607,13 @@ OPTION_GROUPS: tuple[tuple[str, tuple[Opt, ...]], ...] = (
         (
             Opt(
                 ("-y", "--yes"),
-                "Answer yes to the download, package, build and test-failure prompts (releases "
-                "normally have some test failures; they are reported). Never deletes an installed "
-                "compiler or changes the default.",
+                "Accept package, build, resource and test failure prompts. Use --resume to keep "
+                "a matching build. Compiler changes and removal still require confirmation.",
                 dest="yes",
             ),
             Opt(
                 ("-v", "--verbose"),
-                "Stream the full output of configure, make, the tests and the package manager. "
-                "The default shows stage progress. A ~ marks estimates based on compile counts "
-                "or link-time optimization (LTO) outputs. Full logs are kept in logs/.",
+                "Show full commands, package and build output, and individual test results.",
                 dest="verbose",
             ),
             Opt(
@@ -604,149 +633,51 @@ OPTION_GROUPS: tuple[tuple[str, tuple[Opt, ...]], ...] = (
 )
 
 EXAMPLES = (
-    ("", "Interactive: pick a series (Enter = newest)"),
-    ("--major 15", "Pick a GCC 15 release (Enter = newest)"),
-    ("--gcc-version 16.2.0 --yes", "Unattended build of one exact release"),
-    ("--major 14-16 --latest", "Newest GCC 14, 15 and 16, built in turn"),
-    ("--latest --multilib", "Newest release, with 32-bit support"),
-    ("--latest --run-tests", "Newest release, with the full test suite"),
-    ("--latest --verbose", "Newest release, showing the full build output"),
-    ("--dry-run --major 13 --latest", "Show what would be configured"),
-    ("--switch-only", "Only change the default GCC"),
-    ("--clean", "Delete leftover build folders and exit"),
+    ("", "Build the newest stable GCC"),
+    ("--major 15", "Build the newest GCC 15 release"),
+    ("--major 14-16", "Build GCC 14, 15 and 16 in order"),
+    ("--gcc-version 16.2.0", "Build exactly GCC 16.2.0"),
+    ("--resume", "Continue a matching build"),
+    ("--dry-run", "Preview the build plan"),
+    ("--clean --dry-run", "Preview cleanup"),
 )
 
 WORKFLOW = (
-    (
-        "Choose",
-        (
-            "Lists the stable releases on ftp.gnu.org and asks which to build. Several releases are "
-            "built in turn, with one summary at the end."
-        ),
-    ),
-    (
-        "Verify",
-        (
-            "Downloads gcc-X.Y.Z.tar.xz into the work folder or reuses a local copy. Checks "
-            "the signature against GCC's release keys."
-        ),
-    ),
-    ("Packages", "Installs missing build packages with apt, dnf, zypper or pacman (after asking)."),
-    (
-        "Extract",
-        (
-            "Unpacks into gcc_X.Y.Z_installer/ in the work folder, builds in its build/ folder and "
-            "logs to its logs/ folder."
-        ),
-    ),
-    (
-        "Configure",
-        (
-            "Tunes for this machine: native CPU code for GCC and its output, an LTO and "
-            "profile-guided bootstrap, shared runtime libraries, release checking. The OS gcc builds "
-            "stage 1, then GCC rebuilds itself."
-        ),
-    ),
-    (
-        "Install",
-        (
-            "Installs into a staging folder as you, copies it into <prefix-root>/gcc-X.Y.Z with "
-            "sudo, and adds a RUNPATH rule so programs find its libstdc++."
-        ),
-    ),
-    ("Test", "Builds and runs test programs with the installed compiler."),
-    (
-        "Default",
-        (
-            "Offers to make it (or another GCC here) the default in /usr/local/bin and to add "
-            "commands such as gcc-16.2.0. /usr/bin is never touched."
-        ),
-    ),
-    (
-        "Clean up",
-        (
-            "Asks whether to delete the source and build trees (logs are kept); --keep-cache "
-            "answers no."
-        ),
-    ),
-    (
-        "Resume",
-        (
-            "After an interrupted or failed build, the next run with the same settings offers to "
-            "continue where make stopped."
-        ),
-    ),
+    ("Select", "Choose stable releases from ftp.gnu.org and process the oldest first."),
+    ("Prepare", "Reuse or download the archive and check for missing packages."),
+    ("Verify", "Check the signature against GCC release keys before extracting."),
+    ("Build", "Use the OS compiler for stage 1, then let GCC rebuild itself."),
+    ("Install", "Stage as your user, copy with sudo and set RUNPATH for the new libraries."),
+    ("Check", "Compile and run test programs before offering to change the default."),
 )
 
 NOTES = (
-    (
-        "Privileges",
-        (
-            "Run as your normal user. sudo is used only for the package manager, copying the "
-            "installation into place, the RUNPATH specs file and the links in /usr/local/bin; make "
-            "never runs as root."
-        ),
-    ),
+    ("Space", "Allow about 40 GiB per build. Use --work-dir for a larger disk."),
+    ("Logs", "Find logs and manifest.json in gcc_X.Y.Z_installer/ under the work folder."),
+    ("Progress", "A ~ marks an estimate from compile counts or partial LTO work."),
+    ("Privileges", "Run as your user. sudo handles packages, installation and compiler links."),
     (
         "Safety",
-        (
-            "An existing installation directory is never overwritten. An incomplete one from an "
-            "earlier run is deleted only after you confirm."
-        ),
+        "Existing installs are protected. Removing an incomplete install requires confirmation.",
     ),
     (
-        "iconv",
-        (
-            "If GNU libiconv's iconv.h is in /usr/local/include, the build uses glibc's instead, so "
-            "GCC never depends on libiconv.so.2. Nothing on the system changes."
-        ),
+        "Resume",
+        "After Ctrl-C, use --resume with the same settings. After a crash or power loss, start over.",
     ),
-    (
-        "Resuming",
-        (
-            "Relies on make deleting half-written files when stopped. That holds after Ctrl-C, "
-            "SIGTERM or a closed terminal; after kill -9, a crash or a power cut the script suggests "
-            "starting over."
-        ),
-    ),
+    ("Portability", "Native builds target this CPU. Use --portable for generic code."),
     (
         "Hardening",
-        (
-            "PIE is on by default, and -fstack-protector-strong when the distro compiler has it. "
-            "Some distro compilers (Ubuntu's, for one) also default to -D_FORTIFY_SOURCE, -Wformat "
-            "-Wformat-security, -fstack-clash-protection, -fcf-protection and -z relro -z now "
-            "through patches upstream GCC lacks. Pass them yourself, or use -fhardened (GCC 14+), "
-            "which covers most of them."
-        ),
+        "PIE and stack protection depend on toolchain support. For GCC 14 or newer, consider -fhardened for your programs.",
     ),
-    (
-        "Portability",
-        (
-            "Programs you compile target this computer's CPU (-march=native) and find this GCC's "
-            "runtime libraries through a RUNPATH. For binaries meant for other machines, pass an "
-            "explicit -march (e.g. x86-64-v2) plus -static-libstdc++ -static-libgcc."
-        ),
-    ),
+    ("iconv", "The build prefers glibc's iconv.h without changing system headers."),
     (
         "User-Agent",
-        (
-            "Downloads send the first User-Agent found: the output of user_agent_lookup.sh from "
-            "slyfox1186/script-repo (run with curl and bash), then $USER_AGENT, then one built from "
-            "Chrome's release API, else this script's own name."
-        ),
-    ),
-    (
-        "Time & disk",
-        (
-            "A build takes a long time (hours with --run-tests) and tens of GiB in /tmp by default. Use --work-dir to choose a larger disk. When "
-            "building several releases you are asked once, at the start, whether to delete each "
-            "one's build trees after it installs."
-        ),
+        "Tries user_agent_lookup.sh via curl and bash, then $USER_AGENT, Chrome's release API and the script name.",
     ),
 )
 
 USAGE = (
-    ("[options]", "Build and install GCC"),
+    ("", "Build and install the newest stable GCC"),
     ("--switch-only", "Choose the default compiler"),
     ("--clean", "Delete leftover build folders"),
 )
@@ -824,34 +755,19 @@ def render_help() -> str:
         rule = S.sym("─", "-") * max(0, width - len(title) - 1)
         lines.extend(["", S(title, "bold", "bmagenta") + " " + S(rule, "magenta")])
 
-    h, v = S.sym("─", "-"), S.sym("│", "|")
-    tl, tr, bl, br = (S.sym(c, "+") for c in ("╭", "╮", "╰", "╯"))
-    dot = S.sym("·", "-")
-    titles = (
-        f"{SCRIPT_NAME}  {dot}  GNU GCC from source, tuned for this computer",
-        f"{SCRIPT_NAME}  {dot}  GNU GCC from source",
-        SCRIPT_NAME,
-    )
-    title = next((t for t in titles if len(t) + 4 <= width - 2), titles[-1])
-    inner = len(title) + 4
-    lines.append(S(f"{tl}{h * inner}{tr}", "cyan"))
-    pad = inner - len(title) - 2
-    lines.append(S(v, "cyan") + "  " + S(title, "bold", "bcyan") + " " * max(pad, 0) + S(v, "cyan"))
-    lines.append(S(f"{bl}{h * inner}{br}", "cyan"))
+    lines.append(S(SCRIPT_NAME, "bold", "bcyan") + "  Build GCC from source")
     lines.append("")
     intro = (
-        "Downloads a signed stable GCC release, builds it optimized for this CPU, installs it "
-        "under /usr/local/gcc-X.Y.Z and lets you choose the system's default gcc. Runs on "
-        "Debian, Ubuntu, Fedora, RHEL-compatible systems, openSUSE, Arch Linux and their "
-        "derivatives."
+        "Install a signed release on Debian, Ubuntu, Fedora, RHEL, openSUSE, Arch Linux "
+        "or their derivatives. Compiler links stay in /usr/local/bin."
     )
     lines.extend(f"  {highlight(w)}" for w in _wrap(intro, width - 2))
 
     section("USAGE")
     usage_col = max(len(f"{SCRIPT_NAME} {a}") for a, _ in USAGE) + 4
     for args, what in USAGE:
-        plain = f"{SCRIPT_NAME} {args}"
-        styled = S(SCRIPT_NAME, "bold") + " " + S(args, "byellow" if args[0] == "[" else "bgreen")
+        plain = f"{SCRIPT_NAME} {args}" if args else SCRIPT_NAME
+        styled = S(SCRIPT_NAME, "bold") + (" " + S(args, "bgreen") if args else "")
         lines += _columns(plain, styled, what, indent=2, col=usage_col, width=width)
 
     section("OPTIONS")
@@ -869,24 +785,23 @@ def render_help() -> str:
     for group, opts in OPTION_GROUPS:
         lines.extend(["", "  " + S(group, "bold", "bblue")])
         for plain, styled, opt in (e for e in entries if e[2] in opts):
-            lines.append("")
+            if width < 72:
+                lines.append("")
             lines += _columns(plain, styled, opt.help, indent=4, col=col, width=width)
             if opt.default:
                 default = S("default: ", "dim") + S(str(opt.default), "byellow")
                 text_col = 8 if width < 72 or len(plain) > col - 2 else 4 + col
-                lines.append(" " * text_col + default)
+                lines.extend(" " * text_col + line for line in _flow(default, width - text_col))
 
     section("EXAMPLES")
-    commands = [f"$ ./{SCRIPT_NAME}" + (f" {a}" if a else "") for a, _ in EXAMPLES]
+    commands = [f"./{SCRIPT_NAME}" + (f" {a}" if a else "") for a, _ in EXAMPLES]
     ex_col = max(len(c) for c in commands) + 3
     for cmd, (args, what) in zip(commands, EXAMPLES):
         styled_args = " ".join(
             S(token, "bgreen") if token.startswith("-") else S(token, "byellow")
             for token in args.split()
         )
-        styled = (
-            S("$ ", "dim") + S(f"./{SCRIPT_NAME}", "bold") + (f" {styled_args}" if args else "")
-        )
+        styled = S(f"./{SCRIPT_NAME}", "bold") + (f" {styled_args}" if args else "")
         lines += _columns(cmd, styled, what, indent=2, col=ex_col, width=width)
 
     section("WHAT IT DOES")
@@ -899,9 +814,7 @@ def render_help() -> str:
     section("GOOD TO KNOW")
     note_w = max(len(label) for label, _ in NOTES) + 4
     bullet = "-"
-    for n, (label, note) in enumerate(NOTES):
-        if n:
-            lines.append("")
+    for label, note in NOTES:
         plain = f"{bullet} {label}"
         styled = S(bullet, "bmagenta") + " " + S(label, "bold", "byellow")
         lines += _columns(plain, styled, note, indent=2, col=note_w, width=width)
@@ -925,7 +838,7 @@ class _HelpAction(argparse.Action):
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
         fail(message)
-        print(f"  Run {SCRIPT_NAME} --help for usage.", file=sys.stderr)
+        print(f"  Run {SCRIPT_NAME} --help for usage.", file=sys.stderr, flush=True)
         self.exit(2)
 
 
@@ -1112,7 +1025,7 @@ def progress_row(
 ) -> str:
     width = max(1, shutil.get_terminal_size((100, 24)).columns - 1)
     value = "" if percent is None else f"{'~' if estimate else ''}{percent}%"
-    size = min(32, max(5, width - len(label) - 22))
+    size = min(32, max(4, width - len(label) - max(22, 5 + len(value) + len(suffix))))
     if percent is None:
         # Activity only. A moving segment makes no claim about time remaining.
         pos = int(time.monotonic() * 3) % (2 * (size - 3))
@@ -1123,8 +1036,9 @@ def progress_row(
         bar = "#" * filled + "." * (size - filled)
     text = f"  {label} [{bar}] {value:>5}  {suffix}".rstrip()
     if len(text) > width:
-        text = f"{label} [{bar}] {value} {suffix}".rstrip()
-    text = text[:width]
+        text = f"{label.rstrip()} [{bar}] {value} {suffix}".rstrip()
+    if len(text) > width:
+        text = text[: width - 3].rstrip() + "..." if width > 12 else text[:width]
     return text.replace(f"[{bar}]", S(f"[{bar}]", "bgreen" if percent == 100 else "bcyan"), 1)
 
 
@@ -1209,10 +1123,8 @@ class Runner:
         resume_stage = current_stage(stage_file.parent) if stage_file else ""
         started = time.monotonic()
         if self.verbose:
-            out()
-            out(
-                f"  {S(S.sym('┌─', '+-'), 'dim')} {S(name, 'bold', 'bcyan')}  {S('$ ' + shlex.join(full), 'dim')}"
-            )
+            heading(name)
+            show_command(full)
         with open(log_path, "x", encoding="utf-8", errors="replace") as log:
             log.write(f"$ {shlex.join(full)}\n# cwd: {cwd or os.getcwd()}\n\n")
             log.flush()
@@ -1283,17 +1195,20 @@ class Runner:
         took = fmt_duration(time.monotonic() - started)
         if self.verbose:
             mark = S("OK", "bgreen", "bold") if rc == 0 else S(f"Exit {rc}", "bred", "bold")
-            out(f"  {S(S.sym('└─', '+-'), 'dim')} {mark} {name} ({took})")
+            out(f"  {mark}  {name} ({took})")
         elif not status.tty and rc == 0:
             ok(f"{name} ({took})")
         if rc != 0 and check:
+            hint = []
             if not self.verbose:
-                print("    Last lines of output:", file=sys.stderr)
-                for line in tail:
-                    print(f"    {S(line.rstrip(), 'dim')}", file=sys.stderr)
-            raise InstallerError(
-                f"{name} failed (exit {rc}) after {took}.", f"Full log: {log_path}"
-            )
+                lines = [line.strip() for line in tail if line.strip()]
+                diagnostics = [
+                    line for line in lines if ERROR_LINE_RE.search(line) or OOM_RE.search(line)
+                ]
+                for line in diagnostics[:5] or lines[-5:]:
+                    hint.append(line if len(line) <= 240 else line[:120] + " ... " + line[-115:])
+            hint.append(f"Full log: {log_path}")
+            raise InstallerError(f"{name} failed (exit {rc}) after {took}.", "\n".join(hint))
         return rc
 
 
@@ -1360,7 +1275,7 @@ class _Pump:
             text = S(text, "yellow")
         elif any(pattern.match(text) for pattern, _ in self.milestones):
             text = S(text, "bold", "bcyan")
-        out(f"  {S(S.sym('│', '|'), 'dim')} {text}")
+        out("    " + text)
 
 
 def _terminate(proc: subprocess.Popen[bytes], own_group: bool) -> bool:
@@ -1516,7 +1431,7 @@ class _StatusLine:
             for earlier in self.stages[: self.stages.index(self.resume_stage)]:
                 self.completed.setdefault(earlier, "Reused")
         if not self.tty:
-            info(f"{fmt_duration(now - self.started)}  {STAGE_NAMES[stage]}")
+            report_row(fmt_duration(now - self.started), STAGE_NAMES[stage])
 
     def _drain(self) -> None:
         while True:
@@ -1531,7 +1446,7 @@ class _StatusLine:
                     self._change_stage(key.replace(" ", ""))
                 if not self.tty or "FAILED" in text:
                     self.clear()
-                    info(f"{fmt_duration(time.monotonic() - self.started)}  {text}")
+                    report_row(fmt_duration(time.monotonic() - self.started), text)
                 self.detail = text
             elif kind == "compile":
                 self.compiles += 1
@@ -1575,7 +1490,6 @@ class _StatusLine:
     def _lines(self, success: bool | None = None) -> list[str]:
         now = time.monotonic()
         elapsed = fmt_duration(now - self.started)
-        state = "Failed" if success is False else elapsed
         detail = self.detail
         lto = lto_progress(self.scratch) if self.scratch and self.stage and success is None else {}
         active = self.links.union(lto)
@@ -1634,7 +1548,10 @@ class _StatusLine:
             else:
                 detail = f"{elapsed}  {detail}".rstrip()
         else:
-            rows.append(progress_row(self.name, 100 if success else None, state))
+            if success is False:
+                rows.append(S(f"  Failed  {self.name}  {elapsed}"[: cols - 1], "bred"))
+            else:
+                rows.append(progress_row(self.name, 100 if success else None, elapsed))
         for name in sorted(lto)[: max(0, height - len(rows) - 2)]:
             n, total = lto[name]
             label = f"LTO {name}"[:22].ljust(23 if cols >= 54 else 12)
@@ -1660,7 +1577,7 @@ class _StatusLine:
             elapsed = fmt_duration(self.last_plain - self.started)
             detail = "Linking " + ", ".join(sorted(self.links)) if self.links else self.detail
             count = f"  {self.compiles:,} compile commands" if self.compiles else ""
-            info(f"{self.name} {self.stage} {elapsed}  {detail}{count}")
+            report_row(elapsed, f"{self.name} {self.stage}  {detail}{count}".strip())
 
     def finish(self, *, success: bool) -> None:
         if self.quiet:
@@ -1690,8 +1607,13 @@ def ask(prompt: str, default: str = "") -> str:
             "Pass the matching command-line option (see --help).",
         )
     suffix = f" [{S(default, 'bold')}]" if default else ""
+    question = f"  {S('?', 'bmagenta', 'bold')} {prompt}{suffix}: "
+    if visible_len(question) + 3 > min(term_width(), 96):
+        for line in _flow(prompt, min(term_width(), 96) - 4):
+            out("    " + line)
+        question = f"  {S('?', 'bmagenta', 'bold')} Answer{suffix}: "
     try:
-        answer = input(f"  {S('?', 'bmagenta', 'bold')} {prompt}{suffix}: ").strip()
+        answer = input(question).strip()
     except EOFError as exc:
         raise InstallerError("Input closed; cancelled.") from exc
     return answer or default
@@ -1707,6 +1629,10 @@ def confirm(prompt: str, *, default: bool, assume_yes: bool = False) -> bool:
             "Re-run with --yes to accept, or run it in a terminal.",
         )
     choices = "Y/n" if default else "y/N"
+    if len(prompt) + len(choices) + 12 > min(term_width(), 96):
+        for line in _flow(prompt, min(term_width(), 96) - 4):
+            out("    " + line)
+        prompt = "Proceed?"
     while True:
         answer = ask(f"{prompt} ({choices})").lower()
         if not answer:
@@ -2087,10 +2013,7 @@ def glibc_iconv(cc: str, env: dict[str, str], shim_dir: Path) -> tuple[str, str]
             "A GCC built now would need libiconv.so.2 at run time. Check that the C library "
             f"headers provide {GLIBC_ICONV_H}.",
         )
-    info(
-        f"{header} is GNU libiconv's; the build uses glibc's {GLIBC_ICONV_H} instead, so GCC "
-        "will not depend on libiconv.so.2. Nothing on the system is changed."
-    )
+    report_row("iconv", f"Using {GLIBC_ICONV_H} for this build only.")
     return GLIBC_ICONV_H, str(shim_dir)
 
 
@@ -2178,11 +2101,11 @@ def user_agent() -> str:
         for source, find in USER_AGENT_SOURCES:
             found = find()
             if found:
-                info(f"User-Agent from {source}: {S(found, 'dim')}")
+                report_row("User-Agent", source)
                 break
         else:
             found = OWN_USER_AGENT
-            info(f"User-Agent: none found, using {S(found, 'dim')}")
+            report_row("User-Agent", SCRIPT_NAME)
         _user_agent = found
     return _user_agent
 
@@ -2270,44 +2193,10 @@ def parse_series(text: str, available: Sequence[int] | None = None) -> list[int]
     return sorted(chosen)
 
 
-def _show_series(grouped: dict[int, list[Version]]) -> None:
-    newest = max(grouped)
-    out(f"  {S('Stable GCC release series on ftp.gnu.org:', 'bold')}")
-    for m, versions in grouped.items():
-        tag = S("  (newest)", "bgreen") if m == newest else ""
-        count = f"{len(versions)} release{'s' if len(versions) != 1 else ''}"
-        out(
-            f"    {S(f'{m:>3}', 'bold', 'bcyan')}  {S('->', 'dim')}  "
-            f"latest {S(vstr(versions[-1]), 'bold')}  {S(f'({count})', 'dim')}{tag}"
-        )
-
-
-def _ask_release(major: int, versions: list[Version], prompt: Callable[[str, str], str]) -> Version:
-    out(f"  Releases in GCC {major}: " + ", ".join(vstr(v) for v in versions))
-    while True:
-        answer = prompt(
-            f"GCC {major}: exact version, or press Enter for the latest ({vstr(versions[-1])})",
-            vstr(versions[-1]),
-        )
-        try:
-            chosen = parse_version(answer)
-        except UsageError:
-            warn("Type a version such as " + vstr(versions[-1]) + ".")
-            continue
-        if chosen in versions:
-            return chosen
-        warn(f"{answer} is not a GCC {major} release.")
-
-
 def select_versions(
-    releases: Sequence[Version],
-    *,
-    major: str | None,
-    exact: str | None,
-    latest: bool,
-    prompt: Callable[[str, str], str] = ask,
+    releases: Sequence[Version], *, major: str | None, exact: str | None
 ) -> list[Version]:
-    """The releases to build, oldest first; one for each series, or each --gcc-version."""
+    """Select exact releases or the newest release of each requested series, oldest first."""
     grouped = by_major(releases)
     if not grouped:
         raise InstallerError("No GCC releases found on the GNU server.")
@@ -2328,23 +2217,9 @@ def select_versions(
         if not chosen:
             raise UsageError("--gcc-version is empty.")
         return sorted(chosen)
-    if series is None and latest:
-        series = [max(grouped)]
     if series is None:
-        _show_series(grouped)
-        while True:
-            answer = prompt(
-                "Which series? One (15), several (13,15), a range (11-13) or all",
-                str(max(grouped)),
-            )
-            try:
-                series = parse_series(answer, list(grouped))
-                break
-            except UsageError as exc:
-                warn(str(exc))
-    if latest:
-        return [grouped[m][-1] for m in series]
-    return [_ask_release(m, grouped[m], prompt) for m in series]
+        series = [max(grouped)]
+    return [grouped[m][-1] for m in series]
 
 
 # ───────────────────────────────────────────────────────────────────────────── download & verify
@@ -2422,7 +2297,7 @@ def _stream(resp: Any, fh: IO[bytes], total: int, label: str) -> None:
                 rate = done / max(time.monotonic() - started, 1e-6)
                 show_progress(label, done, total, f"{fmt_bytes(done)}  {fmt_bytes(rate)}/s")
             elif total and done * 100 >= total * next_report and done < total:
-                out(f"    {label}: {done * 100 // total}% of {fmt_bytes(total)}")
+                info(f"{label}  {done * 100 // total}% of {fmt_bytes(total)}")
                 next_report = (done * 100 // total // 25 + 1) * 25
     finally:
         clear_progress()
@@ -2720,11 +2595,13 @@ def extract_source(tarball: Path, installer: Path, version: str, digest: str) ->
     for stale in installer.glob(".extract-*"):
         if stale.is_dir() and not stale.is_symlink():
             shutil.rmtree(stale)
-    info("Checking archive members …")
+    if not live_terminal():
+        info("Checking archive members")
     count = check_tar_members(tarball, f"gcc-{version}")
     staging = Path(tempfile.mkdtemp(prefix=".extract-", dir=installer))
     try:
-        info(f"Extracting {count:,} files into {installer} …")
+        if not live_terminal():
+            info(f"Extracting {count:,} entries")
         _unpack(tarball, staging)
         tree = staging / f"gcc-{version}"
         base_ver = (tree / "gcc" / "BASE-VER").read_text(encoding="ascii").strip()
@@ -2736,7 +2613,7 @@ def extract_source(tarball: Path, installer: Path, version: str, digest: str) ->
         shutil.rmtree(staging, ignore_errors=True)
     if live_terminal():
         out(progress_row("Extracted", 100, f"{count:,} entries"))
-    ok(f"Source ready: {src}")
+    report_row("Source", str(src))
     return src
 
 
@@ -3329,10 +3206,16 @@ def discover_candidates(extra_roots: Sequence[str] = ()) -> list[Candidate]:
     env = clean_env()
     host_machine = capture([HOST_CC, "-dumpmachine"], env=env).stdout.strip()
     found: dict[str, Candidate] = {}
+    tool_list = sorted({src for _, src in ALT_SLAVES} | {"gcc"})
 
-    def consider(gcc: str, tool_paths: dict[str, str], origin: str) -> None:
+    def consider(gcc: str, suffix: str, origin: str) -> None:
         real = os.path.realpath(gcc)
-        if real in found or not os.access(gcc, os.X_OK):
+        if not os.path.isfile(gcc) or not os.access(gcc, os.X_OK):
+            return
+        bindir = os.path.dirname(gcc)
+        paths = {t: os.path.join(bindir, t + suffix) for t in tool_list}
+        tools = {t: p for t, p in paths.items() if os.path.isfile(p) and os.access(p, os.X_OK)}
+        if real in found and (found[real].complete or "g++" not in tools):
             return
         version = capture([gcc, "-dumpfullversion"], env=env).stdout.strip()
         machine = capture([gcc, "-dumpmachine"], env=env).stdout.strip()
@@ -3340,29 +3223,24 @@ def discover_candidates(extra_roots: Sequence[str] = ()) -> list[Candidate]:
             return
         if host_machine and machine != host_machine:
             return
-        tools = {t: p for t, p in tool_paths.items() if os.access(p, os.X_OK)}
         found[real] = Candidate(version, gcc, tools, origin, machine)
 
-    tool_list = sorted({src for _, src in ALT_SLAVES} | {"gcc"})
-    for gcc in sorted(glob.glob("/usr/bin/gcc-[0-9]*")):
-        m = re.fullmatch(r"/usr/bin/gcc-(\d+)", gcc)
-        if m:
-            suffix = f"-{m.group(1)}"
-            paths = {t: f"/usr/bin/{t}{suffix}" for t in tool_list}
-            consider(gcc, paths, "distribution package")
+    def scan(bindir: str, origin: str) -> None:
+        # Prefer a versioned driver over its generic alias so its peers stay in the same suite.
+        for gcc in sorted(glob.glob(os.path.join(bindir, "gcc-[0-9]*"))):
+            match = re.fullmatch(r"gcc(-[0-9]+(?:\.[0-9]+){0,2})", os.path.basename(gcc))
+            if match:
+                consider(gcc, match.group(1), origin)
+        consider(os.path.join(bindir, "gcc"), "", origin)
+
+    scan("/usr/bin", "distribution package")
     # RHEL-family GCC Toolset (gcc-toolset-N) lives under /opt/rh.
     for root in sorted(glob.glob("/opt/rh/gcc-toolset-[0-9]*/root/usr")):
-        bindir = os.path.join(root, "bin")
-        paths = {t: os.path.join(bindir, t) for t in tool_list}
-        consider(os.path.join(bindir, "gcc"), paths, root.split("/root/")[0])
+        scan(os.path.join(root, "bin"), root.split("/root/")[0])
     roots = list(dict.fromkeys([*extra_roots, *CANDIDATE_ROOTS]))
     for root in roots:
         for prefix in sorted(glob.glob(os.path.join(root, "gcc-[0-9]*"))):
-            bindir = os.path.join(prefix, "bin")
-            gcc = os.path.join(bindir, "gcc")
-            if os.path.isfile(gcc):
-                paths = {t: os.path.join(bindir, t) for t in tool_list}
-                consider(gcc, paths, prefix)
+            scan(os.path.join(prefix, "bin"), prefix)
     return sorted(found.values(), key=lambda c: c.priority, reverse=True)
 
 
@@ -3459,15 +3337,48 @@ class Alternatives:
         value = re.search(value_re, res.stdout, re.MULTILINE)
         return AltState(status.group(1) if status else "", value.group(1).strip() if value else "")
 
-    def conflicts(self) -> list[str]:
+    def build_gcc_links(self, cand: Candidate) -> dict[str, str]:
+        """Recognize only direct links created by build-gcc.sh for this native compiler."""
+        prefix = Path(cand.gcc).parent.parent
+        marker = prefix / ".gnu-installer"
+        suffix = "-" + cand.version.split(".")[0]
+        if self.chkconfig or not cand.complete or prefix.name != f"gcc-{cand.version}":
+            return {}
+        links: dict[str, str] = {}
+        try:
+            if marker.is_symlink() or not marker.is_file():
+                return {}
+            if self.use_sudo and marker.stat().st_uid != 0:
+                return {}
+            if marker.read_bytes() != b"build-gcc.sh\n":
+                return {}
+            for link, name in self.links():
+                if os.path.lexists(os.path.join(self.altdir, name)):
+                    return {}
+                if not os.path.lexists(link):
+                    continue
+                # The old installer links c++ to c++-N, even when g++-N is the same binary.
+                target = prefix / "bin" / (os.path.basename(link) + suffix)
+                if not os.path.islink(link) or os.readlink(link) != str(target):
+                    return {}
+                if target.is_symlink() or not target.is_file() or not os.access(target, os.X_OK):
+                    return {}
+                links[link] = str(target)
+        except OSError:
+            return {}
+        return links if links.get(os.path.join(self.bin_dir, "gcc")) == cand.gcc else {}
+
+    def conflicts(self, adopting: dict[str, str] | None = None) -> list[str]:
         problems: list[str] = []
         for link, name in self.links():
             expected = os.path.join(self.altdir, name)
             if os.path.lexists(link):
                 if not os.path.islink(link):
                     problems.append(f"{link} is a regular file, not an alternatives link")
-                elif os.readlink(link) != expected:
-                    problems.append(f"{link} -> {os.readlink(link)} is not managed by {ALT_GROUP}")
+                else:
+                    target = os.readlink(link)
+                    if target != expected and target != (adopting or {}).get(link):
+                        problems.append(f"{link} -> {target} is not managed by {ALT_GROUP}")
             if name != ALT_GROUP and self.query(name) is not None:
                 problems.append(f"alternative name '{name}' already belongs to another group")
         return problems
@@ -3479,9 +3390,11 @@ class Alternatives:
                 args += ["--slave", link, f"local-{os.path.basename(link)}", target]
         return args
 
-    def apply(self, cand: Candidate) -> None:
-        require_selectable(cand, self.conflicts() if cand.complete else ())
+    def apply(self, cand: Candidate, *, adopting: dict[str, str] | None = None) -> None:
+        require_selectable(cand, self.conflicts(adopting) if cand.complete else ())
         prior = self.query()
+        if adopting and (prior is not None or self.build_gcc_links(cand) != adopting):
+            raise InstallerError("The existing GCC links changed. Run --switch-only again.")
         master = os.path.join(self.bin_dir, "gcc")
         install = ["--install", master, ALT_GROUP, cand.gcc, str(cand.priority)]
         steps = [install + self.slave_args(cand), ["--set", ALT_GROUP, cand.gcc]]
@@ -3491,9 +3404,22 @@ class Alternatives:
                 if res.returncode != 0:
                     raise InstallerError("update-alternatives failed: " + res.stderr.strip())
             self.verify(cand)
-        except InstallerError:
-            self._restore(prior)
+        except (InstallerError, KeyboardInterrupt):
+            if adopting:
+                self._restore_direct_links(adopting)
+            else:
+                self._restore(prior)
             raise
+
+    def _restore_direct_links(self, links: dict[str, str]) -> None:
+        """Undo an incomplete transfer without overwriting any new files."""
+        if self.current() == links[os.path.join(self.bin_dir, "gcc")]:
+            self.remove()
+        for link, target in links.items():
+            if not os.path.lexists(link):
+                args = ["ln", "-sT", "--", target, link]
+                capture(privileged(args) if self.use_sudo else args, env=clean_env())
+        check_links_resolve(links)
 
     def verify(self, cand: Candidate) -> None:
         expected = default_links(cand, self.bin_dir)
@@ -3687,125 +3613,253 @@ def report_kernel_and_cuda(major: int) -> None:
     kcc = kernel_cc_name()
     kmajor = kernel_compiler_major()
     if kcc and kcc not in ("gcc", "cc"):
-        info(
-            f"Kernel modules: the running kernel's configuration names {kcc}, which DKMS uses "
-            "instead of 'gcc', so this switch does not change how modules are built."
-        )
+        report_row("Kernel", f"DKMS uses {kcc}")
     elif kmajor is not None and kmajor != major:
         warn(
-            f"The running kernel was built with GCC {kmajor} and its configuration does not "
-            f"name a versioned compiler, so DKMS may now build modules with GCC {major}, which "
-            "can fail. If a module build fails, restore the OS default first."
+            f"Kernel built with GCC {kmajor}. If DKMS fails with GCC {major}, "
+            "restore the OS default."
         )
     for root, limit in cuda_gcc_limits():
         if major > limit:
-            warn(
-                f"{root}: nvcc rejects host GCC newer than {limit}. Pass -ccbin {HOST_CXX} "
-                "(the OS compiler) to nvcc, or restore the OS default."
-            )
+            warn(f"{root} supports up to GCC {limit}. Use nvcc -ccbin {HOST_CXX}.")
 
 
-def report_resolution() -> None:
-    clean = shutil.which("gcc", path=DEFAULT_PATH)
-    info(
-        "System default (the standard login PATH): gcc -> "
-        + S(os.path.realpath(clean) if clean else "not found", "bold")
-    )
-    mine = shutil.which("gcc")
-    if mine and clean and os.path.realpath(mine) != os.path.realpath(clean):
-        warn(
-            f"Your current shell PATH finds {mine} first (-> {os.path.realpath(mine)}). That entry "
-            "(e.g. from ~/.bashrc or conda) still wins in your shell; this script does not edit "
-            "your dotfiles."
-        )
-    info("Already-open shells may cache the old location: run 'hash -r' or open a new terminal.")
+def report_resolution(title: str, expected: str) -> None:
+    """Compare the standard login PATH with the caller's PATH after a switch."""
+    system = shutil.which("gcc", path=DEFAULT_PATH)
+    resolved = os.path.realpath(system) if system else ""
+    matches = resolved == os.path.realpath(expected)
+    version = ""
+    if matches and system:
+        version = capture([system, "-dumpfullversion"], env=clean_env(), timeout=5).stdout.strip()
+    heading(title if matches else "Check the default compiler", "bgreen" if matches else "byellow")
+    if VERSION_RE.fullmatch(version):
+        report_row("GCC", version)
+    report_row("Compiler", resolved or "Missing from the login PATH")
+    if not matches:
+        warn(f"Expected {expected} on the login PATH.")
+
+    shell = shutil.which("gcc")
+    if not shell:
+        warn("Your shell PATH has no gcc.")
+        return
+    if os.path.realpath(shell) == resolved:
+        report_row("Refresh", "hash -r or open a new terminal")
+        return
+    # ccache has its own executable path. Compare the actual compiler it invokes.
+    cache = shutil.which("ccache", path=BUILD_PATH)
+    if system and cache and os.path.realpath(shell) == os.path.realpath(cache):
+        direct = capture([system, "-print-prog-name=cc1"], env=clean_env(), timeout=5)
+        wrapped = capture([shell, "-print-prog-name=cc1"], env=dict(os.environ), timeout=5)
+        backend = direct.stdout.strip()
+        actual = wrapped.stdout.strip()
+        if (
+            direct.returncode == wrapped.returncode == 0
+            and os.path.isabs(backend)
+            and os.path.isabs(actual)
+        ):
+            if os.path.realpath(backend) == os.path.realpath(actual):
+                report_row("Shell", "Same compiler via ccache")
+                return
+            report_row("ccache", actual)
+            warn("ccache uses a different compiler. Check PATH and CCACHE_COMPILER.")
+            return
+        warn("Could not verify which compiler ccache uses.")
+    else:
+        warn("Your shell finds a different gcc first. Check PATH.")
+    report_row("Shell PATH", shell)
+
+
+def _compiler_choices(
+    candidates: Sequence[Candidate], current: str | None, fresh: set[str], blocked: bool
+) -> dict[str, Candidate]:
+    """Number only the rows a user can select."""
+    width = term_width()
+    system = os.path.realpath(HOST_CC)
+    rows: list[tuple[Candidate, str]] = []
+    unavailable = []
+    for cand in candidates:
+        real = os.path.realpath(cand.gcc)
+        if not cand.complete:
+            unavailable.append(cand.version + (" (current)" if real == current else ""))
+            continue
+        marks = []
+        if real == current:
+            marks.append(S("Current", "bold", "bgreen"))
+        if real == system:
+            marks.append(S("OS default", "bblue"))
+        if real in fresh:
+            marks.append(S("New", "bmagenta"))
+        missing = [t for t in ("gfortran", "cpp") if t not in cand.tools]
+        if missing:
+            marks.append(S("No " + ", ".join(missing), "yellow"))
+        rows.append((cand, " / ".join(marks) or "Available"))
+
+    heading("Default compiler")
+    out()
+    if rows:
+        version_w = max(7, max(len(c.version) for c, _ in rows)) + 2
+        status_w = max(6, max(visible_len(m) for _, m in rows)) + 2
+        wide = 7 + version_w + status_w + max(len(c.gcc) for c, _ in rows) <= width
+        header = "       " + "GCC".ljust(version_w) + "Status"
+        if wide:
+            header += " " * (status_w - 6) + "Executable"
+        out(S(header, "bold"))
+        for idx, (cand, status) in enumerate(rows, 1):
+            key = S(f"{idx:>2})", "bold", "bcyan")
+            line = f"  {key}  " + S(cand.version.ljust(version_w), "bold")
+            if wide:
+                pad = " " * (status_w - visible_len(status))
+                out(line + status + pad + cand.gcc)
+                continue
+            if visible_len(line + status) > width:
+                status = ("\n" + " " * (7 + version_w)).join(status.split(" / "))
+            out(line + status)
+            path = cand.gcc
+            if len(path) > width - 7 and sum(c.version == cand.version for c, _ in rows) == 1:
+                path = ".../" + "/".join(Path(path).parts[-3:])
+            for part in _wrap(path, width - 7):
+                out("       " + S(part, "dim"))
+    else:
+        out("  No selectable GCC versions found.")
+    if unavailable:
+        out()
+        for part in _wrap("Missing g++    " + ", ".join(unavailable), width - 2):
+            out("  " + S(part, "yellow"))
+    out()
+    if blocked:
+        for part in _wrap("Switching is blocked by an unmanaged gcc link.", width - 2):
+            out("  " + S(part, "yellow"))
+    else:
+        out("   " + S("R)", "bold", "bcyan") + "  Restore the OS default")
+    out("   " + S("K)", "bold", "bcyan") + "  Keep the current compiler")
+    out()
+    return {str(i): cand for i, (cand, _) in enumerate(rows, 1)}
+
+
+def _confirm_link_transfer(
+    legacy: Candidate, selected: Candidate | None, links: dict[str, str], bin_dir: str
+) -> bool:
+    heading("One-time setup for update-alternatives")
+    if selected is None:
+        report_row("Default", "Restore the OS compiler")
+        report_row("Remove", f"{len(links)} overrides in {bin_dir}")
+    else:
+        action = "Keep" if selected is legacy else "Use"
+        report_row("Default", f"{action} GCC {selected.version}")
+        report_row("Transfer", f"{len(links)} links in {bin_dir}")
+        wanted = default_links(selected, bin_dir)
+        added = wanted.keys() - links.keys()
+        removed = links.keys() - wanted.keys()
+        if added:
+            report_row("Add", ", ".join(sorted(added)))
+        if removed:
+            report_row("Remove", ", ".join(sorted(removed)))
+    report_row("Unchanged", "Versioned commands")
+    out()
+    return confirm("Apply these changes?", default=False)
 
 
 def switch_menu(prefix_roots: Sequence[str], highlight: Sequence[str] = ()) -> None:
     switcher = default_switcher()
     candidates = discover_candidates(prefix_roots)
-    chosen = switcher.current()
+    chosen = shutil.which("gcc", path=DEFAULT_PATH)
     current = os.path.realpath(chosen) if chosen else None
+    external = chosen == os.path.join(switcher.bin_dir, "gcc") and not switcher.current()
+    legacy = next((c for c in candidates if c.gcc == current), None) if external else None
+    links = (
+        switcher.build_gcc_links(legacy) if legacy and isinstance(switcher, Alternatives) else {}
+    )
+    blocked = external and not links
     fresh = {os.path.realpath(h) for h in highlight}
-    out()
-    out(f"  {S('Compilers found on this computer', 'bold')}")
-    selectable: dict[str, Candidate] = {}
-    for idx, cand in enumerate(candidates, 1):
-        key = str(idx)
-        marks = []
-        if current and os.path.realpath(cand.gcc) == current:
-            marks.append(S("current default", "bgreen"))
-        if os.path.realpath(cand.gcc) in fresh:
-            marks.append(S("just installed", "bmagenta"))
-        if not cand.complete:
-            marks.append(S("C only (no g++), not selectable", "yellow"))
-        else:
-            selectable[key] = cand
-        missing = [t for t in ("gfortran", "cpp") if t not in cand.tools]
-        detail = f"{cand.origin}" + (f"; no {', '.join(missing)}" if missing else "")
-        num = S(f"{key:>3})", "bold", "bcyan") if cand.complete else S(f"{key:>3})", "dim")
-        out(f"   {num} GCC {S(cand.version, 'bold'):<10}  {cand.gcc}")
-        out(f"        {S(detail, 'dim')}" + (f"  {'  '.join(marks)}" if marks else ""))
-    os_default = os.path.realpath(HOST_CC) if os.path.exists(HOST_CC) else "none"
-    out(f"   {S('  R)', 'bold', 'bcyan')} Restore the OS default ({os_default})")
-    out(f"   {S('  K)', 'bold', 'bcyan')} Keep the current setting")
+    selectable = _compiler_choices(candidates, current, fresh, blocked)
     while True:
-        answer = ask("Choose the default compiler", "K").strip().upper()
+        answer = ask("Choose", "K").strip().upper()
         if answer == "K":
             info("Default compiler unchanged.")
             return
+        if answer != "R" and answer not in selectable:
+            warn("Choose one of the listed options.")
+            continue
+        if blocked:
+            raise InstallerError(f"Cannot change the default while {chosen} is unmanaged.")
+        if links and legacy and isinstance(switcher, Alternatives):
+            if not _confirm_link_transfer(legacy, selectable.get(answer), links, switcher.bin_dir):
+                info("Default compiler unchanged.")
+                return
+            switcher.apply(legacy, adopting=links)
+            if selectable.get(answer) is legacy:
+                report_resolution("Compiler links transferred", legacy.gcc)
+                out()
+                return
         if answer == "R":
-            if switcher.remove():
-                ok("Removed the /usr/local/bin override; the OS default applies again.")
-            else:
-                info("No override was active; the OS default already applies.")
-            report_resolution()
+            removed = switcher.remove()
+            report_resolution("OS default restored" if removed else "OS default unchanged", HOST_CC)
+            out()
             return
-        if answer in selectable:
-            cand = selectable[answer]
-            switcher.apply(cand)
-            ok(f"gcc, g++, cc, c++ … in {ALT_BIN_DIR} now point to GCC {cand.version}.")
-            missing = [t for t, s in ALT_SLAVES if s != "gcc" and s not in cand.tools]
-            if missing:
-                warn("Not provided by this GCC, so found elsewhere on PATH: " + ", ".join(missing))
-            report_resolution()
-            report_kernel_and_cuda(parse_version(cand.version)[0])
-            info(f"To undo later: {SCRIPT_NAME} --switch-only, then R.")
-            return
-        warn("Enter a number from the list, R or K.")
+        cand = selectable[answer]
+        switcher.apply(cand)
+        report_resolution("Default compiler selected", cand.gcc)
+        missing = [t for t, s in ALT_SLAVES if s != "gcc" and s not in cand.tools]
+        if missing:
+            report_row("Not linked", ", ".join(missing))
+        report_kernel_and_cuda(parse_version(cand.version)[0])
+        report_row("Restore", f"{SCRIPT_NAME} --switch-only, then R")
+        out()
+        return
 
 
 # ───────────────────────────────────────────────────────────────────────────── main flow
 
 
-def show_plan(plan: BuildPlan, src: Path, build: Path, res: Resources, tc: HostToolchain) -> None:
-    def row(label: str, value: str) -> None:
-        out(f"  {S(label.ljust(17), 'bold')} {value}")
+def show_command(args: Sequence[str]) -> None:
+    """Keep shell arguments intact when wrapping a command for the terminal."""
+    width = min(term_width(), 100) - 2
+    line = "    "
+    for arg in args:
+        word = shlex.quote(arg)
+        if line.strip() and len(line) + len(word) + 1 > width:
+            out(S(line + " \\", "bgreen"))
+            line = "      "
+        if line.strip():
+            line += " "
+        # Close and reopen quoted words across continuations without adding spaces.
+        while len(line) + len(word) > width:
+            take = max(1, width - len(line) - 2)
+            out(S(line + shlex.quote(arg[:take]) + "\\", "bgreen"))
+            line, arg = "", arg[take:]
+            word = shlex.quote(arg)
+        line += word
+    out(S(line, "bgreen"))
 
-    row("Prefix", str(plan.prefix))
-    row("Languages", f"{', '.join(plan.languages)} (+ LTO)")
-    row(
-        "Stage-1 compiler",
-        f"{tc.cc} / {tc.cxx} (gcc {tc.version}"
-        + (f", {tc.real_cc})" if tc.real_cc != tc.cc else ")"),
-    )
-    row("Make", f"{tc.make} ({tc.make_version})")
-    row("Linker", tc.ld_version)
-    row(
-        "Parallel jobs",
-        f"{plan.jobs} ({res.jobs_source}; {res.cpus} CPUs, "
-        f"{fmt_bytes(res.mem_available)} memory available)",
-    )
-    out(f"  {S('Configure', 'bold')}")
-    out(f"    {S('cd', 'dim')} {build}")
-    out(f"    {S(CONFIG_SHELL, 'dim')} {src}/configure \\")
-    for i, arg in enumerate(plan.configure_args):
-        tail = " \\" if i < len(plan.configure_args) - 1 else ""
-        out(f"      {S(shlex.quote(arg), 'bgreen')}{tail}")
-    make = [HOST_MAKE, f"-j{plan.jobs}", *plan.make_vars, plan.make_target]
-    out(f"  {S('Build', 'bold')}\n    {S(shlex.join(make), 'bgreen')}")
+
+def show_plan(
+    plan: BuildPlan,
+    src: Path,
+    build: Path,
+    res: Resources,
+    tc: HostToolchain,
+    *,
+    commands: bool = True,
+) -> None:
+    report_row("Prefix", str(plan.prefix))
+    report_row("Languages", ", ".join(plan.languages) + " (+ LTO)")
+    report_row("Host GCC", f"{tc.version} ({tc.cc}, {tc.cxx})")
+    report_row("Make", tc.make_version)
+    report_row("Linker", tc.ld_version)
+    report_row("Build", plan.make_target)
+    report_row("Jobs", f"{plan.jobs} ({res.jobs_source})")
+    report_row("Available", f"{res.cpus} CPUs, {fmt_bytes(res.mem_available)} memory")
     for note in plan.notes:
         info(note)
+    if commands:
+        heading("Configure")
+        show_command(["cd", str(build)])
+        show_command([CONFIG_SHELL, str(src / "configure"), *plan.configure_args])
+        heading("Build")
+        show_command([HOST_MAKE, f"-j{plan.jobs}", *plan.make_vars, plan.make_target])
+    else:
+        report_row("Full plan", "Use --dry-run to see the commands.")
 
 
 LINK_SERIALIZATION_ARG = "--enable-link-serialization="
@@ -3959,8 +4013,9 @@ def as_installer_error(exc: Exception) -> InstallerError:
 
 def _report_error(exc: InstallerError) -> None:
     fail(str(exc))
-    for line in exc.hint.splitlines():
-        print(f"    {line}", file=sys.stderr)
+    if exc.hint:
+        for line in _flow(exc.hint, min(term_width(), 96) - 4):
+            print(f"    {line}", file=sys.stderr, flush=True)
 
 
 def run_install(args: argparse.Namespace) -> int:
@@ -3983,11 +4038,9 @@ def run_install(args: argparse.Namespace) -> int:
 
     phases.start("Choosing the GCC release")
     releases = parse_release_index(fetch_text(GNU_INDEX_URL))
-    versions = select_versions(
-        releases, major=args.major, exact=args.gcc_version, latest=args.latest
-    )
+    versions = select_versions(releases, major=args.major, exact=args.gcc_version)
     batch = len(versions) > 1
-    ok("Selected GCC " + ", ".join(S(vstr(v), "bold") for v in versions))
+    report_row("Selected", "GCC " + ", ".join(map(vstr, versions)))
 
     outcomes: list[Outcome] = []
     todo: list[Version] = []
@@ -4013,8 +4066,7 @@ def run_install(args: argparse.Namespace) -> int:
             return 0
         if not args.keep_cache and interactive():
             clean_as_you_go = confirm(
-                "Delete each release's source and build trees as soon as it is installed and "
-                "verified (logs are kept)?",
+                "Delete source and build trees after each verified install? Logs stay.",
                 default=True,
             )
 
@@ -4028,13 +4080,12 @@ def run_install(args: argparse.Namespace) -> int:
             session_phases = phases
             if batch:
                 session_phases = Phases()
-                out()
-                out(S(f"  ━━ GCC {ver} ({index} of {len(todo)}) ━━", "bold", "bmagenta"))
+                heading(f"GCC {ver} ({index} of {len(todo)})")
             started = time.monotonic()
             outcome = Outcome(ver, prefix, "failed", installer=installer)
             try:
                 ensure_private_dir(work_dir)
-                info(f"Work folder: {work_dir}")
+                report_row("Work folder", str(work_dir))
                 ensure_plain_dir(installer)
                 with DirLock(installer / LOCK_FILE):
                     session = Session(
@@ -4076,24 +4127,19 @@ def run_install(args: argparse.Namespace) -> int:
 
 
 def _batch_summary(outcomes: Sequence[Outcome]) -> None:
-    out()
-    out(S("  Summary", "bold"))
-    width = max(len(o.version) for o in outcomes)
-    for o in outcomes:
-        style = "bgreen" if o.good else "bred"
-        mark = "OK" if o.good else "Failed"
-        took = f"  {S(fmt_duration(o.seconds), 'dim')}" if o.seconds else ""
-        out(
-            f"    {S(mark, style, 'bold')} GCC {o.version.ljust(width)}  {S(o.status, style)}{took}"
-        )
-        if o.status == "installed":
-            out(f"        {S(str(o.prefix), 'dim')}")
-        elif o.detail:
-            first = o.detail.splitlines()[0]
-            out(f"        {S(first, 'dim')}")
+    heading("Release summary")
+    for result in outcomes:
+        elapsed = fmt_duration(result.seconds) if result.seconds else ""
+        style = "bgreen" if result.good else "bred"
+        status = S(result.status.ljust(14), style) + elapsed
+        report_row(f"GCC {result.version}", status.rstrip())
+        if result.status == "installed":
+            report_row("Location", str(result.prefix))
+        elif result.detail:
+            report_row("Reason", result.detail.splitlines()[0])
     bad = sum(not o.good for o in outcomes)
     if bad:
-        fail(f"{bad} of {len(outcomes)} release(s) did not install; details are above.")
+        fail(f"{bad} of {len(outcomes)} releases did not install.")
 
 
 def _after_install(
@@ -4105,9 +4151,12 @@ def _after_install(
     cleanup: bool,
 ) -> None:
     """Once per run: shell warnings, the default compiler, versioned commands, cleanup."""
-    for note in shell_environment_notes(installed[-1].prefix, dict(os.environ)):
-        warn(note)
-    phases.start("Default compiler")
+    notes = shell_environment_notes(installed[-1].prefix, dict(os.environ))
+    if notes:
+        heading("Shell environment", "byellow")
+        for note in notes:
+            warn(note)
+    phases.start("Compiler commands")
     # The compilers are installed and verified; a failure here is reported and the remaining steps
     # still run.
     try:
@@ -4115,12 +4164,10 @@ def _after_install(
             highlight = [str(o.prefix / "bin" / "gcc") for o in installed]
             switch_menu([str(prefix_root)], highlight=highlight)
         else:
-            info(f"No terminal: default compiler unchanged. Later: {SCRIPT_NAME} --switch-only")
+            report_row("Default", f"Unchanged. Use {SCRIPT_NAME} --switch-only to switch.")
     except InstallerError as exc:
         _report_error(exc)
-        info(
-            f"The default compiler is unchanged; try again later with {SCRIPT_NAME} --switch-only."
-        )
+        info(f"Check the default with {SCRIPT_NAME} --switch-only.")
     try:
         _offer_versioned_commands(args, installed)
     except InstallerError as exc:
@@ -4131,28 +4178,24 @@ def _after_install(
 
 def _offer_versioned_commands(args: argparse.Namespace, installed: Sequence[Outcome]) -> None:
     example = f"gcc-{installed[-1].version}"
-    if args.versioned_commands:
-        yes = S("yes (--versioned-commands)", "dim")
-        info(f"Add version-suffixed commands ({example}, …)? {yes}")
-    elif not interactive():
-        info(f"No terminal: no {example}-style commands added (pass --versioned-commands).")
-        return
-    elif not confirm(
-        f"Add version-suffixed commands ({example}, g++-{installed[-1].version}, …) to "
-        f"{ALT_BIN_DIR}? They do not change the default compiler.",
-        default=True,
-    ):
-        return
+    if not args.versioned_commands:
+        if not interactive():
+            report_row(
+                "Versioned", f"Skipped {example} and related links. Use --versioned-commands."
+            )
+            return
+        if not confirm(
+            f"Add commands like {example} to {ALT_BIN_DIR}? The default stays the same.",
+            default=True,
+        ):
+            return
     for o in installed:
         links = add_versioned_commands(o.prefix, o.version)
         if links:
             names = ", ".join(os.path.basename(link) for link in links[:3])
             more = f" and {len(links) - 3} more" if len(links) > 3 else ""
             ok(f"GCC {o.version}: {names}{more} in {ALT_BIN_DIR}")
-            info(
-                f"To remove them: sudo find {ALT_BIN_DIR} -maxdepth 1 -lname "
-                f"'{o.prefix}/bin/*' -delete"
-            )
+            report_row("Link target", f"{o.prefix}/bin/")
 
 
 def _delete_trees(outcome: Outcome) -> None:
@@ -4179,7 +4222,7 @@ def _delete_trees(outcome: Outcome) -> None:
 
 
 def clean_build_files(places: Sequence[Path], *, dry_run: bool) -> int:
-    Phases().start("Cleaning earlier build files")
+    Phases().start("Cleanup preview" if dry_run else "Cleaning earlier build files")
     folders = []
     for place in dict.fromkeys(places):
         for path in sorted(place.iterdir()) if place.is_dir() else ():
@@ -4191,13 +4234,14 @@ def clean_build_files(places: Sequence[Path], *, dry_run: bool) -> int:
                 folders.append(path)
     if not folders:
         where = " or ".join(str(p) for p in dict.fromkeys(places))
-        ok(f"Nothing to clean: no gcc_X.Y.Z_installer folders in {where}.")
+        ok("Nothing to clean.")
+        report_row("Checked", where)
         return 0
     failed, freed = 0, 0
     for folder in folders:
         size = _du(folder)
         if dry_run:
-            info(f"Would delete {folder} ({fmt_bytes(size)})")
+            report_row(fmt_bytes(size), str(folder))
             continue
         try:
             _delete_installer_dir(folder)
@@ -4206,18 +4250,15 @@ def clean_build_files(places: Sequence[Path], *, dry_run: bool) -> int:
             _report_error(exc)
             continue
         freed += size
-        ok(f"Deleted {folder} ({fmt_bytes(size)})")
+        report_row(fmt_bytes(size), f"Deleted {folder}")
     out()
     if dry_run:
-        ok(f"Dry run: nothing was deleted ({len(folders)} folder(s) would be).")
+        ok(f"Dry run complete. Nothing deleted. Folders found: {len(folders)}.")
         return 0
     if failed:
-        fail(
-            f"Clean FAILED: {failed} of {len(folders)} folder(s) could not be deleted "
-            f"(freed {fmt_bytes(freed)})."
-        )
+        fail(f"Could not delete {failed} of {len(folders)} folders. Freed {fmt_bytes(freed)}.")
         return 1
-    ok(f"Clean succeeded: deleted {len(folders)} folder(s), freed {fmt_bytes(freed)}.")
+    ok(f"Cleanup complete. Freed {fmt_bytes(freed)}.")
     return 0
 
 
@@ -4352,8 +4393,8 @@ class Session:
                         else "A real run would start over."
                     )
                 out()
-                ok(f"Dry run complete. Source: {self.src}")
-                info("Nothing was configured, built or installed.")
+                ok("Dry run complete. Nothing built or installed.")
+                report_row("Source", str(self.src))
                 return "dry run"
             mode = self.choose_resume(prior)
             if mode == "cancel" or not self.confirm_build(resources):
@@ -4379,7 +4420,14 @@ class Session:
         finally:
             if self.own_keeper:
                 self.keeper.stop()
-        _summary(self.ver, self.prefix, self.timings, self.tests, self.installer)
+        _summary(
+            self.ver,
+            self.prefix,
+            self.timings,
+            self.tests,
+            self.installer,
+            verbose=self.args.verbose,
+        )
         return "installed"
 
     def download(self) -> None:
@@ -4401,7 +4449,7 @@ class Session:
                         info(f"Moved {found} to {self.tarball} for verification.")
             self.cached = owned_file(self.tarball)
             if self.cached:
-                info(f"Using {self.tarball}. Its signature will be checked again.")
+                report_row("Archive", str(self.tarball))
             else:
                 download(self.tarball_urls, self.tarball, self.tarball.name)
             self._fetch_signature_files(refresh=False)
@@ -4412,7 +4460,7 @@ class Session:
         for url, path in ((sig_url, self.sig), (KEYRING_URL, self.keyring)):
             if not refresh and owned_file(path):
                 self.reused_meta = True
-                info(f"Using the saved {path.name}.")
+                report_row("Cached", path.name)
             else:
                 download([url], path, path.name)
 
@@ -4431,11 +4479,11 @@ class Session:
             ok("All build packages are installed.")
             return
         if missing:
-            info("Missing packages: " + S(" ".join(missing), "bold"))
+            report_row("Required", " ".join(missing))
         if missing_optional:
-            info("Optional, installed if available: " + " ".join(missing_optional))
+            report_row("Optional", " ".join(missing_optional))
         if self.args.dry_run:
-            warn("--dry-run: not installing them.")
+            info("Dry run. Package installation skipped.")
             return
         question = f"Install them with {pkgs.manager} now?"
         if not confirm(question, default=True, assume_yes=self.args.yes):
@@ -4485,8 +4533,9 @@ class Session:
             download(self.tarball_urls, self.tarball, self.tarball.name)
             signature = self._check_signature(gpgv)
         digest = sha256_file(self.tarball)
-        ok(f"Good signature from GCC release key {signature.primary_key} ({signature.signer})")
-        info(f"sha256 {digest}")
+        ok(f"Signature verified for {signature.signer}.")
+        report_row("Release key", signature.primary_key)
+        report_row("SHA256", digest)
         self.manifest.update(
             tarball=str(self.tarball),
             tarball_sha256=digest,
@@ -4520,9 +4569,8 @@ class Session:
         resources = plan_resources(self.args.jobs)
         if resources.jobs > resources.heuristic_jobs:
             warn(
-                f"--jobs {resources.jobs} is above the {resources.heuristic_jobs} jobs that "
-                f"{fmt_bytes(resources.mem_available)} of available memory allows at "
-                f"~{MEM_GIB_PER_JOB} GiB per job; the build may run out of memory."
+                f"Requested {resources.jobs} jobs. This machine has capacity for about "
+                f"{resources.heuristic_jobs}. The build may run out of memory."
             )
         if self.args.multilib:
             check_multilib_headers(self.distro.packages.multilib, dry_run=self.args.dry_run)
@@ -4541,7 +4589,14 @@ class Session:
             multiarch=self.distro.family == "debian",
             isl=self.has_isl,
         )
-        show_plan(plan, self.src, self.build, resources, toolchain)
+        show_plan(
+            plan,
+            self.src,
+            self.build,
+            resources,
+            toolchain,
+            commands=self.args.dry_run or self.args.verbose,
+        )
         self.manifest.update(
             prefix=str(self.prefix),
             triplet=triplet,
@@ -4583,7 +4638,8 @@ class Session:
                 info("--resume: there is no earlier build to continue; starting fresh.")
             return "fresh"
         self.phases.start("Earlier build found")
-        info(f"{self.build} holds an earlier build of GCC {self.ver}: {prior.describe()}.")
+        report_row("Build", str(self.build))
+        report_row("Status", prior.describe())
         reason = prior.obstacle()
         if reason:
             if self.args.resume or self.legacy:
@@ -4603,33 +4659,34 @@ class Session:
                 "forced": prior.forced,
             }
             self.manifest["configure_args"] = list(prior.configure_args)
-            info(f"Continuing with the configure options recorded in {self.build}.")
+            info("Reusing the saved configuration.")
         if choice == "resume" and prior.state == "built":
             return "built"
         return choice
 
     def _ask_resume(self, prior: PriorBuild) -> str:
         if self.args.resume:
-            info(f"Resume it? {S('yes (--resume)', 'dim')}")
             return "resume"
         if self.args.yes or not interactive():
             if self.legacy:
                 raise InstallerError(
                     "An earlier build exists beside the script. Pass --resume to continue it."
                 )
-            info("Starting over; pass --resume to continue that build instead.")
+            info("Starting over. Use --resume to reuse the build.")
             return "fresh"
         if not prior.clean:
             warn(
                 "Files that were being written when it stopped may be incomplete, and make "
                 "cannot tell. Starting over is the safe choice."
             )
-        out(f"    {S('R', 'bold')}  Resume: make continues where it stopped, finished work is kept")
-        out(f"    {S('S', 'bold')}  Start over: delete the build directory and configure again")
-        out(f"    {S('C', 'bold')}  Cancel")
+        out()
+        out("   " + S("R)", "bold", "bcyan") + "  Resume the build")
+        out("   " + S("S)", "bold", "bcyan") + "  Delete the build and start over")
+        out("   " + S("C)", "bold", "bcyan") + "  Cancel")
+        out()
         default = "R" if prior.clean else "S"
         while True:
-            answer = ask("Resume, start over or cancel? (R/S/C)", default).strip().lower()
+            answer = ask("Choose", default).strip().lower()
             if answer in ("r", "resume"):
                 return "resume"
             if answer in ("s", "start over"):
@@ -4678,12 +4735,9 @@ class Session:
     ) -> None:
         verb = "Resuming the build" if resumed else "Building"
         self.phases.start(f"{verb} ({plan.make_target}, -j{plan.jobs})")
-        info(f"This is the long part. Complete output: {self.logs}")
+        report_row("Logs", str(self.logs))
         if not self.args.verbose:
-            info(
-                "Link progress counts each compiler equally. ~ includes partial LTO work or "
-                "compares compile counts with the previous stage."
-            )
+            report_row("Progress", "~ marks estimates from compile counts or partial LTO links.")
         self._mark_build("building", stage=current_stage(self.build))
         try:
             # Only count LTO partitions from this build.
@@ -4809,7 +4863,8 @@ class Session:
         No make recipe runs as root, so the build tree gets no root-owned files, and the prefix is
         created only once a complete staged tree exists.
         """
-        self.phases.start(f"Installing into {self.prefix}")
+        self.phases.start("Installing")
+        report_row("Prefix", str(self.prefix))
         with self._timed("install"):
             if self.stage.exists() or self.stage.is_symlink():
                 remove_owned_tree(self.stage, self.installer, STAGE_MARKER)
@@ -4845,7 +4900,7 @@ class Session:
             )
             remove_owned_tree(self.stage, self.installer, STAGE_MARKER)
             specs, libdir, libdir32 = install_specs(self.prefix, self.installer, self.args.multilib)
-            ok(f"RUNPATH rule written to {specs}")
+            report_row("RUNPATH", str(specs))
         self.manifest.update(specs=str(specs), runtime_libdir=libdir, prefix_bytes=_du(self.prefix))
         if libdir32:
             self.manifest["runtime_libdir32"] = libdir32
@@ -4868,11 +4923,18 @@ class Session:
             )
         finally:
             clear_progress()
-        if live_terminal() and all(c.passed for c in checks):
-            out(progress_row("Verified", 100, f"{len(checks)} checks"))
+        count = sum(c.passed for c in checks)
+        skipped = sum(c.detail.startswith("not run") for c in checks)
+        if count == len(checks):
+            ok(f"Compiler checks passed: {count - skipped}.")
+        else:
+            fail(f"{len(checks) - count} of {len(checks)} compiler checks failed.")
         for check in checks:
-            detail = S(f": {check.detail}", "dim") if check.detail else ""
-            (ok if check.passed else fail)(check.name + detail)
+            if check.detail.startswith("not run"):
+                info(f"Skipped {check.name}. {check.detail.partition(': ')[2]}")
+            elif not check.passed or self.args.verbose:
+                detail = f"  {check.detail}" if check.detail else ""
+                (ok if check.passed else fail)(check.name + detail)
         self.manifest["smoke_tests"] = [c.__dict__ for c in checks]
         gcc_v = capture([str(self.prefix / "bin" / "gcc"), "-v"], env=clean_env()).stderr
         self.manifest["gcc_v"] = gcc_v.strip()
@@ -4945,42 +5007,41 @@ def _report_tests(tests: TestSummary) -> None:
     if not tests.ran:
         warn("No test summaries (*.sum) were produced: the test suite did NOT run.")
         return
-    totals = ", ".join(f"{k}: {v}" for k, v in tests.counts.items())
-    info("Test totals: " + totals)
+    heading("Test results")
+    for label, count in tests.counts.items():
+        report_row(label.capitalize(), f"{count:,}", col=24)
     for suite, counts in tests.per_suite.items():
-        bad = counts.get("unexpected failures", 0) + counts.get("unexpected successes", 0)
-        if bad:
-            warn(
-                f"{suite}: {counts.get('unexpected failures', 0)} unexpected failures, "
-                f"{counts.get('unexpected successes', 0)} unexpected successes"
-            )
+        failures = counts.get("unexpected failures", 0)
+        successes = counts.get("unexpected successes", 0)
+        if failures or successes:
+            warn(f"{suite}  {failures:,} unexpected failures, {successes:,} unexpected successes")
 
 
 def _summary(
-    ver: str, prefix: Path, timings: dict[str, float], tests: TestSummary, installer: Path
+    ver: str,
+    prefix: Path,
+    timings: dict[str, float],
+    tests: TestSummary,
+    installer: Path,
+    *,
+    verbose: bool = False,
 ) -> None:
-    steps = ", ".join(f"{k} {fmt_duration(v)}" for k, v in timings.items())
-    rows = [
-        ("Compiler", f"{prefix}/bin/gcc  (g++, gfortran, ...)"),
-        ("Use it", f"PATH={prefix}/bin:$PATH && export PATH  (or choose it below)"),
-        ("Time", f"{fmt_duration(sum(timings.values()))} " + S(f"({steps})", "dim")),
-    ]
+    heading(f"GCC {ver} installed and verified", "bgreen")
+    report_row("Compiler", str(prefix / "bin" / "gcc"))
+    report_row("Time", fmt_duration(sum(timings.values())))
     if tests.ran:
         passed = tests.counts.get("expected passes", 0)
         failed = tests.counts.get("unexpected failures", 0)
-        rows.append(("Tests", f"{passed} passed, {failed} unexpected failures"))
-    rows += [
-        ("Record", f"{prefix}/share/install_gcc/manifest.json"),
-        ("Logs", str(installer / "logs")),
-        (
-            "gdb",
-            f"add 'add-auto-load-safe-path {prefix}' to ~/.gdbinit to load its libstdc++ pretty-printers",
-        ),
-    ]
-    out()
-    out(S(f"  GCC {ver} is installed and verified.", "bold", "bgreen"))
-    for label, value in rows:
-        out(f"    {S(label.ljust(10), 'bold')} {value}")
+        report_row("Tests", f"{passed:,} passed, {failed:,} unexpected failures")
+    report_row("Manifest", str(prefix / "share" / "install_gcc" / "manifest.json"))
+    report_row("Logs", str(installer / "logs"))
+    if verbose:
+        heading("Step times")
+        for name, seconds in timings.items():
+            report_row(name.capitalize(), fmt_duration(seconds))
+        heading("Optional shell and debugger settings")
+        report_row("PATH", f"PATH={prefix}/bin:$PATH && export PATH")
+        report_row("~/.gdbinit", f"add-auto-load-safe-path {prefix}")
 
 
 def shell_environment_notes(prefix: Path, environ: dict[str, str]) -> list[str]:
@@ -4991,47 +5052,32 @@ def shell_environment_notes(prefix: Path, environ: dict[str, str]) -> list[str]:
     """
     notes: list[str] = []
     if environ.get("LD_LIBRARY_PATH"):
-        notes.append(
-            "LD_LIBRARY_PATH is set in this shell. The loader searches it before RUNPATH, so an "
-            "older libstdc++ there can win ('GLIBCXX_… not found')."
-        )
+        notes.append("LD_LIBRARY_PATH may load an older libstdc++ before this GCC's runtime.")
     conda = environ.get("CONDA_PREFIX")
     if conda and (Path(conda) / "lib" / "libstdc++.so.6").exists():
-        notes.append(
-            f"Conda environment {conda} has its own libstdc++. Python extensions built with this "
-            "g++ and loaded into that environment's Python get the libstdc++ it already "
-            "loaded, which may be older."
-        )
+        notes.append(f"Python extensions in {conda} may use Conda's older libstdc++.")
     path = environ.get("PATH", "")
     for tool in ("as", "ld"):
         found = shutil.which(tool, path=path)
         system = f"/usr/bin/{tool}"
         if found and os.path.realpath(found) != os.path.realpath(system):
-            notes.append(
-                f"Your PATH finds '{tool}' at {found}, not {system}. {prefix}/bin/gcc runs the "
-                f"first '{tool}' on PATH, so it would use that one."
-            )
+            notes.append(f"{prefix}/bin/gcc may use {found} from PATH instead of {system}.")
     return notes
 
 
 def _offer_cleanup(args: argparse.Namespace, installed: Sequence[Outcome]) -> None:
     """Ask once whether to delete the source and build trees of the releases just installed."""
     dirs = ", ".join(str(o.installer) for o in installed)
-    kept = f"Build files kept in {dirs} (delete gcc-*/ and build/ there to free space)."
-    if args.keep_cache:
-        info(f"Delete the leftover source and build trees? {S('no (--keep-cache)', 'dim')}")
-        info(kept)
-        return
-    if not interactive():
-        info(kept)
+    if args.keep_cache or not interactive():
+        report_row("Build files", dirs)
         return
     trees = [t for o in installed for t in (o.build, o.src) if t is not None and t.is_dir()]
     if not trees:
         return
     size = sum(_du(t) for t in trees)
-    question = f"Delete the leftover source and build trees ({fmt_bytes(size)})? Logs are kept."
+    question = f"Delete source and build trees ({fmt_bytes(size)})? Logs stay."
     if not confirm(question, default=True):
-        info(kept)
+        report_row("Build files", dirs)
         return
     for o in installed:
         _delete_trees(o)
@@ -5059,8 +5105,6 @@ def release_work_dir(requested: Path, ver: str) -> Path:
 
 
 def validate_args(args: argparse.Namespace) -> None:
-    if args.gcc_version is not None and args.latest:
-        raise UsageError("--gcc-version and --latest contradict each other.")
     if args.gcc_version is not None:
         for item in args.gcc_version.split(","):
             if item.strip():
@@ -5071,7 +5115,6 @@ def validate_args(args: argparse.Namespace) -> None:
     build_flags = {
         "--major": args.major is not None,
         "--gcc-version": args.gcc_version is not None,
-        "--latest": args.latest,
         "--trust-key": args.trust_key is not None,
         "--languages": args.languages != ",".join(DEFAULT_LANGUAGES),
         "--jobs": args.jobs is not None,
