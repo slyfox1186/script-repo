@@ -1,11 +1,24 @@
 #!/usr/bin/env bash
 
+chrome_user_agent() {
+    local source_path lookup_path script_text
+    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
+        bash "$lookup_path"
+    else
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
+        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        bash -c "$script_text" user_agent_lookup.sh
+    fi
+}
+
 clear
 
 # Create variables
 cwd="${PWD}"
+user_agent=$(chrome_user_agent) || exit 1
 tmp_dir="$(mktemp -d)"
-user_agent='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36'
 
 # Create and cd into a random directory
 cd "${tmp_dir}" || exit 1

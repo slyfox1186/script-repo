@@ -1,37 +1,50 @@
 #!/usr/bin/env bash
-# Print the latest stable Chrome User-Agent string. Windows by default, -l or --linux for Linux.
-# From another script: ua=$(bash user_agent_string_finder.sh) or ua=$(bash user_agent_string_finder.sh -l)
+# Print the latest stable Chrome User-Agent. Windows is the default.
+set -euo pipefail
 
-case $1 in
-    -l|--linux) os="X11; Linux x86_64" vh=linux cd=Linux ;;
-    "")         os="Windows NT 10.0; Win64; x64" vh=win cd=Windows ;;
-    *)          echo "Usage: ${0##*/} [-l|--linux]" >&2; exit 2 ;;
-esac
+os='Windows NT 10.0; Win64; x64'
+platform=win
+label=Windows
+refresh=false
+for arg in "$@"; do
+    case $arg in
+        -l|--linux) os='X11; Linux x86_64'; platform=linux; label=Linux ;;
+        -f|--force|--refresh-ua) refresh=true ;;
+        -h|--help) printf 'Usage: %s [--linux] [--force]\n' "${0##*/}"; exit 0 ;;
+        *) printf 'Unknown option: %s\n' "$arg" >&2; exit 2 ;;
+    esac
+done
 
+dir="/tmp/gnu-chrome-ua-$EUID"
+mkdir -m 700 "$dir" 2>/dev/null ||
+    [[ -d $dir && ! -L $dir && -O $dir && $(stat -c %a "$dir") == 700 ]] ||
+    { printf 'Unsafe Chrome cache directory: %s\n' "$dir" >&2; exit 1; }
+cache="$dir/$platform"
 major=""
-cache="${XDG_CACHE_HOME:-$HOME/.cache}/chrome_ua_major_$vh"
-printf -v now '%(%s)T' -1
-
-# Use the cached major version if it is less than 6 hours old.
-if [[ -s $cache ]] && (( now - $(stat -c %Y "$cache") < 21600 )); then
+if [[ -f $cache && ! -L $cache ]]; then
     major=$(<"$cache")
-else
+    [[ $major =~ ^[1-9][0-9]{0,3}$ ]] || major=""
+fi
+
+# Cache only the major version, separately for each platform.
+printf -v now '%(%s)T' -1
+mtime=$(stat -c %Y "$cache" 2>/dev/null || echo 0)
+if [[ $refresh == true || -z $major ]] || (( now < mtime || now - mtime >= 21600 )); then
+    fresh=false
     for url in \
-        "https://versionhistory.googleapis.com/v1/chrome/platforms/$vh/channels/stable/versions?pageSize=1&order_by=version%20desc" \
-        "https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=$cd&num=1"; do
-        if [[ $(curl -fsS --connect-timeout 3 --max-time 6 "$url" 2>/dev/null) =~ \"version\"[[:space:]]*:[[:space:]]*\"([0-9]+)\.[0-9.]+\" ]]; then
-            major=${BASH_REMATCH[1]}
-            mkdir -p "${cache%/*}" && printf '%s' "$major" > "$cache.$$" && mv -f "$cache.$$" "$cache"
-            break
-        fi
+        "https://versionhistory.googleapis.com/v1/chrome/platforms/$platform/channels/stable/versions?pageSize=1&order_by=version%20desc" \
+        "https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=$label&num=1"; do
+        json=$(curl -qfsS --connect-timeout 3 --max-time 6 "$url" 2>/dev/null) || continue
+        [[ $json =~ \"version\"[[:space:]]*:[[:space:]]*\"([1-9][0-9]{0,3})\.[0-9]+\.[0-9]+\.[0-9]+\" ]] || continue
+        major=${BASH_REMATCH[1]}
+        tmp=$(mktemp -- "$dir/$platform.XXXXXX")
+        trap 'rm -f -- "$tmp"' EXIT
+        printf '%s\n' "$major" > "$tmp"
+        mv -fT -- "$tmp" "$cache"
+        fresh=true
+        break
     done
-    # Both sources failed: fall back to an older cached value if there is one.
-    [[ -z $major && -s $cache ]] && major=$(<"$cache")
+    [[ -n $major ]] || { echo 'Could not determine the stable Chrome version.' >&2; exit 1; }
+    [[ $fresh == true ]] || echo 'Warning: using the last cached Chrome version.' >&2
 fi
-
-if [[ ! $major =~ ^[0-9]+$ ]]; then
-    echo "Error: could not determine the latest Chrome version." >&2
-    exit 1
-fi
-
 printf 'Mozilla/5.0 (%s) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%s.0.0.0 Safari/537.36\n' "$os" "$major"

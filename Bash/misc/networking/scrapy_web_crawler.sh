@@ -1,5 +1,18 @@
 #!/usr/bin/env bash
 
+chrome_user_agent() {
+    local source_path lookup_path script_text
+    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
+        bash "$lookup_path"
+    else
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
+        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        bash -c "$script_text" user_agent_lookup.sh
+    fi
+}
+
 # GitHub:
 # Purpose: Crawl webpages and output to results.txt
 # Updated: 06.22.24
@@ -7,9 +20,9 @@
 set -euo pipefail
 
 prompt() {
-    local prompt_text=$1
-    local default_value=${2-}
-    local user_input
+    local prompt_text default_value user_input
+    prompt_text=$1
+    default_value=${2-}
 
     if [[ -n "$default_value" ]]; then
         read -r -p "$prompt_text ($default_value): " user_input
@@ -30,10 +43,10 @@ output_file=$(prompt "Enter the output file name (e.g., results.json)" "results.
 [[ "$start_url" =~ ^https?://[^[:space:]\'\"]+$ ]] || { echo "Start URL must begin with http:// or https:// and contain no whitespace or quotes." >&2; exit 1; }
 [[ -n "$output_file" ]] || { echo "Output file name is required." >&2; exit 1; }
 
+user_agent=$(chrome_user_agent) || exit 1
 cat > info_spider.py <<EOL
 import scrapy
 from scrapy.crawler import CrawlerProcess
-from scrapy.utils.project import get_project_settings
 import random
 import time
 
@@ -41,15 +54,10 @@ class InfoSpider(scrapy.Spider):
     name = 'info_spider'
     start_urls = ['${start_url}']
 
-    user_agents = [
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
-        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
-        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Firefox/89.0',
-        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/14.0.1 Safari/605.1.15'
-    ]
+    user_agent = '${user_agent}'
 
     custom_settings = {
+        'USER_AGENT': user_agent,
         'ROBOTSTXT_OBEY': False,
         'DOWNLOAD_DELAY': 5,
         'CONCURRENT_REQUESTS': 1,
@@ -62,7 +70,7 @@ class InfoSpider(scrapy.Spider):
             yield scrapy.Request(url,
                                  callback=self.parse,
                                  headers={
-                                     'User-Agent': random.choice(self.user_agents),
+                                     'User-Agent': self.user_agent,
                                      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
                                      'Accept-Language': 'en-US,en;q=0.5',
                                      'Referer': 'https://www.google.com/',
@@ -88,7 +96,7 @@ class InfoSpider(scrapy.Spider):
                 time.sleep(random.uniform(1, 3))
                 yield response.follow(link,
                                       self.parse,
-                                      headers={'User-Agent': random.choice(self.user_agents)},
+                                      headers={'User-Agent': self.user_agent},
                                       dont_filter=True
                                      )
 

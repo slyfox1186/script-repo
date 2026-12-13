@@ -1,5 +1,18 @@
 #!/usr/bin/env bash
 
+chrome_user_agent() {
+    local source_path lookup_path script_text
+    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
+        bash "$lookup_path"
+    else
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
+        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        bash -c "$script_text" user_agent_lookup.sh
+    fi
+}
+
 clear
 
 echo "Discord Update Script - version 1.2"
@@ -37,7 +50,7 @@ download_and_install_discord() {
 
     if [[ "$installed_ver" != "$current_ver" ]] && [[ ! -f "$file_name" ]]; then
         echo "Downloading $file_name"
-        wget --show-progress -U "Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0" -O "$file_name" "$url"
+        wget --show-progress -U "$user_agent" -O "$file_name" "$url"
         sudo apt update
         sudo apt install -y "./$file_name"
         rm -f "$file_name"
@@ -54,11 +67,9 @@ uninstall_discord() {
     sudo apt -y remove discord
 }
 
-# Discover the latest version
-latest_ver=$(curl -fsS -A "$user_agent" "https://discord.com/api/download?platform=linux&format=deb" | grep -oP 'discord-0.0.\K\d+' | head -n1)
-
 # Main function
 main() {
+    local user_agent latest_ver
     echo "Choose an option:"
     echo "1. Install latest Discord release"
     echo "2. Uninstall Discord"
@@ -68,6 +79,8 @@ main() {
 
     case $choice in
         1)
+            user_agent=$(chrome_user_agent) || return 1
+            latest_ver=$(curl -fsS -A "$user_agent" "https://discord.com/api/download?platform=linux&format=deb" | grep -oP 'discord-0.0.\K\d+' | head -n1)
             if [[ -n "$latest_ver" ]]; then
                 download_and_install_discord "$latest_ver"
             else

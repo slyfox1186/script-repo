@@ -1,10 +1,22 @@
 #!/usr/bin/env bash
 
+chrome_user_agent() {
+    local source_path lookup_path script_text
+    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
+        bash "$lookup_path"
+    else
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
+        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        bash -c "$script_text" user_agent_lookup.sh
+    fi
+}
+
 set -euo pipefail
 
 output_dir="${YTDL_OUTPUT_DIR:-.}"
 filename="$output_dir/%(title)s.%(ext)s"
-user_agent='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36'
 format='bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4] / bv*+ba/b'
 logfile='yt-dlp.log'
 
@@ -28,6 +40,7 @@ for cmd in aria2c yt-dlp; do
     fi
 done
 
+user_agent=$(chrome_user_agent) || exit 1
 mkdir -p "$output_dir"
 rm -f "$logfile"
 

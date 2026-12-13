@@ -1,5 +1,18 @@
 #!/usr/bin/env bash
 
+chrome_user_agent() {
+    local source_path lookup_path script_text
+    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
+        bash "$lookup_path"
+    else
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
+        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        bash -c "$script_text" user_agent_lookup.sh
+    fi
+}
+
 ##  Github Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-aria2.sh
 ##  Purpose: Build aria2 from source code with hardening options
 ##  Updated: 11.07.26
@@ -12,9 +25,9 @@ YELLOW='\033[0;33m'
 RED='\033[0;31m'
 NC='\033[0m'
 
-readonly INSTALL_PREFIX="/usr/local"
-readonly CA_BUNDLE="/etc/ssl/certs/ca-certificates.crt"
-readonly USER_AGENT="Mozilla/5.0 (X11; Linux x86_64; rv:159.0) Gecko/20100101 Firefox/159.0"
+INSTALL_PREFIX="/usr/local"
+CA_BUNDLE="/etc/ssl/certs/ca-certificates.crt"
+readonly INSTALL_PREFIX CA_BUNDLE
 
 ARIA2_STATIC="no"
 CFLAGS_OPTION="-march=native"
@@ -32,7 +45,8 @@ print_banner() {
 
 # Color only on a terminal, and honor NO_COLOR (https://no-color.org).
 display_help() {
-    local bold="" dim="" heading="" opt="" cmd="" reset=""
+    local bold dim heading opt cmd reset
+    bold="" dim="" heading="" opt="" cmd="" reset=""
     if [[ -t 1 && -z "${NO_COLOR:-}" && "${TERM:-dumb}" != "dumb" ]]; then
         bold=$'\033[1m'
         dim=$'\033[2m'
@@ -102,8 +116,9 @@ parse_args() {
 # An active conda env puts its own tclsh, xml2-config and libraries first on
 # PATH; they must not leak into a system build.
 remove_conda_from_path() {
-    local conda_root entry new_path=""
-    local -a entries
+    local conda_root entry new_path
+    new_path=""
+    local -a entries=()
     [[ -n "${CONDA_EXE:-}" ]] || return 0
     conda_root="${CONDA_EXE%/bin/conda}"
     IFS=: read -ra entries <<< "$PATH"
@@ -160,7 +175,7 @@ print_env() {
 
 install_packages() {
     local pkg
-    local -a pkgs missing_pkgs=()
+    local -a pkgs=() missing_pkgs=()
     pkgs=(
         build-essential ca-certificates ccache curl libgoogle-perftools-dev
         libssl-dev libxml2-dev pkg-config xz-utils zlib1g-dev
@@ -186,8 +201,10 @@ check_ca_bundle() {
 # Prints the version behind https://github.com/REPO/releases/latest, whose tag
 # must be TAG_PREFIX followed by X.Y.Z.
 latest_github_release_version() {
-    local repo="$1" tag_prefix="$2" url
-    if ! url=$(curl -fsSLI -A "$USER_AGENT" -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest"); then
+    local repo tag_prefix url
+    repo="$1"
+    tag_prefix="$2"
+    if ! url=$(curl -fsSLI -A "$user_agent" -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest"); then
         fail "Could not look up the latest ${repo} release."
     fi
     if [[ ! "$url" =~ ^https://github\.com/"$repo"/releases/tag/"$tag_prefix"([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
@@ -199,7 +216,7 @@ latest_github_release_version() {
 # The sqlite GitHub mirror publishes tags but no releases.
 latest_sqlite_version() {
     local page version
-    if ! page=$(curl -fsSL -A "$USER_AGENT" "https://github.com/sqlite/sqlite/tags"); then
+    if ! page=$(curl -fsSL -A "$user_agent" "https://github.com/sqlite/sqlite/tags"); then
         fail "Could not fetch the sqlite tag list."
     fi
     version=$(grep -oP 'version-\K[0-9]+\.[0-9]+\.[0-9]+(?=\.tar\.gz)' <<< "$page" | sort -uV | tail -n1)
@@ -209,10 +226,13 @@ latest_sqlite_version() {
 
 # Downloads and unpacks URL into temp_dir and prints the source directory.
 fetch_source() {
-    local name="$1" version="$2" url="$3" archive src_dir
+    local name version url archive src_dir
+    name=$1
+    version=$2
+    url=$3
     archive="${temp_dir}/${url##*/}"
     src_dir="${temp_dir}/${name}-${version}"
-    curl -fsSL -A "$USER_AGENT" -o "$archive" "$url" || fail "Failed to download ${url}"
+    curl -fsSL -A "$user_agent" -o "$archive" "$url" || fail "Failed to download ${url}"
     mkdir "$src_dir" || fail "Failed to create ${src_dir}"
     tar -xf "$archive" -C "$src_dir" --strip-components 1 || fail "Failed to extract ${archive}"
     printf '%s\n' "$src_dir"
@@ -220,7 +240,10 @@ fetch_source() {
 
 # Builds a static dependency into temp_dir. Remaining arguments go to configure.
 build_dependency() {
-    local name="$1" version="$2" url="$3" src_dir
+    local name version url src_dir
+    name=$1
+    version=$2
+    url=$3
     shift 3
     echo
     log "Building ${name} ${version}..."
@@ -251,7 +274,7 @@ use_temp_dependencies() {
 
 build_aria2() {
     local version src_dir patch_file
-    local -a configure_args
+    local -a configure_args=()
     version=$(latest_github_release_version aria2/aria2 release-) || exit 1
     echo
     log "Building aria2 ${version}..."
@@ -286,7 +309,8 @@ build_aria2() {
 }
 
 verify_install() {
-    local aria2c="${INSTALL_PREFIX}/bin/aria2c" resolved
+    local aria2c resolved
+    aria2c="${INSTALL_PREFIX}/bin/aria2c"
     [[ -x "$aria2c" ]] || fail "${aria2c} was not installed."
     echo
     "$aria2c" --version | grep -E '^(aria2 version|Enabled Features|Libraries|Compiler)'
@@ -298,7 +322,8 @@ verify_install() {
 }
 
 report_failure() {
-    local status=$?
+    local status
+    status=$1
     if (( status != 0 )) && [[ -n "$temp_dir" && -d "$temp_dir" ]]; then
         echo -e "${RED}[ERROR]${NC} Build files kept for inspection in ${temp_dir}" >&2
     fi
@@ -307,7 +332,7 @@ report_failure() {
 start_build() {
     local cares_version sqlite_version
     temp_dir=$(mktemp -d -t aria2-build.XXXXXXXX) || fail "Failed to create a temporary build directory."
-    trap report_failure EXIT
+    trap 'report_failure "$?"' EXIT
     log "Build directory: ${temp_dir}"
 
     cares_version=$(latest_github_release_version c-ares/c-ares v) || exit 1
@@ -332,6 +357,7 @@ main() {
     print_env
     install_packages
     check_ca_bundle
+    user_agent=$(chrome_user_agent) || fail "Chrome version lookup failed."
     start_build
     verify_install
 

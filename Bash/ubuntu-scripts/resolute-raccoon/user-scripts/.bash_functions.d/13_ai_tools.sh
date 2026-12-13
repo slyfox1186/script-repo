@@ -958,8 +958,7 @@ testapi() (
         return 0
     }
     _ta_check() {
-        local kind envname url title token response http body curl_rc msg filter expected
-        local -a ua=()
+        local kind envname url title token response http body curl_rc msg filter expected user_agent
         kind=$1
         case "$kind" in
             hf) envname=HF_TOKEN; url=https://huggingface.co/api/whoami-v2; title='Hugging Face / identity'
@@ -990,13 +989,13 @@ testapi() (
         if [[ ! $token =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
             _ta_error "$title — \$$envname contains unsupported characters or whitespace."; return 4
         fi
-        if [[ -n ${USER_AGENT-} ]]; then ua=(--user-agent "$USER_AGENT"); fi
+        user_agent=$(chrome_user_agent) || return 5
         # Send the header via stdin, never through curl's argument list.
         # -q disables ~/.curlrc; no redirects, verbose logging or TLS bypass.
         response=$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
             command curl -q --config - --silent --show-error --proto '=https' \
                 --connect-timeout "$timeout" --max-time "$timeout" \
-                --header 'Accept: application/json' "${ua[@]}" --write-out '\n%{http_code}' --url "$url")
+                --header 'Accept: application/json' --user-agent "$user_agent" --write-out '\n%{http_code}' --url "$url")
         curl_rc=$?
         if (( curl_rc != 0 )); then
             _ta_error "$title — network/transport failure (curl exit $curl_rc)."; return 5

@@ -1,4 +1,17 @@
 #!/usr/bin/env bash
+
+chrome_user_agent() {
+    local source_path lookup_path script_text
+    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
+        bash "$lookup_path"
+    else
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
+        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        bash -c "$script_text" user_agent_lookup.sh
+    fi
+}
 # Turn on nano's syntax and interface colors system-wide for every nano on PATH.
 #
 # All color settings live in /etc/nanorc. A nano built from source with only
@@ -21,7 +34,6 @@ syntax_url="https://github.com/galenguyer/nano-syntax-highlighting/archive/refs/
 syntax_dir="/usr/local/share/nano-syntax-highlighting"
 system_rc="/etc/nanorc"
 user_rc="$HOME/.nanorc"
-user_agent='Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0'
 
 # When two syntaxes claim the same file, the one included last wins: the extra
 # set only fills gaps, nano's own syntaxes override it, and local files win.
@@ -33,7 +45,9 @@ pending=0
 work_dir=""
 
 usage() {
-    local name=${0##*/} h="" o="" v="" b="" d="" r=""
+    local name h o v b d r
+    name=${0##*/}
+    h="" o="" v="" b="" d="" r=""
     # Color only a terminal, and honor NO_COLOR (https://no-color.org).
     # Magenta headings match the title and status bars this script gives nano.
     if [[ -t 1 && -z ${NO_COLOR:-} && ${TERM:-dumb} != dumb ]]; then
@@ -118,7 +132,8 @@ needs_change() {
 # A source build compiles its config directory into the binary. Distro builds
 # use /etc, so only a binary containing "$prefix/etc" reads somewhere else.
 link_system_rc_for_each_nano() {
-    local bin real prefix sysconfdir rc found=false
+    local bin real prefix sysconfdir rc found
+    found=false
     local -A seen=()
 
     while IFS= read -r bin; do
@@ -153,8 +168,8 @@ link_system_rc_for_each_nano() {
 }
 
 install_syntax_files() {
-    local archive actual staged tool
-    local -a files
+    local archive actual staged tool user_agent
+    local -a files=()
 
     if [[ $reinstall == false && -f $syntax_dir/VERSION ]] &&
         grep -qxF "galenguyer/nano-syntax-highlighting tag $syntax_tag" "$syntax_dir/VERSION"; then
@@ -167,6 +182,7 @@ install_syntax_files() {
         command -v "$tool" >/dev/null || die "$tool is required to download the syntax files."
     done
 
+    user_agent=$(chrome_user_agent) || die "Chrome version lookup failed."
     work_dir=$(mktemp -d)
     archive="$work_dir/syntax.tar.gz"
     curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 15 \
@@ -209,7 +225,8 @@ EOF
 }
 
 is_managed_include() {
-    local line=$1 dir
+    local line dir
+    line=$1
     for dir in "${include_dirs[@]}"; do
         if [[ $line == "include \"$dir/*.nanorc\"" || $line == "include $dir/*.nanorc" ]]; then
             return 0
@@ -221,7 +238,8 @@ is_managed_include() {
 # Rewrite /etc/nanorc so the syntax includes appear once, in precedence order,
 # where the first of them already sits. Every other line is kept as it is.
 update_system_rc() {
-    local line dir placed=false candidate backup
+    local line dir placed candidate backup
+    placed=false
     local -a lines=() wanted=() result=()
 
     for dir in "${include_dirs[@]}"; do

@@ -1,5 +1,18 @@
 #!/usr/bin/env bash
 
+chrome_user_agent() {
+    local source_path lookup_path script_text
+    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
+        bash "$lookup_path"
+    else
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
+        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        bash -c "$script_text" user_agent_lookup.sh
+    fi
+}
+
 ##  Github Script: https://github.com/slyfox1186/script-repo/edit/main/util-linux/Installer-Scripts/GNU-Software/build-curl
 ##  Purpose: Build cURL with OpenSSL QUIC enabled to support experimental HTTP3.
 ##  Updated: 12.03.23
@@ -19,6 +32,7 @@ archive_dir1=${curl_ver//./_}
 archive_url=https://github.com/curl/curl/releases/download/curl-${archive_dir1}/curl-$archive_dir.tar.xz
 archive_ext="${archive_url//*.}"
 archive_name="$archive_dir.tar.${archive_ext}"
+user_agent=$(chrome_user_agent) || exit 1
 cwd="$PWD"/curl-build-script
 install_dir=/usr/local
 cert_dir=/etc/ssl/certs
@@ -26,7 +40,6 @@ pem_file=cacert.pem
 pem_out="${cert_dir}/$pem_file"
 pc_type=$(gcc -dumpmachine)
 web_repo=https://github.com/slyfox1186/script-repo
-user_agent='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36'
 
 printf "%s\n%s\n\n" \
     "cURL Build Script - v${script_ver}" \
@@ -129,7 +142,7 @@ mkdir -p "$cwd/openssl-quic-3.1.4"
 
 # Download the archive file openssl-quic
 if [ ! -f "$cwd/openssl-quic-3.1.4.tar.gz" ]; then
-    curl -Lso "$cwd/openssl-quic-3.1.4.tar.gz" 'https://github.com/quictls/openssl/archive/refs/tags/openssl-3.1.4-quic1.tar.gz'
+    curl -A "$user_agent" -Lso "$cwd/openssl-quic-3.1.4.tar.gz" 'https://github.com/quictls/openssl/archive/refs/tags/openssl-3.1.4-quic1.tar.gz'
 fi
 
 # Extract the archive file openssl-quic

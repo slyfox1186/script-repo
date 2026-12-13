@@ -1,4 +1,17 @@
 #!/usr/bin/env bash
+
+chrome_user_agent() {
+    local source_path lookup_path script_text
+    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
+        bash "$lookup_path"
+    else
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
+        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        bash -c "$script_text" user_agent_lookup.sh
+    fi
+}
 set -Eeuo pipefail
 
 if [[ "$EUID" -eq 0 ]]; then
@@ -161,7 +174,8 @@ if ! python -c 'import playwright' >/dev/null 2>&1; then
     pip install --quiet playwright
 fi
 
-export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
+PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
+export PLAYWRIGHT_BROWSERS_PATH
 
 # Idempotent — skips download if matching browser is already cached.
 echo "[+] Ensuring Chromium is installed (this is a no-op if already cached)"
@@ -169,9 +183,10 @@ python -m playwright install chromium >/dev/null
 
 echo "[+] Cookies will be written to: $COOKIES_OUT"
 
+user_agent=$(chrome_user_agent) || exit 1
 FAQ_USER="$FAQ_USER" FAQ_PASS="$FAQ_PASS" COOKIES_OUT="$COOKIES_OUT" \
 LOGIN_URL="$LOGIN_URL" HEADLESS="$HEADLESS" \
-python - <<'PYEOF'
+python - "$user_agent" <<'PYEOF'
 import os
 import sys
 import time
@@ -188,7 +203,7 @@ HEADLESS = os.environ.get("HEADLESS", "0") not in ("0", "", "false", "False")
 HOSTNAME = (urlparse(LOGIN_URL).hostname or "").lower()
 ROOT_DOMAIN = ".".join(HOSTNAME.split(".")[-2:]) if HOSTNAME.count(".") >= 1 else HOSTNAME
 
-UA = "Mozilla/5.0 (X11; Linux x86_64; rv:150.0) Gecko/20100101 Firefox/150.0"
+UA = sys.argv[1]
 
 def to_netscape(cookies):
     """Render a list of Playwright cookies in Netscape cookies.txt format."""

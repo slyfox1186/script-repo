@@ -1,5 +1,18 @@
 #!/usr/bin/env bash
 
+chrome_user_agent() {
+    local source_path lookup_path script_text
+    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
+        bash "$lookup_path"
+    else
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
+        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        bash -c "$script_text" user_agent_lookup.sh
+    fi
+}
+
 ##  Github Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-libboost.sh
 ##  Purpose: build libboost
 ##  Updated: 09.13.23
@@ -17,7 +30,6 @@ archive_dir=b2-git
 archive_url=https://github.com/bfgroup/b2.git
 cwd="$PWD"/boost-build-script
 install_dir=/usr/local
-user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36'
 web_repo=https://github.com/slyfox1186/script-repo
 
 printf "%s\n%s\n\n" \
@@ -111,7 +123,8 @@ if [ -d "$cwd/$archive_dir" ]; then
     sudo rm -fr "$cwd/$archive_dir"
 fi
 
-git clone "${archive_url}" "$cwd/$archive_dir"
+user_agent=$(chrome_user_agent) || exit 1
+env -u GIT_HTTP_USER_AGENT git -c "http.userAgent=$user_agent" clone "${archive_url}" "$cwd/$archive_dir" || exit 1
 mkdir -p "$cwd/$archive_dir/build"
 
 # Build program from source

@@ -1,9 +1,22 @@
 #!/usr/bin/env bash
 
+chrome_user_agent() {
+    local source_path lookup_path script_text
+    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
+        bash "$lookup_path"
+    else
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
+        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        bash -c "$script_text" user_agent_lookup.sh
+    fi
+}
+
 url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/misc/source-git-repo-version.sh"
-user_agent='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36'
 
 # Finish the download before executing it so a failed transfer cannot run a partial script.
+user_agent=$(chrome_user_agent) || exit 1
 if ! helper=$(curl -q --fail --silent --show-error --location \
     --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 \
     --max-redirs 5 --retry 2 --retry-max-time 30 --user-agent "$user_agent" "$url"); then

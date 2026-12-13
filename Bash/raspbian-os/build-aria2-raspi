@@ -1,5 +1,18 @@
 #!/usr/bin/env bash
 
+chrome_user_agent() {
+    local source_path lookup_path script_text
+    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
+        bash "$lookup_path"
+    else
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
+        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        bash -c "$script_text" user_agent_lookup.sh
+    fi
+}
+
 
 clear
 
@@ -12,9 +25,8 @@ fi
 script_ver=1.1
 archive_dir=aria2-1.37.0
 archive_url=https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0.tar.gz
-archive_ext="$archive_url//*."
+archive_ext="${archive_url##*.}"
 cwd="$PWD"/aria2-build-script
-user_agent='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36'
 web_repo=https://github.com/slyfox1186/script-repo
 
 printf "\n%s\n%s\n\n" \
@@ -28,10 +40,14 @@ if [ ! -d "$cwd" ]; then
 fi
 
 
-export CC=gcc CXX=g++
+CC=gcc
+CXX=g++
+export CC CXX
 
 
-export {CFLAGS,CXXFLAGS}='-g -O3 -pipe -fno-plt -march=native'
+CFLAGS='-g -O3 -pipe -fno-plt -march=native'
+CXXFLAGS=$CFLAGS
+export CFLAGS CXXFLAGS
 
 
 exit_fn() {
@@ -87,7 +103,7 @@ pkgs=(autoconf autogen automake build-essential ca-certificates ccache clang cur
       libmbedtls-dev libnghttp2-dev librust-openssl-dev libsqlite3-dev libssh2-1-dev libssh-dev libssl-dev
       libuv1-dev libxml2-dev pkg-config zlib1g-dev)
 
-for i in ${pkgs[@]}
+for i in "${pkgs[@]}"
 do
     missing_pkg="$(dpkg -l | grep "$i")"
 
@@ -103,6 +119,7 @@ if [ -n "$missing_pkgs" ]; then
 fi
 
 
+user_agent=$(chrome_user_agent) || exit 1
 curl -A "$user_agent" -Lso "$cwd/config.guess" 'https://raw.githubusercontent.com/gcc-mirror/gcc/master/config.guess'
 chmod +x "$cwd/config.guess"
 pc_type="$(source "$cwd/config.guess")"

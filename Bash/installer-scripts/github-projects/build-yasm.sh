@@ -1,6 +1,19 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2162,SC2317
 
+chrome_user_agent() {
+    local source_path lookup_path script_text
+    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
+        bash "$lookup_path"
+    else
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
+        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        bash -c "$script_text" user_agent_lookup.sh
+    fi
+}
+
 ##  Github Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-yasm.sh
 ##  Purpose: Build yasm
 ##  Updated: 08.31.23
@@ -17,11 +30,11 @@ script_ver=1.1
 prog_name="yasm"
 cwd="$PWD/yasm-build-script"
 packages="$cwd/packages"
-version=$(curl -fsS "https://yasm.tortall.net/releases/Release1.3.0.html" | grep -oP 'yasm-\K\d+\.\d+\.\d+' | sort -ruV | head -n1)
+user_agent=$(chrome_user_agent) || exit 1
+version=$(curl -fsS -A "$user_agent" "https://yasm.tortall.net/releases/Release1.3.0.html" | grep -oP 'yasm-\K\d+\.\d+\.\d+' | sort -ruV | head -n1)
 archive_name="$prog_name-$version"
 install_dir="/usr/local/programs/$archive_name"
 debug=OFF # Change THE DEBUG VARIABLE TO "ON" FOR HELP TROUBLESHOOTING ISSUES
-user_agent='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36'
 
 echo
 echo "yasm build script - v$script_ver"

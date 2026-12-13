@@ -11,7 +11,9 @@
 
 # Start the aria2 daemon in the background.
 aria2_on() {
-    if aria2c --conf-path="$HOME/.aria2/aria2.conf" --daemon=true; then
+    local user_agent
+    user_agent=$(chrome_user_agent) || return 1
+    if aria2c --user-agent="$user_agent" --conf-path="$HOME/.aria2/aria2.conf" --daemon=true; then
         echo
         echo "Command Executed Successfully"
     else
@@ -31,14 +33,7 @@ aria2_download() {
     local output_path url user_agent rc
     output_path=""
     url=""
-    user_agent=""
     rc=""
-
-    if [[ -z "${USER_AGENT:-}" ]]; then
-        printf 'Error: USER_AGENT is not set (it is exported in ~/.bashrc)\n' >&2
-        return 1
-    fi
-    user_agent="$USER_AGENT"
 
     while (( $# > 0 )); do
         case "$1" in
@@ -128,6 +123,7 @@ aria2_download() {
     fi
 
     local out_dir out_file
+    user_agent=$(chrome_user_agent) || return 1
     if [[ "$output_path" == */* ]]; then
         out_dir="$(dirname -- "$output_path")"
         out_file="$(basename -- "$output_path")"
@@ -192,7 +188,7 @@ aria2_download() {
 # Downloads URL with the aria2 configuration in ~/.aria2. A FILENAME without an extension
 # gets .mp4.
 adl() {
-    local file url
+    local file url user_agent
 
     if (($# != 2)); then
         echo "Error: Two arguments are required: output file and download URL"
@@ -210,12 +206,13 @@ adl() {
     file="$1"
     url="$2"
     [[ "${file##*/}" == *.* ]] || file+=".mp4"
-    aria2c --conf-path="$HOME/.aria2/aria2.conf" --out="$file" "$url"
+    user_agent=$(chrome_user_agent) || return 1
+    aria2c --user-agent="$user_agent" --conf-path="$HOME/.aria2/aria2.conf" --out="$file" "$url"
 }
 
 padl() {
     local clipboard output_file url
-    local -a args
+    local -a args=()
 
     # Get the clipboard contents (clipboard text is never shell-parsed, so URLs
     # containing '&' or '?' are safe here - no quoting needed)
@@ -251,7 +248,7 @@ padl() {
 }
 
 dlnow() (
-    local url path name temp
+    local url path name temp user_agent
     if [[ ${1-} == -h || ${1-} == --help ]]; then
         if (($# != 1)); then
             printf 'Usage: dlnow --help\n' >&2
@@ -311,30 +308,32 @@ EOF
     fi
 
     [[ $name == */* ]] || name=./$name
+    user_agent=$(chrome_user_agent) || return 1
     temp=$(mktemp -- "${name%/*}/.dlnow.XXXXXXXX") || return
     trap 'rm -f -- "$temp"' EXIT
     curl --fail --location --globoff --user-agent \
-        "${USER_AGENT:?USER_AGENT is not set}" \
+        "$user_agent" \
         --output "$temp" -- "$url" || return
     mv -T --update=none-fail -- "$temp" "$name"
 )
 
 # WGET command
 mywget() {
-    local outfile url
+    local outfile url user_agent
+    user_agent=$(chrome_user_agent) || return 1
     if [[ -z "$1" ]] || [[ -z "$2" ]]; then
         read -r -p "Please enter the output file name: " outfile
         read -r -p "Please enter the URL: " url
         echo
-        wget --user-agent="${USER_AGENT:?USER_AGENT is not set}" --output-document="$outfile" -- "$url"
+        wget --user-agent="$user_agent" --output-document="$outfile" -- "$url"
     else
-        wget --user-agent="${USER_AGENT:?USER_AGENT is not set}" --output-document="$1" -- "$2"
+        wget --user-agent="$user_agent" --output-document="$1" -- "$2"
     fi
 }
 
 # The master script download menu for github repository script-repo
 dlmaster() {
-    local script_path script_url
+    local script_path script_url user_agent
     script_path="/usr/local/bin/download-master.py"
     script_url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/download_master.py"
 
@@ -342,7 +341,8 @@ dlmaster() {
     if [[ ! -f "$script_path" ]]; then
         echo "The required script does not exist. Downloading now."
         # Download the script
-        sudo wget --user-agent="${USER_AGENT:?USER_AGENT is not set}" --show-progress -cqO "$script_path" "$script_url"
+        user_agent=$(chrome_user_agent) || return 1
+        sudo wget --user-agent="$user_agent" --show-progress -cqO "$script_path" "$script_url"
         # Set the owner to root and permissions to 755
         sudo chown root:root "$script_path"
         sudo chmod 755 "$script_path"
@@ -357,7 +357,7 @@ dlmaster() {
 
 # Domain Lookup
 dlu() {
-    local script temp url
+    local script temp url user_agent
     local -a domain_list=()
     script="/usr/local/bin/domain_lookup.py"
     url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/domain_lookup.py"
@@ -372,8 +372,9 @@ dlu() {
     fi
 
     if [[ ! -s "$script" ]]; then
+        user_agent=$(chrome_user_agent) || return 1
         temp=$(mktemp) || return
-        if ! wget -qO "$temp" "$url" || [[ ! -s "$temp" ]]; then
+        if ! wget --user-agent="$user_agent" -qO "$temp" "$url" || [[ ! -s "$temp" ]]; then
             printf 'Failed to download %s\n' "$url" >&2
             rm -f -- "$temp"
             return 1
@@ -399,12 +400,13 @@ my_ip() {
     # Uses 'ip' for LAN to target the active outbound interface, avoiding deprecated 'ifconfig'.
     # Handles errors and edge cases like no connectivity or multiple interfaces.
 
-    local wan_ip
+    local wan_ip user_agent
     # Try DNS query first (faster, no HTTP overhead; uses OpenDNS for reliability).
     wan_ip=$(dig +short myip.opendns.com @resolver1.opendns.com 2>/dev/null)
     if [[ -z "$wan_ip" ]]; then
         # Fallback to HTTP with curl (common alternative service).
-        wan_ip=$(curl --user-agent "${USER_AGENT:?USER_AGENT is not set}" -s --max-time 5 ifconfig.me 2>/dev/null)
+        user_agent=$(chrome_user_agent) || return 1
+        wan_ip=$(curl --user-agent "$user_agent" -s --max-time 5 ifconfig.me 2>/dev/null)
     fi
     if [[ -z "$wan_ip" ]]; then
         wan_ip="Unavailable (no internet connectivity or resolution failure)"
@@ -427,8 +429,10 @@ my_ip() {
 }
 
 myip() {
+    local user_agent
+    user_agent=$(chrome_user_agent) || return 1
     echo "LAN: $(ip route get 1.2.3.4 | awk '{ for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit } }')"
-    echo "WAN: $(curl -fsS "https://checkip.amazonaws.com")"
+    echo "WAN: $(curl -fsS -A "$user_agent" "https://checkip.amazonaws.com")"
 }
 
 # Usage: check_port [PORT]
@@ -535,7 +539,7 @@ port_manager() (
     # Prints one port per line from a list such as "80,8000-8002"; fails on any invalid item.
     expand_ports() {
         local item first last port
-        local -a items
+        local -a items=()
         IFS=',' read -r -a items <<< "$1"
         ((${#items[@]})) || return 1
         for item in "${items[@]}"; do
@@ -620,7 +624,7 @@ port_manager() (
 
     port_manager_check() {
         local port port_list
-        local -a ports
+        local -a ports=()
         if ! port_list=$(expand_ports "$port_number"); then
             display_help
             return 1
@@ -639,7 +643,7 @@ port_manager() (
 
     open_port() {
         local backend port port_list protocol
-        local -a ports
+        local -a ports=()
         if ! port_list=$(expand_ports "$port_number"); then
             display_help
             return 1
@@ -674,7 +678,7 @@ port_manager() (
 
     close_port() {
         local answer backend item port port_list protocol
-        local -a items pids ports confirmed=()
+        local -a items=() pids=() ports=() confirmed=()
         IFS=',' read -r -a items <<< "$port_number"
         if ! port_list=$(expand_ports "$port_number"); then
             display_help
@@ -856,9 +860,10 @@ speed_test() {
 
     # Test download speed
     echo "Testing download speed..."
-    local download_url
+    local download_url user_agent
+    user_agent=$(chrome_user_agent) || return 1
     download_url="http://speedtest.tele2.net/10MB.zip"
-    curl -o /dev/null -s -w "Download: %{speed_download} bytes/sec (%.2f KB/s)\n" "$download_url" | \
+    curl -A "$user_agent" -o /dev/null -s -w "Download: %{speed_download} bytes/sec (%.2f KB/s)\n" "$download_url" | \
     awk '{printf "Download: %.2f KB/s (%.2f Mbps)\n", $2/1024, ($2*8)/(1024*1024)}'
 
     echo
@@ -883,32 +888,20 @@ speed_test() {
 # USER AGENT
 # ==============================================================================
 
-# Print the current Windows Chrome user agent and its shell assignment.
-getua() {
-    local version ua request_ua
-    request_ua=${USER_AGENT:-}
-
-    if [[ -z $request_ua ]]; then
-        request_ua=$(bash -ic 'printf "%s" "$USER_AGENT"' 2>/dev/null) || return 1
-        if [[ -z $request_ua ]]; then
-            printf 'Error: USER_AGENT is unset.\n' >&2
-            return 1
-        fi
+# The shell modules share this lookup without doing network I/O at startup.
+chrome_user_agent() {
+    local source_path lookup_path script_text
+    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
+        bash "$lookup_path" "$@"
+    else
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
+        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        bash -c "$script_text" user_agent_lookup.sh "$@"
     fi
+}
 
-    version=$(
-        set -o pipefail
-        curl -fsS --connect-timeout 5 --max-time 15 --user-agent "$request_ua" \
-            'https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/stable/versions?order_by=version%20desc' |
-            jq -er '.versions[0].version | split(".")[0]'
-    ) || {
-        echo "Error: Unable to retrieve Chrome version." >&2
-        return 1
-    }
-
-    [[ "$version" =~ ^[0-9]+$ ]] || return 1
-
-    ua="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version}.0.0.0 Safari/537.36"
-
-    printf '%s\nUSER_AGENT="%s"\n' "$ua" "$ua"
+getua() {
+    chrome_user_agent "$@"
 }

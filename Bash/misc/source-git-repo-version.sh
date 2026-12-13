@@ -1,9 +1,23 @@
 #!/usr/bin/env bash
 
+chrome_user_agent() {
+    local source_path lookup_path script_text
+    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
+        bash "$lookup_path"
+    else
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
+        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        bash -c "$script_text" user_agent_lookup.sh
+    fi
+}
+
 set -euo pipefail
 
 usage() {
-    local heading='' command='' note='' reset=''
+    local heading command note reset
+    heading='' command='' note='' reset=''
     if [[ -t 1 && ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]]; then
         heading=$'\033[1;36m'
         command=$'\033[32m'
@@ -80,7 +94,8 @@ error() {
 }
 
 numeric_version() {
-    local tag=${1//%2F/\/}
+    local tag
+    tag=${1//%2F/\/}
     tag=${tag//%2f/\/}
     # Reject preview labels in prefixes as well as suffixes before extracting digits.
     if [[ ${tag,,} =~ (^|[-_/])(alpha|beta|dev|early|init|next|pending|pre|preview|rc[0-9]*|nightly|canary|snapshot|experimental|tentative|unstable|draft)([-_/]|$) ]]; then
@@ -95,10 +110,13 @@ numeric_version() {
 }
 
 get_latest_release_version() {
-    local repo_url=$1 response status final_url tag version html href tag_path versions
-    local repo_pattern='https://github[.]com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+'
-    local user_agent='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36'
-    local -a curl_options=(
+    local repo_url response status final_url tag version html href tag_path versions
+    local repo_pattern user_agent
+    local -a curl_options=()
+    repo_url=$1
+    repo_pattern='https://github[.]com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+'
+    user_agent=$(chrome_user_agent) || return 1
+    curl_options=(
         -q --silent --show-error --location --proto '=https' --proto-redir '=https'
         --connect-timeout 10 --max-time 30 --max-redirs 5
         --retry 2 --retry-max-time 30 --user-agent "$user_agent"
@@ -192,7 +210,8 @@ main() {
         return 2
     fi
 
-    local repo_url=${1%/} dependency repo
+    local repo_url dependency repo
+    repo_url=${1%/}
     repo_url=${repo_url%.git}
     if [[ ! $repo_url =~ ^https://github[.]com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$ ]]; then
         error 'Expected an HTTPS github.com/OWNER/REPO URL without query or fragment.'

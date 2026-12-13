@@ -1,10 +1,23 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2000,SC2034,SC2086 source=/dev/null
 
+chrome_user_agent() {
+    local source_path lookup_path script_text
+    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
+        bash "$lookup_path"
+    else
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
+        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        bash -c "$script_text" user_agent_lookup.sh
+    fi
+}
+
 # Set variables
-readonly script_version="4.4"
-readonly install_dir="/usr/local/bin"
-readonly user_agent="Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0"
+script_version="4.4"
+install_dir="/usr/local/bin"
+readonly script_version install_dir
 working=""
 no_cleanup=false
 use_beta=false
@@ -99,7 +112,7 @@ detect_os_distro() {
 # Linux Mint or Pop!_OS are matched through the ID_LIKE list in os-release.
 linux_package_family() {
     local candidate
-    local -a candidates
+    local -a candidates=()
     read -r -a candidates <<< "$DISTRO ${DISTRO_LIKE:-}"
     for candidate in ${candidates[@]+"${candidates[@]}"}; do
         case "$candidate" in
@@ -219,6 +232,7 @@ command -v wget &>/dev/null || install_dependencies
 
 # Fetch and parse the 7-zip download page
 log "Fetching 7-Zip download page..."
+user_agent=$(chrome_user_agent) || exit 1
 download_page=$(wget --show-progress -cqO- --user-agent="$user_agent" "https://www.7-zip.org/download.html") || fail "Failed to fetch 7-Zip download page"
 
 # Extract the stable release once because it is both the default and the safe

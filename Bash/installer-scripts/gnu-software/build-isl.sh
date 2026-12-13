@@ -5,51 +5,32 @@ TMP=/tmp
 TEMP=/tmp
 export TMPDIR TMP TEMP
 
-chrome_user_agent() (
-    local -a fetch=()
-    case ${CHROME_UA_PLATFORM:-win} in
-        win)   platform=win; label=Windows; os='Windows NT 10.0; Win64; x64' ;;
-        linux) platform=linux; label=Linux; os='X11; Linux x86_64' ;;
-        *) echo 'CHROME_UA_PLATFORM must be win or linux.' >&2; exit 1 ;;
-    esac
-    ttl=${CHROME_UA_TTL:-21600}
-    [[ $ttl =~ ^[0-9]{1,9}$ ]] || { echo 'Invalid CHROME_UA_TTL.' >&2; exit 1; }
-    dir="/tmp/gnu-chrome-ua-$EUID"
-    mkdir -m 700 "$dir" 2>/dev/null ||
-        [[ -d $dir && -O $dir && ! -L $dir && $(stat -c %a "$dir") == 700 ]] || exit 1
-    cache="$dir/$platform"
-    major=""
-    [[ -f $cache && ! -L $cache ]] && major=$(<"$cache")
-    [[ $major =~ ^[1-9][0-9]{0,3}$ ]] || major=""
-    mtime=$(stat -c %Y "$cache" 2>/dev/null || echo 0)
-    if [[ -z $major ]] || (( EPOCHSECONDS < mtime || EPOCHSECONDS - mtime >= 10#$ttl )); then
-        fresh=false
-        seed=${USER_AGENT:-}
-        [[ -n $seed ]] || seed=$(setsid -w bash -ic "printf '%s' \"\${USER_AGENT:-}\" >&3" 3>&1 </dev/null >/dev/null 2>&1) || seed=""
-        fetch=(wget -qO- --timeout=6 --tries=1)
-        command -v curl >/dev/null && fetch=(curl -q -fsS --connect-timeout 3 --max-time 6)
-        for url in "https://versionhistory.googleapis.com/v1/chrome/platforms/$platform/channels/stable/versions?pageSize=1&order_by=version%20desc" \
-                   "https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=$label&num=1"; do
-            json=$("${fetch[@]}" ${seed:+--user-agent "$seed"} "$url" 2>/dev/null) || continue
-            [[ $json =~ \"version\"[[:space:]]*:[[:space:]]*\"([1-9][0-9]{0,3})\.[0-9]+\.[0-9]+\.[0-9]+\" ]] || continue
-            major=${BASH_REMATCH[1]}
-            tmp="$cache.$BASHPID"
-            if ! printf '%s\n' "$major" > "$tmp" || ! mv -fT "$tmp" "$cache"; then
-                rm -f -- "$tmp"
-            fi
-            fresh=true
-            break
-        done
-        [[ -n $major ]] || { echo 'Could not determine the stable Chrome version.' >&2; exit 1; }
-        [[ $fresh == true ]] || echo 'Warning: using the last cached Chrome version.' >&2
+chrome_user_agent() {
+    local source_path lookup_path script_text
+    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
+        bash "$lookup_path" "$@"
+    else
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
+        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        bash -c "$script_text" user_agent_lookup.sh "$@"
     fi
-    printf 'Mozilla/5.0 (%s) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%s.0.0.0 Safari/537.36\n' "$os" "$major"
-)
+}
+
+ua_options=()
+for ua_option in "$@"; do
+    shift
+    case $ua_option in
+        --linux|--refresh-ua) ua_options+=("$ua_option") ;;
+        *) set -- "$@" "$ua_option" ;;
+    esac
+done
 
 gnu_git() {
     local agent
-    agent=$(chrome_user_agent) || return 1
-    GIT_HTTP_USER_AGENT="$agent" command git "$@"
+    agent=$(chrome_user_agent "${ua_options[@]}") || return 1
+    env -u GIT_HTTP_USER_AGENT git -c "http.userAgent=$agent" "$@"
 }
 
 # Keep these helpers local so a downloaded installer remains standalone.
@@ -83,7 +64,7 @@ ${heading}OPTIONS${reset}
 ${heading}BUILD SETTINGS${reset}
   ${value}JOBS${reset}     Maximum build jobs (default: available processors).
   Build files go in a private directory under ${value}/tmp${reset}.
-  ${value}CHROME_UA_PLATFORM=linux${reset}  Use Linux Chrome. ${value}CHROME_UA_TTL=0${reset} refreshes now.
+  ${value}--linux${reset}  Use Linux Chrome. ${value}--refresh-ua${reset} forces a fresh lookup.
 
 ${heading}EXAMPLES${reset}
   ${command}./build-isl.sh${reset}            Build from the Git repository.

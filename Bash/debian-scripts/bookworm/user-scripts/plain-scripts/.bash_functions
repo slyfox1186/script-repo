@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 
-export user_agent='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+chrome_user_agent() {
+    local source_path lookup_path script_text
+    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
+        bash "$lookup_path"
+    else
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
+        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        bash -c "$script_text" user_agent_lookup.sh
+    fi
+}
 
 
 gedit() { "$(type -P gedit)" "${@}" &>/dev/null; }
@@ -483,7 +494,8 @@ rmf() {
 
 
 imow() {
-    local apt_pkgs cnt_queue cnt_total dimensions fext missing_pkgs pip_lock random_dir tmp_file v_noslash
+    local cnt_queue cnt_total dimensions fext missing_pkgs pip_lock random_dir tmp_file v_noslash
+    local -a apt_pkgs=()
 
     clear
 
@@ -491,7 +503,7 @@ imow() {
 
 
     apt_pkgs=(sox libsox-dev)
-    for i in ${apt_pkgs[@]}
+    for i in "${apt_pkgs[@]}"
     do
         missing_pkg="$(dpkg -l | grep "$i")"
         if [ -z "$missing_pkg" ]; then
@@ -593,8 +605,8 @@ imdl() {
     local cwd tmp_dir user_agent
     clear
     cwd="$PWD"
+    user_agent=$(chrome_user_agent) || return 1
     tmp_dir="$(mktemp -d)"
-    user_agent="$user_agent"
     cd "$tmp_dir" || exit 1
     curl -A "$user_agent" -Lso 'imow' 'https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/installer-scripts/imagemagick/optimize-jpg.sh'
     sudo mv imow "$cwd"
@@ -653,6 +665,8 @@ cuda_purge() {
 }
 
 ffdl() {
+    local user_agent
+    user_agent=$(chrome_user_agent) || return 1
     clear
     curl -A "$user_agent" -m 10 -Lso 'ff.sh' 'https://ffdl.optimizethis.net'
     bash 'ff.sh'
@@ -822,7 +836,9 @@ _7z_dir_snapshot() {
 # not changed since it was read.
 # Usage: _7z_archive_then_offer_delete <source_dir> <extension> <7z switches...>
 _7z_archive_then_offer_delete() {
-    local source_dir="$1" extension="$2" archive archive_parent source_real snapshot status answer
+    local source_dir extension archive archive_parent source_real snapshot status answer
+    source_dir=$1
+    extension=$2
     shift 2
 
     while [[ "$source_dir" == */ && "$source_dir" != "/" ]]; do
@@ -1221,12 +1237,13 @@ rm_deb() {
 
 
 tkapt() {
-    local i list
+    local i
+    local -a list=()
     clear
 
     list=(apt apt apt apt apt apt apt-get aptitude dpkg)
 
-    for i in ${list[@]}
+    for i in "${list[@]}"
     do
         sudo killall -9 "$i" 2>/dev/null
     done
@@ -1289,12 +1306,13 @@ tkan() {
 
 
 up_icon() {
-    local i pkgs
+    local i
+    local -a pkgs=()
     clear
 
     pkgs=(gtk-update-icon-cache hicolor-icon-theme)
 
-    for i in ${pkgs[@]}
+    for i in "${pkgs[@]}"
     do
         if ! sudo dpkg -l "$i"; then
             sudo apt -y install "$i"
@@ -1307,7 +1325,7 @@ up_icon() {
 
 
 adl() {
-    local isWSL name url
+    local isWSL name url user_agent
     clear
 
     isWSL="$(echo "$(uname -a)" | grep -o 'WSL2')"
@@ -1326,6 +1344,7 @@ adl() {
         url="$2"
     fi
 
+    user_agent=$(chrome_user_agent) || return 1
     aria2c \
         --console-log-level=notice \
         --user-agent="$user_agent" \
@@ -1356,7 +1375,7 @@ adl() {
 }
 
 adlm() {
-    local name url
+    local name url user_agent
     clear
 
     if [ -z "$1" ]; then
@@ -1368,6 +1387,7 @@ adlm() {
         url="$2"
     fi
 
+    user_agent=$(chrome_user_agent) || return 1
     aria2c \
         --console-log-level=notice \
         --user-agent="$user_agent" \
@@ -1559,14 +1579,13 @@ sc() {
     local f fname input_char line space
     clear
 
-    if [ -z "${@}" ]; then
-        read -p 'Input the file path to check: ' fname
+    if (( $# == 0 )); then
+        read -r -p 'Input the file path to check: ' fname || return 1
+        set -- "$fname"
         clear
-    else
-        fname="${@}"
     fi
 
-    for f in ${fname[@]}
+    for f in "$@"
     do
         box_out_banner()
         {

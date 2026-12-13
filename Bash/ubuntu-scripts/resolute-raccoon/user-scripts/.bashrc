@@ -8,9 +8,6 @@ case "$-" in
       *) return ;;
 esac
 
-USER_AGENT="Mozilla/5.0 (X11; Linux x86_64; rv:161.0) Gecko/20100101 Firefox/161.0"
-export USER_AGENT
-
 # Don't put duplicate lines or lines starting with space in the history.
 HISTCONTROL=ignoreboth
 
