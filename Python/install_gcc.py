@@ -3808,7 +3808,6 @@ def _compiler_choices(
             marks.append(S("No " + ", ".join(missing), "yellow"))
         rows.append((cand, " / ".join(marks) or "Available"))
 
-    pad = " " * GRID_INDENT
     report_row(
         "About",
         "The default compiler is what the commands gcc, g++, cc and gfortran run. Choosing one "
@@ -3816,36 +3815,34 @@ def _compiler_choices(
         "is never changed.",
     )
     out()
+    # The choice and its version fill the label column, so the table shares the grid's columns.
     if rows:
-        version_w = max(7, max(len(c.version) for c, _ in rows)) + 2
         status_w = max(6, max(visible_len(m) for _, m in rows)) + 2
-        indent = GRID_INDENT + 4
-        wide = indent + version_w + status_w + max(len(c.gcc) for c, _ in rows) <= width
-        header = " " * indent + "GCC".ljust(version_w) + "Status"
-        if wide:
-            header += " " * (status_w - 6) + "Location"
-        out(S(header, "bold"))
+        wide = GRID_VALUE + status_w + max(len(c.gcc) for c, _ in rows) <= width
+        header = "   GCC".ljust(GRID_LABEL) + "Status".ljust(status_w) + "Location" * wide
+        out(" " * GRID_INDENT + S(header.rstrip(), "bold"))
         for idx, (cand, status) in enumerate(rows, 1):
-            key = S(f"{idx:<4}", "bold", "bcyan")
-            line = pad + key + S(cand.version.ljust(version_w), "bold")
+            gap = " " * max(1, GRID_LABEL - 3 - len(cand.version))
+            line = " " * GRID_INDENT + S(f"{idx:<3}", "bold", "bcyan") + S(cand.version, "bold")
             if wide:
-                out(line + status + " " * (status_w - visible_len(status)) + cand.gcc)
+                out(line + gap + status + " " * (status_w - visible_len(status)) + cand.gcc)
                 continue
-            if visible_len(line + status) > width:
-                status = ("\n" + " " * (indent + version_w)).join(status.split(" / "))
-            out(line + status)
+            if visible_len(line + gap + status) > width:
+                status = ("\n" + " " * GRID_VALUE).join(status.split(" / "))
+            out(line + gap + status)
             path = cand.gcc
-            if len(path) > width - indent and sum(c.version == cand.version for c, _ in rows) == 1:
+            alone = sum(c.version == cand.version for c, _ in rows) == 1
+            if len(path) > width - GRID_VALUE and alone:
                 path = ".../" + "/".join(Path(path).parts[-3:])
-            for part in _wrap(path, width - indent):
-                out(" " * indent + S(part, "dim"))
+            for part in _wrap(path, width - GRID_VALUE):
+                out(" " * GRID_VALUE + S(part, "dim"))
     else:
-        out(pad + "No selectable GCC versions found.")
+        info("No selectable GCC versions found.")
     if blocked:
         warn("Switching is blocked by an unmanaged gcc link.")
     else:
-        out(pad + S("R   ", "bold", "bcyan") + "Restore the OS compiler as the default")
-    out(pad + S("K   ", "bold", "bcyan") + "Keep the current default and change nothing")
+        out(_cell("R", "bold", "bcyan") + "Restore the OS compiler as the default")
+    out(_cell("K", "bold", "bcyan") + "Keep the current default and change nothing")
     if unavailable:
         out()
         report_row("Unavailable", ", ".join(unavailable) + ": no C++ compiler (g++) installed.")
