@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+set -euo pipefail
+umask 077
 
 chrome_user_agent() {
     local source_path lookup_path script_text
@@ -19,15 +21,21 @@ if [[ "$EUID" -eq 0 ]]; then
 fi
 
 user_agent=$(chrome_user_agent) || exit 1
-DIR="$HOME/.aria2"
+DIR="${HOME:?}/.aria2"
 file="$DIR/aria2.conf"
 
 echo "Setting up aria2 configuration..."
 
-[[ -d "$DIR" ]] && rm -rf "$DIR"
-mkdir -p "$DIR"
-
-touch "$DIR/dht.dat" "$DIR/cookies.txt"
+mkdir -p -- "$DIR"
+for path in "$file" "$DIR/dht.dat" "$DIR/cookies.txt"; do
+    if [[ -L $path || ( -e $path && ! -f $path ) ]]; then
+        printf 'Refusing to replace %s\n' "$path" >&2
+        exit 1
+    fi
+done
+for path in "$DIR/dht.dat" "$DIR/cookies.txt"; do
+    [[ -e $path ]] || touch -- "$path"
+done
 
 trackers=(
     "http://bittorrent-tracker.e-n-c-r-y-p-t.net:1337/announce"
@@ -129,13 +137,16 @@ trackers=(
     "udp://wepzone.net:6969/announce"
 )
 
-cat > "$file" <<EOF
+printf -v tracker_list '%s,' "${trackers[@]}"
+tmp=$(mktemp -- "$DIR/.aria2.conf.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+cat > "$tmp" <<EOF
 allow-overwrite=true
 allow-piece-length-change=true
 always-resume=true
 auto-file-renaming=true
 auto-save-interval=0
-bt-tracker=$trackers
+bt-tracker=${tracker_list%,}
 console-log-level=warn
 content-disposition-default-utf8=true
 continue=true
@@ -164,8 +175,8 @@ split=32
 user-agent=$user_agent
 EOF
 
-sed -i -e 's/ http/,http/g' -i -e 's/ https/,https/g' -i -e 's/ udp/,udp/g' "$file"
-
-chmod -R 700 "$DIR"
+if ! cmp -s -- "$tmp" "$file"; then
+    mv -T --backup=numbered -- "$tmp" "$file"
+fi
 
 echo "Done! Configuration saved to $file"

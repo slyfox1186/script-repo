@@ -28,18 +28,14 @@ fi
 script_ver=1.0
 archive_dir=b2-git
 archive_url=https://github.com/bfgroup/b2.git
-cwd="$PWD"/boost-build-script
+cwd=$(mktemp -d -- /tmp/boost-build.XXXXXXXX) || exit 1
+printf 'Build directory: %s\n' "$cwd"
 install_dir=/usr/local
 web_repo=https://github.com/slyfox1186/script-repo
 
 printf "%s\n%s\n\n" \
     "libboost build script - v${script_ver}" \
     '==============================================='
-
-# Create output directory
-
-[[ -d "$cwd" ]] && sudo rm -fr "$cwd"
-mkdir -p "$cwd"
 
 # Set the c + cpp compilers
 CC="gcc"
@@ -80,20 +76,13 @@ cleanup_fn()
         '============================================' \
         '[1] Yes' \
         '[2] No'
-    read -p 'Your choices are (1 or 2): ' choice
-
-    case "${choice}" in
-        1)      sudo rm -fr "$cwd";;
-        2)      echo;;
-        *)
-                clear
-                printf "%s\n\n" 'Bad user input. Reverting script...'
-                sleep 3
-                unset choice
-                clear
-                cleanup_fn
-                ;;
-    esac
+    read -r -p 'Your choice (1 or 2): ' choice || choice=2
+    if [[ $choice == 1 ]]; then
+        cd /tmp || exit 1
+        rm -rf -- "$cwd" || exit 1
+    else
+        printf 'Build files kept in %s\n' "$cwd"
+    fi
 }
 
 # Install required apt packages
@@ -101,27 +90,18 @@ cleanup_fn()
 pkgs=(autoconf autoconf-archive autogen automake binutils build-essential ccache clang cmake
       curl git libclang-dev libtool libtool-bin llvm-dev lzip m4 nasm pkg-config zlib1g-dev yasm)
 
-
-for i in "${pkgs[@]}"
-do
-    missing_pkg="$(dpkg-query -W -f='${Status}' "${i}" 2>/dev/null | grep -o 'ok installed')"
-
-    if [ -z "${missing_pkg}" ]; then
-        missing_pkgs+=" ${i}"
+missing_pkgs=()
+for pkg in "${pkgs[@]}"; do
+    if [[ $(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null) != 'install ok installed' ]]; then
+        missing_pkgs+=("$pkg")
     fi
 done
 
-if [ -n "$missing_pkgs" ]; then
-    sudo apt install $missing_pkgs
-    sudo apt -y autoremove
-    clear
+if (( ${#missing_pkgs[@]} )); then
+    sudo apt install "${missing_pkgs[@]}" || exit 1
 fi
 
 # Download the archive file
-
-if [ -d "$cwd/$archive_dir" ]; then
-    sudo rm -fr "$cwd/$archive_dir"
-fi
 
 user_agent=$(chrome_user_agent) || exit 1
 env -u GIT_HTTP_USER_AGENT git -c "http.userAgent=$user_agent" clone "${archive_url}" "$cwd/$archive_dir" || exit 1
@@ -135,7 +115,6 @@ cd "$cwd/$archive_dir" || exit 1
 ./bootstrap.sh
 if ! sudo ./b2 install --prefix="$install_dir"; then
     fail_fn "Failed to execute: ./b2 install --prefix=$install_dir:Line ${LINENO}"
-    exit 1
 fi
 
 # Prompt user to clean up files

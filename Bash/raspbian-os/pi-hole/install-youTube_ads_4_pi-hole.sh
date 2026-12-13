@@ -13,46 +13,29 @@ chrome_user_agent() {
     fi
 }
 
-clear
+set -euo pipefail
+admin=()
+if (( EUID != 0 )); then admin=(sudo); fi
+gravity=/etc/pihole/gravity.db
+"${admin[@]}" test -f "$gravity" || { echo "Missing Pi-hole database: $gravity" >&2; exit 1; }
 
-user_agent=$(chrome_user_agent) || exit 1
-random_dir="$(mktemp -d)"
-gravity="$(find /etc/ -type f -name 'gravity.db')"
-yt_adlist="$random_dir/yt-adlist.txt"
-c1='youTube_ads_4_pi-hole -- github.com/kboghdady/youTube_ads_4_pi-hole'
+# A cron.d file works without a user crontab and leaves existing jobs alone.
+work=$(mktemp -d -- /tmp/pihole-youtube.XXXXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+user_agent=$(chrome_user_agent)
+base=https://raw.githubusercontent.com/kboghdady/youTube_ads_4_pi-hole/master
+curl -qfsS -A "$user_agent" -o "$work/youtube.sh" "$base/youtube.sh"
+sh -n "$work/youtube.sh"
+grep -q -- '--no-share' "$work/youtube.sh" || { echo 'Unsupported updater.' >&2; exit 1; }
 
+updater=/usr/local/lib/pihole-youtube/youtube.sh
+"${admin[@]}" install -D -m 0755 -- "$work/youtube.sh" "$updater"
+printf '0 * * * * root %s --no-share\n' "$updater" > "$work/pihole-youtube"
 
-if [ -d 'youTube_ads_4_pi-hole' ]; then
-    rm -fr 'youTube_ads_4_pi-hole'
-fi
-
-
-env -u GIT_HTTP_USER_AGENT git -c "http.userAgent=$user_agent" clone 'https://github.com/kboghdady/youTube_ads_4_pi-hole.git' || exit 1
-cd 'youTube_ads_4_pi-hole' || exit 1
-
-
-sed -i 's/repoDir=\$(pwd)/repoDir="\$PWD"/g' 'youtube.sh'
-
-
-chmod a+x 'youtube.sh'
-
-
-is_in_cron="$PWD/youtube.sh"
-cron_entry=$(crontab -l 2>&1) || exit
-new_cron_entry="0 */1 * * * $PWD/youtube.sh 2>&1"
-
-if [[ "$cron_entry" != *"$is_in_cron"* ]]; then
-  printf '%s\n' "$cron_entry" "$new_cron_entry" | crontab -
-fi
-
-
-echo 'https://raw.githubusercontent.com/kboghdady/youTube_ads_4_pi-hole/master/youtubelist.txt' > "$yt_adlist"
-cat < "$yt_adlist" | xargs -I{} sqlite3 "$gravity" 2>/dev/null \
-    "INSERT OR IGNORE INTO adlist (address, comment) VALUES ('{}',\"$c1\")"
-
-
-pihole -g
-pihole restartdns
-
-
-rm -fr "$random_dir"
+sql=(sqlite3)
+if ! command -v sqlite3 >/dev/null; then sql=(pihole-FTL sqlite3); fi
+"${admin[@]}" "${sql[@]}" "$gravity" \
+    "INSERT OR IGNORE INTO adlist (address, comment) VALUES ('$base/youtubelist.txt', 'youTube_ads_4_pi-hole -- github.com/kboghdady/youTube_ads_4_pi-hole')"
+"${admin[@]}" pihole -g
+"${admin[@]}" install -m 0644 -- "$work/pihole-youtube" /etc/cron.d/pihole-youtube
+echo 'The Pi-hole YouTube list will update hourly with log sharing disabled.'

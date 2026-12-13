@@ -865,9 +865,22 @@ download_source_file() {
 }
 
 
+# Only switch links to the same command or metadata from a sibling GCC release.
+gcc_link_matches() {
+    local old base release relative
+    old=$(readlink -- "$1") || return 1
+    base=${2%/*}
+    [[ $old == "$base/gcc-"* ]] || return 1
+    release=${old#"$base/gcc-"}
+    release=${release%%/*}
+    [[ $release =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || return 1
+    relative=${old#"$base/gcc-$release/"}
+    [[ $relative == "$3" || ( $3 == bin/* && $relative == "$3-${release%%.*}" ) ]]
+}
+
 create_symlinks() {
     local version short_version install_dir symlink_target_dir symlink_count skipped_symlinks
-    local base_symlink_name symlink_path
+    local base_symlink_name symlink_path executable_in_path symlink_name
     version="$1" # Full version string
     short_version="${version%%.*}"
     
@@ -939,6 +952,12 @@ create_symlinks() {
                 # If it's a symlink, check if it already points to the correct executable
                 if [[ -L "$symlink_path" && "$(readlink -f "$symlink_path")" == "$(readlink -f "$executable_in_path")" ]]; then
                     log "INFO" "Symlink $symlink_path already exists and points to the correct executable. Skipping."
+                    ((skipped_symlinks += 1))
+                    continue
+                fi
+
+                if [[ -L $symlink_path ]] && ! gcc_link_matches "$symlink_path" "$install_dir" "bin/$symlink_name"; then
+                    log "WARNING" "Keeping unrelated symlink at $symlink_path."
                     ((skipped_symlinks += 1))
                     continue
                 fi
@@ -1233,7 +1252,7 @@ post_build_cleanup_and_config() {
 
 create_additional_pkgconfig_links() {
     local install_prefix pkgconfig_source_dir pkgconfig_target_dir pc_files_count linked_count
-    local base_name target_link
+    local base_name target_link pc_file
     install_prefix="$1"
     pkgconfig_source_dir="$install_prefix/lib/pkgconfig"
     pkgconfig_target_dir="/usr/local/lib/pkgconfig" # A common place
@@ -1266,8 +1285,8 @@ create_additional_pkgconfig_links() {
     fi
     
     linked_count=0
-    find "$pkgconfig_source_dir" -type f -name '*.pc' | while IFS= read -r pc_file; do
-        base_name=$(basename "$pc_file")
+    while IFS= read -r -d '' pc_file; do
+        base_name=${pc_file##*/}
         target_link="$pkgconfig_target_dir/$base_name"
         
         # Check if a conflicting file/symlink already exists
@@ -1280,13 +1299,17 @@ create_additional_pkgconfig_links() {
             continue
         fi
 
+        if [[ -L $target_link ]] && ! gcc_link_matches "$target_link" "$install_prefix" "${pc_file#"$install_prefix/"}"; then
+            log "WARNING" "Keeping unrelated symlink at $target_link."
+            continue
+        fi
         log "INFO" "Linking $pc_file to $target_link"
         if verbose_logging_cmd sudo ln -sfnT -- "$pc_file" "$target_link"; then
             ((linked_count += 1))
         else
             log "ERROR" "Failed to link $pc_file to $target_link."
         fi
-    done
+    done < <(find "$pkgconfig_source_dir" -type f -name '*.pc' -print0)
 
     if [[ "$linked_count" -gt 0 ]]; then
         log "INFO" "Successfully linked $linked_count pkg-config (.pc) files to $pkgconfig_target_dir."

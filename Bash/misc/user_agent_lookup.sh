@@ -16,9 +16,15 @@ for arg in "$@"; do
 done
 
 dir="/tmp/gnu-chrome-ua-$EUID"
-mkdir -m 700 "$dir" 2>/dev/null ||
-    [[ -d $dir && ! -L $dir && -O $dir && $(stat -c %a "$dir") == 700 ]] ||
-    { printf 'Unsafe Chrome cache directory: %s\n' "$dir" >&2; exit 1; }
+if ! mkdir -m 700 "$dir" 2>/dev/null; then
+    [[ -d $dir && ! -L $dir && -O $dir ]] ||
+        { printf 'Unsafe Chrome cache directory: %s\n' "$dir" >&2; exit 1; }
+    mode=$(stat -c %a -- "$dir")
+    # A shared writable directory may contain files planted by another account.
+    (( (8#$mode & 0022) == 0 )) ||
+        { printf 'Check permissions on the writable Chrome cache: %s\n' "$dir" >&2; exit 1; }
+    [[ $mode == 700 ]] || chmod 700 -- "$dir"
+fi
 cache="$dir/$platform"
 major=""
 if [[ -f $cache && ! -L $cache ]]; then

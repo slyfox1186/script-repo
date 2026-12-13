@@ -61,23 +61,19 @@ ffind() {
 
 
 untar() {
-    clear
-    local archive ext gflag jflag xflag
-
-    for archive in *.*
-    do
-
-        [[ ! -d "$PWD"/"$archive%%.*" ]] && mkdir -p "$PWD"/"$archive%%.*"
-
-        unset flag
-        case "$ext" in
-            7z|zip) 7z x -o./"$archive%%.*" ./"$archive";;
-            bz2)    flag='jxf';;
-            gz|tgz) flag='zxf';;
-            xz|lz)  flag='xf';;
+    local archive output
+    for archive in ./*.*; do
+        [[ -f $archive ]] || continue
+        case $archive in
+            *.tar.bz2|*.tar.gz|*.tar.xz|*.tar.lz) output=${archive%.tar.*} ;;
+            *.tar|*.tgz|*.7z|*.zip) output=${archive%.*} ;;
+            *) continue ;;
         esac
-
-        [ -n "$flag" ] && tar $flag ./"$archive" -C ./"$archive%%.*" --strip-components 1
+        mkdir -- "$output" || return 1
+        case $archive in
+            *.7z|*.zip) 7z x "-o$output" "$archive" || return 1 ;;
+            *) tar -xf "$archive" -C "$output" --strip-components 1 || return 1 ;;
+        esac
     done
 }
             
@@ -117,8 +113,6 @@ mdir() {
 }
 
 
-rmd() { clear; awk '!seen[$0]++' "$1"; }
-
 rmdc() { clear; awk 'f!=$0&&f=$0' "$1"; }
 
 rmdf() {
@@ -129,40 +123,21 @@ rmdf() {
 
 
 cpf() {
-    clear
-
-    if [ ! -d "$HOME/tmp" ]; then
-        mkdir -p "$HOME/tmp"
-    fi
-
-    cp "$1" "$HOME/tmp/$1"
-
-    chown -R "$USER":"$USER" "$HOME/tmp/$1"
-    chmod -R 744 "$HOME/tmp/$1"
-
-    clear; ls -1AvhFhFv --color --group-directories-first
+    mkdir -p -- "$HOME/tmp" && cp -a -- "$@" "$HOME/tmp/"
 }
 
 mvf() {
-    clear
-
-    if [ ! -d "$HOME/tmp" ]; then
-        mkdir -p "$HOME/tmp"
-    fi
-
-    mv "$1" "$HOME/tmp/$1"
-
-    chown -R "$USER":"$USER" "$HOME/tmp/$1"
-    chmod -R 744 "$HOME/tmp/$1"
-
-    clear; ls -1AvhFhFv --color --group-directories-first
+    mkdir -p -- "$HOME/tmp" && mv -- "$@" "$HOME/tmp/"
 }
 
-
 aptdl() {
-    clear
-    wget -c "$(apt --print-uris -qq --reinstall install $1 2>/dev/null | cut -d''\''' -f2)"
-    clear; ls -1AvhFhFv --color --group-directories-first
+    local uris user_agent
+    local -a urls=()
+    uris=$(apt --print-uris -qq --reinstall install -- "$@") || return 1
+    mapfile -t urls < <(awk -F"'" '$2 ~ /^https?:\/\// {print $2}' <<< "$uris")
+    (( ${#urls[@]} )) || { echo 'No package URLs found.' >&2; return 1; }
+    user_agent=$(chrome_user_agent) || return 1
+    wget --user-agent="$user_agent" -c -- "${urls[@]}"
 }
 
 clean() {
@@ -170,7 +145,6 @@ clean() {
     sudo apt -y autoremove
     sudo apt clean
     sudo apt autoclean
-    sudo apt -y purge
 }
 
 update() {
@@ -180,7 +154,6 @@ update() {
     sudo apt -y autoremove
     sudo apt clean
     sudo apt autoclean
-    sudo apt -y purge
 }
 
 fix() {
@@ -198,29 +171,17 @@ fix() {
 }
 
 list() {
-    local search_cache
-    clear
-
-    if [ -n "$1" ]; then
-        sudo apt list "*$1*" 2>/dev/null | awk -F'/' '{print $1}'
-    else
-        read -p 'Enter the string to search: ' search_cache
-        clear
-        sudo apt list "*$1*" 2>/dev/null | awk -F'/' '{print $1}'
-    fi
+    local search
+    search=${1:-}
+    [[ -n $search ]] || read -r -p 'Enter the string to search: ' search || return 1
+    apt list -- "*$search*" 2>/dev/null | cut -d/ -f1
 }
 
 listd() {
-    local search_cache
-    clear
-
-    if [ -n "$1" ]; then
-        sudo apt list -- "*$1*"-dev 2>/dev/null | awk -F'/' '{print $1}'
-    else
-        read -p 'Enter the string to search: ' search_cache
-        clear
-        sudo apt list -- "*$1*"-dev 2>/dev/null | awk -F'/' '{print $1}'
-    fi
+    local search
+    search=${1:-}
+    [[ -n $search ]] || read -r -p 'Enter the string to search: ' search || return 1
+    apt list -- "*$search*-dev" 2>/dev/null | cut -d/ -f1
 }
 
 apts() {
@@ -282,6 +243,7 @@ toa() {
 
 
 showpkgs() {
+    mkdir -p -- "$HOME/tmp" || return 1
     dpkg --get-selections |
     grep -v deinstall > "$HOME"/tmp/packages.list
     gted "$HOME"/tmp/packages.list
@@ -297,92 +259,41 @@ getdev() {
 
 
 new_key() {
-    clear
-
-    local bits comment name pass type
-
-    echo -e "Encryption type: [ rsa | dsa | ecdsa ]\\n"
-    read -p 'Your choice: ' type
-    clear
-
-    echo '[i] Choose the key bit size'
-    echo '[i] Values encased in() are recommended'
-
-    if [[ "$type" == 'rsa' ]]; then
-        echo -e "[i] rsa: [ 512 | 1024 | (2048) | 4096 ]\\n"
-    elif [[ "$type" == 'dsa' ]]; then
-        echo -e "[i] dsa: [ (1024) | 2048 ]\\n"
-    elif [[ "$type" == 'ecdsa' ]]; then
-        echo -e "[i] ecdsa: [ (256) | 384 | 521 ]\\n"
+    local bits comment name type
+    local -a options=()
+    read -r -p 'Key type (rsa, ecdsa, ed25519): ' type || return 1
+    if [[ $type != ed25519 ]]; then
+        read -r -p 'Key size in bits (Enter for default): ' bits || return 1
+        [[ -z $bits ]] || options+=(-b "$bits")
     fi
-
-    read -p 'Your choice: ' bits
-    clear
-
-    echo '[i] Choose a password'
-    echo -e "[i] For no password just press enter\\n"
-    read -p 'Your choice: ' pass
-    clear
-
-    echo '[i] Choose a comment'
-    echo -e "[i] For no comment just press enter\\n"
-    read -p 'Your choice: ' comment
-    clear
-
-    echo -e "[i] Enter the ssh key name\\n"
-    read -p 'Your choice: ' name
-    clear
-
-    echo -e "[i] Your choices\\n"
-    echo -e "[i] Type: $type"
-    echo -e "[i] bits: $bits"
-    echo -e "[i] Password: $pass"
-    echo -e "[i] comment: $comment"
-    echo -e "[i] Key name: $name\\n"
-    read -p 'Press enter to continue or ^c to exit'
-    clear
-
-    ssh-keygen -q -b "$bits" -t "$type" -N "$pass" -C "$comment" -f "$name"
-
-    chmod 600 "$PWD/$name"
-    chmod 644 "$PWD/$name".pub
-    clear
-
-    echo -e "file: $PWD/$name\\n"
-    cat "$PWD/$name"
-
-    echo -e "\\nfile: $PWD/$name.pub\\n"
-    cat "$PWD/$name.pub"
-    echo
+    read -r -p 'Comment: ' comment || return 1
+    read -r -p 'Key file: ' name || return 1
+    [[ -n $name ]] || return 1
+    # Let ssh-keygen prompt so the passphrase never enters shell history or argv.
+    ssh-keygen -q -t "$type" "${options[@]}" -C "$comment" -f "$name" || return 1
+    cat -- "$name.pub"
 }
 
 keytopub() {
-    clear; ls -1AvhFhFv --color --group-directories-first
-
-    local opub okey
-
-    echo -e "Enter the full paths for each file\\n"
-    read -p 'Private key: ' okey
-    read -p 'Public key: ' opub
-    clear
-    if [ -f "$okey" ]; then
-        chmod 600 "$okey"
-    else
-        echo -e "Warning: file missing = $okey\\n"
-        read -p 'Press Enter to exit.'
-        exit 1
+    local opub okey public_key authorized
+    read -r -p 'Private key: ' okey || return 1
+    read -r -p 'Public key: ' opub || return 1
+    [[ -f $okey && -n $opub && ! -e $opub && ! -L $opub ]] ||
+        { printf 'Choose an existing private key and a new public key path.\n' >&2; return 1; }
+    chmod 600 -- "$okey" || return 1
+    public_key=$(ssh-keygen -y -f "$okey") || return 1
+    [[ -n $public_key ]] || return 1
+    printf '%s\n' "$public_key" > "$opub" || return 1
+    (umask 077; mkdir -p -- "$HOME/.ssh") || return 1
+    authorized=$HOME/.ssh/authorized_keys
+    [[ ! -L $authorized ]] || return 1
+    if [[ ! -f $authorized ]] || ! grep -Fxq -- "$public_key" "$authorized"; then
+        (umask 077; printf '\n%s\n' "$public_key" >> "$authorized") || return 1
     fi
-    ssh-keygen -b '4096' -y -f "$okey" > "$opub"
-    chmod 644 "$opub"
-    cp "$opub" "$HOME"/.ssh/authorized_keys
-    chmod 600 "$HOME"/.ssh/authorized_keys
-    unset "$okey"
-    unset "$opub"
+    chmod 600 -- "$authorized"
 }
 
 cdiff() { clear; colordiff "$1" "$2"; }
-
-gzip() { clear; gzip -d "${@}"; }
 
 gettime() { clear; date +%r | cut -d " " -f1-2 | grep -E '^.*$'; }
 
@@ -390,7 +301,7 @@ gettime() { clear; date +%r | cut -d " " -f1-2 | grep -E '^.*$'; }
 sbrc() {
     clear
 
-    . ~/.bashrc && echo -e "The command was a success!\\n" || echo -e "The command failed!\\n"
+    source "$HOME/.bashrc" && echo -e "The command was a success!\\n" || echo -e "The command failed!\\n"
     sleep 1
 
     clear; ls -1AvhFhFv --color --group-directories-first
@@ -399,7 +310,7 @@ sbrc() {
 spro() {
     clear
 
-    . ~/.profile && echo -e "The command was a success!\\n" || echo -e "The command failed!\\n"
+    source "$HOME/.profile" && echo -e "The command was a success!\\n" || echo -e "The command failed!\\n"
     sleep 1
 
     clear; ls -1AvhFhFv --color --group-directories-first
@@ -444,152 +355,39 @@ myip() {
 }
 
 mywget() {
-    clear; ls -1AvhFhFv --color --group-directories-first
-
-    local outfile url
-
-    if [ -z "$1" ] || [ -z "$2" ]; then
-        read -p 'Please enter the output file name: ' outfile
-        echo
-        read -p 'Please enter the URL: ' url
-        clear
-        wget --out-file="$outfile" "$url"
-    else
-        wget --out-file="$1" "$2"
-    fi
+    local outfile url user_agent
+    outfile=${1:-}
+    url=${2:-}
+    [[ -n $outfile ]] || read -r -p 'Output file name: ' outfile || return 1
+    [[ -n $url ]] || read -r -p 'URL: ' url || return 1
+    user_agent=$(chrome_user_agent) || return 1
+    wget --user-agent="$user_agent" --output-document="$outfile" -- "$url"
 }
 
-
-rmd() {
-    clear
-
-    local i
-
-    if [ -z "$1" ] || [ -z "$2" ]; then
-        read -p 'Please enter the directory name to remove: ' i
-        clear
-        sudo rm -r "$i"
-        clear
-    else
-        sudo rm -r "$1"
-        clear
-    fi
-}
-
-rmf() {
-    clear
-
-    local i
-
-    if [ -z "$1" ]; then
-        read -p 'Please enter the file name to remove: ' i
-        clear
-        sudo rm "$i"
-        clear
-    else
-        sudo rm "$1"
-        clear
-    fi
-}
-
-
-imow() {
-    local cnt_queue cnt_total dimensions fext missing_pkgs pip_lock random_dir tmp_file v_noslash
-    local -a apt_pkgs=()
-
-    clear
-
-    fext=jpg
-
-
-    apt_pkgs=(sox libsox-dev)
-    for i in "${apt_pkgs[@]}"
-    do
-        missing_pkg="$(dpkg -l | grep "$i")"
-        if [ -z "$missing_pkg" ]; then
-            missing_pkgs+=" $i"
+imow() (
+    local file output dimensions temp
+    local -a files=()
+    shopt -s nullglob
+    files=(./*.jpg)
+    (( ${#files[@]} )) || { echo 'No JPG files found.' >&2; return 1; }
+    temp=$(mktemp -d -- /tmp/imow.XXXXXXXX) || return 1
+    trap 'rm -rf -- "$temp"' EXIT
+    for file in "${files[@]}"; do
+        [[ $file != *-IM.jpg ]] || continue
+        output="${file%.jpg}-IM.jpg"
+        printf 'Converting %s to %s\n' "$file" "$output"
+        dimensions=$(identify -format '%wx%h' "$file") || return 1
+        if ! convert "$file" -filter Triangle -define filter:support=2 -thumbnail "$dimensions" -strip \
+            -unsharp '0.25x0.08+8.3+0.045' -dither None -posterize 136 -quality 82 \
+            -define jpeg:fancy-upsampling=off -auto-level -enhance -interlace none \
+            -colorspace sRGB "$temp/result.jpg" || ! mv -fT -- "$temp/result.jpg" "$output"; then
+            printf 'Image conversion failed for %s\n' "$file" >&2
+            if command -v google_speech >/dev/null; then google_speech 'Image conversion failed.'; fi
+            return 1
         fi
     done
-
-    if [ -n "$missing_pkgs" ]; then
-        sudo apt -y install $missing_pkgs
-        sudo apt -y autoremove
-        clear
-    fi
-    unset apt_pkgs i missing_pkg missing_pkgs
-
-
-    pip_lock="$(find /usr/lib/python3* -name EXTERNALLY-MANAGED)"
-    if [ -n "$pip_lock" ]; then
-        sudo rm "$pip_lock"
-    fi
-    if ! pip show google_speech &>/dev/null; then
-        pip install google_speech
-    fi
-
-    unset p pip_lock pip_pkgs missing_pkg missing_pkgs
-    find . -type f -name "*:Zone.Identifier" -delete 2>/dev/null
-
-    cnt_queue=$(find . -maxdepth 2 -type f -iname "*.jpg" | wc -l)
-    cnt_total=$(find . -maxdepth 2 -type f -iname "*.jpg" | wc -l)
-
-    for i in ./*."$fext"
-    do
-        cnt_queue=$(( cnt_queue-1 ))
-
-        cat <<EOT
-::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
-
-File Path: $PWD
-
-Folder: $(basename "$PWD")
-
-Total Files:    $cnt_total
-Files in queue: $cnt_queue
-
-Converting:  $i
-
- >> $i%%.jpg.mpc
-
-    >> $i%%.jpg.cache
-
-       >> $i%%.jpg-IM.jpg
-
-::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
-EOT
-        echo
-        random_dir="$(mktemp -d)"
-        dimensions="$(identify -format '%wx%h' "$i")"
-        convert "$i" -monitor -filter Triangle -define filter:support=2 -thumbnail "$dimensions" -strip \
-            -unsharp '0.25x0.08+8.3+0.045' -dither None -posterize 136 -quality 82 -define jpeg:fancy-upsampling=off \
-            -auto-level -enhance -interlace none -colorspace sRGB "$random_dir/$i%%.jpg.mpc"
-
-
-        for file in "$random_dir"/*.mpc
-        do
-            convert "$file" -monitor "$file%%.mpc.jpg"
-            tmp_file="$(echo "$file" | sed 's:.*/::')"
-            mv "$file%%.mpc.jpg" "$PWD/$tmp_file%%.*-IM.jpg"
-            rm -f "$PWD/$tmp_file%%.*.jpg"
-            for v in $file
-            do
-                v_noslash="$v%/"
-                rm -fr "$v_noslash%/*"
-            done
-        done
-    done
-
-    if [ "$?" -eq '0' ]; then
-        google_speech 'Image conversion completed.' 2>/dev/null
-        exit 0
-    else
-        echo
-        google_speech 'Image conversion failed.' 2>/dev/null
-        echo
-        read -p 'Press enter to exit.'
-        exit 1
-    fi
-}
+    if command -v google_speech >/dev/null; then google_speech 'Image conversion completed.'; fi
+)
 
 im50() {
     clear
@@ -656,7 +454,7 @@ cuda_purge() {
         echo 'Purging the cuda-sdk-toolkit from your computer.'
         echo '================================================'
         echo
-        sudo sudo apt -y --purge remove "*cublas*" "cuda*" "nsight*"
+        sudo apt -y --purge remove "*cublas*" "cuda*" "nsight*"
         sudo sudo apt -y autoremove
         sudo sudo apt update
     elif [[ "$answer" -eq '2' ]]; then
@@ -692,7 +490,8 @@ large_files() {
     sudo find "$PWD" -type f -name "*.$answer" -printf '%s %h\n' | sort -ru -o 'large-files.txt'
 
     if [ -f 'large-files.txt' ]; then
-        sudo gted 'large-files.txt'
+
+        gted 'large-files.txt'
         sudo rm 'large-files.txt'
     fi
 }
@@ -724,8 +523,7 @@ listppas() {
 
     local apt host user ppa entry
 
-    for apt in $(find /etc/apt/ -type f -name \*.list)
-    do
+    while IFS= read -r -d '' apt; do
         grep -Po "(?<=^deb\s).*?(?=#|$)" "$apt" | while read -r entry
         do
             host="$(echo "$entry" | cut -d/ -f3)"
@@ -737,7 +535,7 @@ listppas() {
                 echo sudo apt-add-repository \'deb "$entry"\'
             fi
         done
-    done
+    done < <(find /etc/apt/ -type f -name '*.list' -print0)
 }
 
 
@@ -952,108 +750,29 @@ _7z_archive_then_offer_delete() {
 }
 
 
-tar_gz() {
-    local source output
-    clear
-
-    if [ -n "$1" ]; then
-        if [ -f "$1".tar.gz ]; then
-            sudo rm "$1".tar.gz
-        fi
-        tar -cJf "$1".tar.gz "$1"
+_tar_archive() (
+    local suffix compressor source output temp
+    suffix=$1
+    compressor=$2
+    source=${3:-}
+    if [[ -z $source ]]; then
+        read -r -p 'Source path: ' source || return 1
+        read -r -p 'Destination without extension: ' output || return 1
     else
-        read -p 'Please enter the source folder path: ' source
-        echo
-        read -p 'Please enter the destination archive path (w/o extension): ' output
-        clear
-        if [ -f "$output".tar.gz ]; then
-            sudo rm "$output".tar.gz
-        fi
-        tar -cJf "$output".tar.gz "$source"
+        output=${source%/}
     fi
-}
+    [[ -n $source && -e $source && -n $output ]] || return 1
+    output+=$suffix
+    temp=$(mktemp -- "$output.XXXXXXXX") || return 1
+    trap 'rm -f -- "$temp"' EXIT
+    tar -c -I "$compressor" -f "$temp" -- "$source" && mv -fT -- "$temp" "$output"
+)
 
-tar_bz2() {
-    local source output
-    clear
-
-    if [ -n "$1" ]; then
-        if [ -f "$1".tar.bz2 ]; then
-            sudo rm "$1".tar.bz2
-        fi
-        tar -cvjf "$1".tar.bz2 "$1"
-    else
-        read -p 'Please enter the source folder path: ' source
-        echo
-        read -p 'Please enter the destination archive path (w/o extension): ' output
-        clear
-        if [ -f "$output".tar.bz2 ]; then
-            sudo rm "$output".tar.bz2
-        fi
-        tar -cvjf "$output".tar.bz2 "$source"
-    fi
-}
-
-tar_xz_1() {
-    local source output
-    clear
-    if [ -n "$1" ]; then
-        if [ -f "$1".tar.xz ]; then
-            sudo rm "$1".tar.xz
-        fi
-        tar -cvJf - "$1" | xz -1 -c - > "$1".tar.xz
-    else
-        read -p 'Please enter the source folder path: ' source
-        echo
-        read -p 'Please enter the destination archive path (w/o extension): ' output
-        clear
-        if [ -f "$output".tar.xz ]; then
-            sudo rm "$output".tar.xz
-        fi
-        tar -cvJf - "$source" | xz -1 -c - > "$output".tar.xz
-    fi
-}
-
-tar_xz_5() {
-    local source output
-    clear
-    if [ -n "$1" ]; then
-        if [ -f "$1".tar.xz ]; then
-            sudo rm "$1".tar.xz
-        fi
-        tar -cvJf - "$1" | xz -5 -c - > "$1".tar.xz
-    else
-        read -p 'Please enter the source folder path: ' source
-        echo
-        read -p 'Please enter the destination archive path (w/o extension): ' output
-        clear
-        if [ -f "$output".tar.xz ]; then
-            sudo rm "$output".tar.xz
-        fi
-        tar -cvJf - "$source" | xz -5 -c - > "$output".tar.xz
-    fi
-}
-
-tar_xz_9() {
-    local source output
-    clear
-    if [ -n "$1" ]; then
-        if [ -f "$1".tar.xz ]; then
-            sudo rm "$1".tar.xz
-        fi
-        tar -cvJf - "$1" | xz -9 -c - > "$1".tar.xz
-    else
-        read -p 'Please enter the source folder path: ' source
-        echo
-        read -p 'Please enter the destination archive path (w/o extension): ' output
-        clear
-        if [ -f "$output".tar.xz ]; then
-            sudo rm "$output".tar.xz
-        fi
-        tar -cvJf - "$source" | xz -9 -c - > "$output".tar.xz
-    fi
-}
-
+tar_gz()   { _tar_archive .tar.gz gzip "$@"; }
+tar_bz2()  { _tar_archive .tar.bz2 bzip2 "$@"; }
+tar_xz_1() { _tar_archive .tar.xz 'xz -1' "$@"; }
+tar_xz_5() { _tar_archive .tar.xz 'xz -5' "$@"; }
+tar_xz_9() { _tar_archive .tar.xz 'xz -9' "$@"; }
 
 ffr() { clear; bash "$1" -b --latest --enable-gpl-and-non-free; }
 ffrv() { clear; bash -v "$1" -b --latest --enable-gpl-and-non-free; }
@@ -1072,40 +791,24 @@ wcache() {
 }
 
 rmd() {
-    clear
-
-    local dirs
-
-    if [ -z "$*" ]; then
-        clear; ls -1AvhF --color --group-directories-first
-        echo
-        read -p 'Enter the directory path(s) to delete: ' dirs
-     else
-        dirs="$*"
+    local dir
+    if (( $# == 0 )); then
+        read -r -p 'Directory to remove: ' dir || return 1
+        set -- "$dir"
     fi
-
-    sudo rm -fr "$dirs"
-    clear
-    ls -1AvhF --color --group-directories-first
+    for dir in "$@"; do
+        [[ -d $dir && ! -L $dir ]] || { printf 'Not a directory: %s\n' "$dir" >&2; return 1; }
+    done
+    sudo rm -r -- "$@"
 }
 
-
 rmf() {
-    clear
-
-    local files
-
-    if [ -z "$*" ]; then
-        clear; ls -1AvhF --color --group-directories-first
-        echo
-        read -p 'Enter the file path(s) to delete: ' files
-     else
-        files="$*"
+    local file
+    if (( $# == 0 )); then
+        read -r -p 'File to remove: ' file || return 1
+        set -- "$file"
     fi
-
-    sudo rm "$files"
-    clear
-    ls -1AvhF --color --group-directories-first
+    sudo rm -- "$@"
 }
 
 rmb() {
@@ -1171,56 +874,20 @@ cnt_dirr() {
 }
 
 
-test_gcc() {
-    local answer random_dir
-    clear
-
-    random_dir="$(mktemp -d)"
-    
-    cat > "$random_dir"/hello.c <<'EOF'
-int main(void)
-{
-   printf("Hello World!\n");
-   return 0;
-}
+_test_compiler() (
+    local compiler temp
+    compiler=${2:-}
+    [[ -n $compiler ]] || read -r -p "Enter the $1 binary to test: " compiler || return 1
+    temp=$(mktemp -d -- /tmp/compiler-test.XXXXXXXX) || return 1
+    trap 'rm -rf -- "$temp"' EXIT
+    "$compiler" -v -x c -o "$temp/hello" - <<'EOF'
+#include <stdio.h>
+int main(void) { puts("Hello World!"); return 0; }
 EOF
+)
 
-    if [ -n "$1" ]; then
-        "$1" -Q -v "$random_dir"/hello.c
-    else
-        clear
-        read -p 'Enter the GCC binary you wish to test (example: gcc-11): ' answer
-        clear
-        "$answer" -Q -v "$random_dir"/hello.c
-    fi
-    sudo rm -fr "$random_dir"
-}
-
-test_clang() {
-    local answer random_dir
-    clear
-
-    random_dir="$(mktemp -d)"
-    
-    cat > "$random_dir"/hello.c <<'EOF'
-int main(void)
-{
-   printf("Hello World!\n");
-   return 0;
-}
-EOF
-
-    if [ -n "$1" ]; then
-        "$1" -Q -v "$random_dir"/hello.c
-    else
-        clear
-        read -p 'Enter the GCC binary you wish to test (example: gcc-11): ' answer
-        clear
-        "$answer" -Q -v "$random_dir"/hello.c
-    fi
-    sudo rm -fr "$random_dir"
-}
-
+test_gcc() { _test_compiler GCC "$@"; }
+test_clang() { _test_compiler Clang "$@"; }
 
 rm_deb() {
     local fname
@@ -1468,6 +1135,7 @@ jpgsize() {
 
 
 fsed() {
+    local otext rtext
     clear
 
     printf "%s\n\n" 'This command is for sed to act ONLY on files'
@@ -1481,7 +1149,7 @@ fsed() {
         rtext="$2"
     fi
 
-     sudo sed -i "s/$otext/$rtext/g" $(find . -maxdepth 1 -type f)
+    find . -maxdepth 1 -type f -exec sed -i "s/$otext/$rtext/g" -- {} +
 }
 
 
@@ -1504,10 +1172,7 @@ cmf() {
 
 
 jpgs() {
-    clear
-    sudo find . -type f -iname '*.jpg' -exec identify -format " $PWD/%f: %wx%h " '{}' > /tmp/img-sizes.txt \;
-    cat /tmp/img-sizes.txt | sed 's/\s\//\n\//g' | sort -h
-    sudo rm /tmp/img-sizes.txt
+    find "$PWD" -type f -iname '*.jpg' -exec identify -format '%i: %wx%h\n' '{}' + | sort -h
 }
 
 
@@ -1526,11 +1191,7 @@ zipr() {
 
 
 ffp() {
-    clear
-    if [ -f 00-pic-sizes.txt ]; then
-        sudo rm 00-pic-sizes.txt
-    fi
-    sudo find "$PWD" -type f -iname '*.jpg' -exec bash -c "identify -format "%wx%h" \"{}\"; echo \" {}\"" > 00-pic-sizes.txt \;
+    find "$PWD" -type f -iname '*.jpg' -exec identify -format '%wx%h %i\n' '{}' + > 00-pic-sizes.txt
 }
 
 
@@ -1545,8 +1206,8 @@ rsr() {
         'If you want to move the files (which deletes the originals then use the function "rsrd".' \
         'Please enter the full paths of the source and destination directories.'
 
-    printf "%s\n\n" 
-    read -p 'Enter the source path: ' source
+    printf '\n\n'
+    read -r -p 'Enter the source path: ' source
     read -p 'Enter the destination path: ' destination
     modified_source="$(echo "$source" | sed 's:/[^/]*$::')"'/./'"$(echo "$source" | sed 's:.*/::')"
     clear
@@ -1565,8 +1226,8 @@ rsrd() {
         'If you want to move the files (which deletes the originals then use the function "rsrd".' \
         'Please enter the full paths of the source and destination directories.'
 
-    printf "%s\n\n" 
-    read -p 'Enter the source path: ' source
+    printf '\n\n'
+    read -r -p 'Enter the source path: ' source
     read -p 'Enter the destination path: ' destination
     modified_source="$(echo "$source" | sed 's:/[^/]*$::')"'/./'"$(echo "$source" | sed 's:.*/::')"
     clear
@@ -1613,7 +1274,7 @@ ct() {
     local pipe_this
     clear
 
-    if [ -z "${@}" ]; then
+    if (( $# == 0 )); then
         clear
         printf "%s\n\n%s\n%s\n\n"               \
             "The command syntax is shown below" \
@@ -1621,19 +1282,18 @@ ct() {
             'Example: cc $PWD'
         return 1
     else
-        pipe_this="${@}"
+        pipe_this="$*"
     fi
 
-    echo "$pipe_this" | xclip -i -rmlastnl -sel clip
+    printf '%s' "$pipe_this" | xclip -i -sel clip
     clear
 }
 
 
 cfp() {
-    local pipe_this
     clear
 
-    if [ -z "${@}" ]; then
+    if (( $# == 0 )); then
         clear
         printf "%s\n\n%s\n%s\n\n"               \
             "The command syntax is shown below" \
@@ -1642,7 +1302,7 @@ cfp() {
         return 1
     fi
 
-    readlink -fn "${@}" | xclip -i -sel clip
+    realpath -- "$@" | xclip -i -rmlastnl -sel clip
     clear
 }
 
@@ -1685,12 +1345,12 @@ show_rpath() {
 
 
 pipup() {
-    local pkg
-    clear
-    for pkg in $(pip list -o | awk 'NR > 2 {print $1}')
-    do
-        sudo pip install --upgrade --user $pkg
-    done
+    local pkg outdated
+    outdated=$(pip list --user --outdated --format=columns) || return 1
+    while read -r pkg _; do
+        [[ -n $pkg ]] || continue
+        pip install --upgrade --user "$pkg" || return 1
+    done < <(sed '1,2d' <<< "$outdated")
 }
 
 
@@ -1730,47 +1390,15 @@ add_brackets() {
 
 
 bvar() {
-    local choice fext flag fname
-    clear
-
-    if [ -z "$1" ]; then
-        read -p 'Please enter the file path: ' fname
-        fname_tmp="$fname"
-    else
-        fname="$1"
-        fname_tmp="$1"
+    local choice fname expression
+    fname=${1:-}
+    [[ -n $fname ]] || read -r -p 'File path: ' fname || return 1
+    [[ -f $fname && ! -L $fname ]] || return 1
+    expression='s/[$]([a-zA-Z_][a-zA-Z0-9_]*)/$\{\1\}/g'
+    sed -E "$expression" -- "$fname" || return 1
+    read -r -p 'Apply these changes? [1] Yes [2] Exit: ' choice || return 1
+    if [[ $choice == 1 ]]; then
+        sed -Ei "$expression" -- "$fname"
     fi
-
-    if [ -n "$fext" ]; then
-        fname+='.txt'
-        mv "$fname_tmp" "$fname"
-    fi
-
-    cat < "$fname" | sed -e 's/\(\$\)\([A-Za-z0-9\_]*\)/\1{\2}/g' -e 's/\(\$\)\({}\)/\1/g'
-
-    printf "%s\n\n%s\n%s\n\n"                          \
-        'Do you want to permanently change this file?' \
-        '[1] Yes'                                      \
-        '[2] Exit'
-    read -p 'Your choices are ( 1 or 2): ' choice
-    clear
-
-    case "$choice" in
-        1)
-                sed -e -i 's/\(\$\)\([A-Za-z0-9\_]*\)/\1{\2}/g' -e -i 's/\(\$\)\({}\)/\1/g' "$fname"
-                mv "$fname" "$fname_tmp"
-                clear
-                cat < "$fname_tmp"
-                printf "%s\n\n" 'The new file is show above!'
-                ;;
-        2)
-                mv "$fname" "$fname_tmp"
-                return 0
-                ;;
-        *)
-                unset choice
-                bvar "$fname_tmp"
-                ;;
-    esac
 }
 

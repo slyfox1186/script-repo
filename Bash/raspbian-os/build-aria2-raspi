@@ -13,7 +13,6 @@ chrome_user_agent() {
     fi
 }
 
-
 clear
 
 if [ "$EUID" -eq '0' ]; then
@@ -21,12 +20,12 @@ if [ "$EUID" -eq '0' ]; then
     exit 1
 fi
 
-
 script_ver=1.1
 archive_dir=aria2-1.37.0
 archive_url=https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0.tar.gz
 archive_ext="${archive_url##*.}"
-cwd="$PWD"/aria2-build-script
+cwd=$(mktemp -d -- /tmp/aria2-build.XXXXXXXX) || exit 1
+printf 'Build directory: %s\n' "$cwd"
 web_repo=https://github.com/slyfox1186/script-repo
 
 printf "\n%s\n%s\n\n" \
@@ -34,21 +33,13 @@ printf "\n%s\n%s\n\n" \
     '======================================================'
 sleep 2
 
-
-if [ ! -d "$cwd" ]; then
-    mkdir -p "$cwd"
-fi
-
-
 CC=gcc
 CXX=g++
 export CC CXX
 
-
 CFLAGS='-g -O3 -pipe -fno-plt -march=native'
 CXXFLAGS=$CFLAGS
 export CFLAGS CXXFLAGS
-
 
 exit_fn() {
     printf "\n%s\n\n%s\n\n" \
@@ -66,14 +57,6 @@ fail_fn() {
 
 cleanup_fn() {
     local choice
-    
-    unset archive_dir archive_ext archive_name archive_url CC CXX i missing_pkg missing_pkgs pc_type pem_target pkgs script_ver
-
-    if sudo dpkg -l | grep aria2 &>/dev/null; then
-        sudo apt remove aria2
-        sudo apt -y autoremove
-        clear
-    fi
 
     printf "\n%s\n%s\n%s\n\n%s\n%s\n\n" \
         '============================================' \
@@ -81,68 +64,46 @@ cleanup_fn() {
         '============================================' \
         '[1] Yes' \
         '[2] No'
-    read -p 'Your choices are (1 or 2): ' choice
-
-    case "$choice" in
-        1)      sudo rm -fr "$cwd";;
-        2)      echo;;
-        *)
-                clear
-                printf "%s\n\n" 'Bad user input. Reverting script...'
-                sleep 3
-                unset choice
-                clear
-                cleanup_fn
-                ;;
-    esac
+    read -r -p 'Your choice (1 or 2): ' choice || choice=2
+    if [[ $choice == 1 ]]; then
+        cd /tmp || exit 1
+        rm -rf -- "$cwd" || exit 1
+    else
+        printf 'Build files kept in %s\n' "$cwd"
+    fi
 }
-
 
 pkgs=(autoconf autogen automake build-essential ca-certificates ccache clang curl libaria2-0 libaria2-0-dev
       libc-ares-dev libdmalloc-dev libgcrypt20-dev libgmp-dev libgnutls28-dev libgpg-error-dev libjemalloc-dev
       libmbedtls-dev libnghttp2-dev librust-openssl-dev libsqlite3-dev libssh2-1-dev libssh-dev libssl-dev
       libuv1-dev libxml2-dev pkg-config zlib1g-dev)
 
-for i in "${pkgs[@]}"
-do
-    missing_pkg="$(dpkg -l | grep "$i")"
-
-    if [ -z "$missing_pkg" ]; then
-        missing_pkgs+=" $i"
+missing_pkgs=()
+for pkg in "${pkgs[@]}"; do
+    if [[ $(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null) != 'install ok installed' ]]; then
+        missing_pkgs+=("$pkg")
     fi
 done
 
-if [ -n "$missing_pkgs" ]; then
-    sudo apt install $missing_pkgs
-    sudo apt -y autoremove
-    clear
+if (( ${#missing_pkgs[@]} )); then
+    sudo apt install "${missing_pkgs[@]}" || exit 1
 fi
 
-
 user_agent=$(chrome_user_agent) || exit 1
-curl -A "$user_agent" -Lso "$cwd/config.guess" 'https://raw.githubusercontent.com/gcc-mirror/gcc/master/config.guess'
-chmod +x "$cwd/config.guess"
-pc_type="$(source "$cwd/config.guess")"
-
+pc_type=$(gcc -dumpmachine) || exit 1
+pem_target=/etc/ssl/certs/ca-certificates.crt
+[[ -s $pem_target ]] || fail_fn "Missing CA bundle: $pem_target"
 
 archive_name="$archive_dir.tar.$archive_ext"
 
-if [ ! -f "$cwd/$archive_name" ]; then
-    curl -A "$user_agent" -Lso "$cwd/$archive_name" "$archive_url"
-fi
+curl -A "$user_agent" -fLsSo "$cwd/$archive_name" "$archive_url" || exit 1
 
-
-if [ -d "$cwd/$archive_dir" ]; then
-    sudo rm -fr "$cwd/$archive_dir"
-fi
 mkdir -p "$cwd/$archive_dir/build"
-
 
 if ! tar -zxf "$cwd/$archive_name" -C "$cwd/$archive_dir" --strip-components 1; then
     printf "%s\n\n" "Failed to extract: $cwd/$archive_name"
     exit 1
 fi
-
 
 cd "$cwd/$archive_dir" || exit 1
 sed -i 's/1, 16/1, 128/g' 'src/OptionHandlerFactory.cc'
@@ -162,14 +123,13 @@ cd build || exit 1
              --without-gnutls                 \
              --without-libnettle              \
              ARIA2_STATIC=yes                 \
-             LIBS="$(pkg-config --libs libuv)"
-make "-j$(nproc --all)"
+             LIBS="$(pkg-config --libs libuv)" || fail_fn "Configuration failed."
+make "-j$(nproc --all)" || fail_fn "Compilation failed."
 if ! sudo make install; then
     make distclean
     printf "\n%s\n\n" 'Failed to install aria2.'
     exit 1
 fi
-
 
 if [ -f /usr/local/bin/"$pc_type"-aria2c ]; then
     sudo ln -sf /usr/local/bin/"$pc_type"-aria2c /usr/local/bin/aria2c

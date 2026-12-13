@@ -861,7 +861,7 @@ testapi() (
     set +u
     set -o pipefail
 
-    local mode color timeout override prompt provider action arg name rc reset bold dim cyan green
+    local mode color timeout override prompt provider action arg name reset bold dim cyan green
     local yellow red
     local -a pos=() jq_color=()
     mode=summary

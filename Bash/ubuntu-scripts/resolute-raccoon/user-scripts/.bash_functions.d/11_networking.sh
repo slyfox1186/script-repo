@@ -792,7 +792,7 @@ port_manager() (
 
 # Quick port scanner
 port_scan() {
-    local target port_range
+    local target port_range start_port end_port port
     target="${1:-localhost}"
     port_range="${2:-1-1000}"
 
@@ -801,10 +801,13 @@ port_scan() {
     echo "=========================="
     echo
 
-    IFS='-' read -r start_port end_port <<< "$port_range"
+    [[ $port_range =~ ^([0-9]{1,5})-([0-9]{1,5})$ ]] || return 2
+    start_port=$((10#${BASH_REMATCH[1]}))
+    end_port=$((10#${BASH_REMATCH[2]}))
+    (( start_port >= 1 && start_port <= end_port && end_port <= 65535 )) || return 2
 
     for port in $(seq "$start_port" "$end_port"); do
-        if timeout 1 bash -c "echo >/dev/tcp/$target/$port" 2>/dev/null; then
+        if timeout 1 bash -c "echo >\"/dev/tcp/\$1/\$2\"" bash "$target" "$port" 2>/dev/null; then
             echo "Port $port: OPEN"
         fi
     done 2>/dev/null
@@ -860,11 +863,11 @@ speed_test() {
 
     # Test download speed
     echo "Testing download speed..."
-    local download_url user_agent
+    local download_url user_agent rate site response_time
     user_agent=$(chrome_user_agent) || return 1
     download_url="http://speedtest.tele2.net/10MB.zip"
-    curl -A "$user_agent" -o /dev/null -s -w "Download: %{speed_download} bytes/sec (%.2f KB/s)\n" "$download_url" | \
-    awk '{printf "Download: %.2f KB/s (%.2f Mbps)\n", $2/1024, ($2*8)/(1024*1024)}'
+    rate=$(curl -A "$user_agent" -o /dev/null -fsSL -w '%{speed_download}' "$download_url") || return 1
+    awk -v rate="$rate" 'BEGIN {printf "Download: %.2f KiB/s (%.2f Mbps)\n", rate/1024, rate*8/1000000}'
 
     echo
     echo "Testing connectivity..."
@@ -873,7 +876,6 @@ speed_test() {
     local -a sites=()
     sites=("google.com" "github.com" "stackoverflow.com")
     for site in "${sites[@]}"; do
-        local response_time
         response_time=$(ping -c 1 "$site" 2>/dev/null | awk -F'time=' 'NR==2{print $2}' | awk '{print $1}')
         if [[ -n "$response_time" ]]; then
             echo "  $site: ${response_time}ms"

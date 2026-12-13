@@ -13,7 +13,6 @@ chrome_user_agent() {
     fi
 }
 
-set -euo pipefail
 
 usage() {
     local heading command note reset
@@ -115,7 +114,7 @@ get_latest_release_version() {
     local -a curl_options=()
     repo_url=$1
     repo_pattern='https://github[.]com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+'
-    user_agent=$(chrome_user_agent) || return 1
+    user_agent=$2
     curl_options=(
         -q --silent --show-error --location --proto '=https' --proto-redir '=https'
         --connect-timeout 10 --max-time 30 --max-redirs 5
@@ -210,7 +209,7 @@ main() {
         return 2
     fi
 
-    local repo_url dependency repo
+    local repo_url dependency repo agent
     repo_url=${1%/}
     repo_url=${repo_url%.git}
     if [[ ! $repo_url =~ ^https://github[.]com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$ ]]; then
@@ -228,7 +227,11 @@ main() {
             return 1
         fi
     done
-    get_latest_release_version "$repo_url"
+    agent=$(chrome_user_agent) || return 1
+    get_latest_release_version "$repo_url" "$agent"
 }
 
-main "$@"
+if [[ ${BASH_SOURCE[0]:-$0} == "$0" ]]; then
+    set -euo pipefail
+    main "$@"
+fi

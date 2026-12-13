@@ -33,7 +33,8 @@ archive_url=https://github.com/curl/curl/releases/download/curl-${archive_dir1}/
 archive_ext="${archive_url//*.}"
 archive_name="$archive_dir.tar.${archive_ext}"
 user_agent=$(chrome_user_agent) || exit 1
-cwd="$PWD"/curl-build-script
+cwd=$(mktemp -d -- /tmp/curl-build.XXXXXXXX) || exit 1
+printf 'Build directory: %s\n' "$cwd"
 install_dir=/usr/local
 cert_dir=/etc/ssl/certs
 pem_file=cacert.pem
@@ -44,10 +45,6 @@ web_repo=https://github.com/slyfox1186/script-repo
 printf "%s\n%s\n\n" \
     "cURL Build Script - v${script_ver}" \
     '==============================================='
-
-# Create output directory
-[[ -d "$cwd" ]] && sudo rm -fr "$cwd"
-mkdir -p "$cwd"
 
 # Set the c/cxx compilers & set the compiler optimization flags
 
@@ -93,18 +90,13 @@ cleanup_fn()
         "============================================" \
         "[1] Yes" \
         "[2] No"
-    read -p "Your choices are (1 or 2): " choice
-    clear
-
-    case "${choice}" in
-        1)      sudo rm -fr "$cwd";;
-        2)      return 0;;
-        *)
-                unset choice
-                clear
-                cleanup_fn
-                ;;
-    esac
+    read -r -p 'Your choice (1 or 2): ' choice || choice=2
+    if [[ $choice == 1 ]]; then
+        cd /tmp || exit 1
+        rm -rf -- "$cwd" || exit 1
+    else
+        printf 'Build files kept in %s\n' "$cwd"
+    fi
 }
 
 # Install required apt packages
@@ -121,29 +113,22 @@ pkgs=(apt-transport-https apt-utils autoconf autoconf-archive autogen automake a
       default-jdk-headless openssh-server pkg-config python3-dev python3-numpy python3-packaging python3-pip
       python3-pytest python3-setuptools python3-wheel re2c rsync unzip valgrind winbind zip zlib1g-dev)
 
-for pkg in "${pkgs[@]}"
-do
-    missing_pkg="$(dpkg-query -W -f='${Status}' "${pkg}" 2>/dev/null | grep -o 'ok installed')"
-
-    if [ -z "${missing_pkg}" ]; then
-        missing_pkgs+=" ${pkg}"
+missing_pkgs=()
+for pkg in "${pkgs[@]}"; do
+    if [[ $(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null) != 'install ok installed' ]]; then
+        missing_pkgs+=("$pkg")
     fi
 done
 
-if [ -n "$missing_pkgs" ]; then
-    sudo apt install $missing_pkgs
-    sudo apt -y autoremove
-    clear
+if (( ${#missing_pkgs[@]} )); then
+    sudo apt install "${missing_pkgs[@]}" || exit 1
 fi
 
 # Create output directory openssl-quic
-[[ -d "$cwd/openssl-quic-3.1.4" ]] && sudo rm -fr "$cwd/openssl-quic-3.1.4"
 mkdir -p "$cwd/openssl-quic-3.1.4"
 
 # Download the archive file openssl-quic
-if [ ! -f "$cwd/openssl-quic-3.1.4.tar.gz" ]; then
-    curl -A "$user_agent" -Lso "$cwd/openssl-quic-3.1.4.tar.gz" 'https://github.com/quictls/openssl/archive/refs/tags/openssl-3.1.4-quic1.tar.gz'
-fi
+curl -A "$user_agent" -fLsSo "$cwd/openssl-quic-3.1.4.tar.gz" 'https://github.com/quictls/openssl/archive/refs/tags/openssl-3.1.4-quic1.tar.gz' || exit 1
 
 # Extract the archive file openssl-quic
 if ! tar -zxf "$cwd/openssl-quic-3.1.4.tar.gz" -C "$cwd/openssl-quic-3.1.4" --strip-components 1; then
@@ -189,16 +174,11 @@ sudo ldconfig '/usr/local/lib64'
 
 # Create output directory jemalloc
 
-if [ -d "$cwd/jemalloc-5.3.0" ]; then
-    sudo rm -fr "$cwd/jemalloc-5.3.0"
-fi
 mkdir -p "$cwd/jemalloc-5.3.0/build"
 
 # Download the archive file jemalloc
 
-if [ ! -f "$cwd/jemalloc-5.3.0.tar.gz" ]; then
-    curl -A "$user_agent" -Lso "$cwd/jemalloc-5.3.0.tar.gz" 'https://github.com/jemalloc/jemalloc/archive/refs/tags/5.3.0.tar.gz'
-fi
+curl -A "$user_agent" -fLsSo "$cwd/jemalloc-5.3.0.tar.gz" 'https://github.com/jemalloc/jemalloc/archive/refs/tags/5.3.0.tar.gz' || exit 1
 
 # Extract the archive file jemalloc
 
@@ -236,24 +216,14 @@ fi
 
 # Create output directory http 2/3
 
-if [ -d "$cwd/nghttp2-1.58.0" ]; then
-    sudo rm -fr "$cwd/nghttp2-1.58.0"
-fi
 mkdir -p "$cwd/nghttp2-1.58.0"
 
-if [ -d "$cwd/nghttp3-1.1.0" ]; then
-    sudo rm -fr "$cwd/nghttp3-1.1.0"
-fi
 mkdir -p "$cwd/nghttp3-1.1.0"
 
 # Download the archive file http 2/3
 
-if [ ! -f "$cwd/nghttp3-1.1.0.tar.xz" ]; then
-    curl -A "$user_agent" -Lso "$cwd/nghttp3-1.1.0.tar.xz" 'https://github.com/ngtcp2/nghttp3/releases/download/v1.1.0/nghttp3-1.1.0.tar.xz'
-fi
-if [ ! -f "$cwd/nghttp2-1.58.0.tar.xz" ]; then
-    curl -A "$user_agent" -Lso "$cwd/nghttp2-1.58.0.tar.xz" 'https://github.com/nghttp2/nghttp2/releases/download/v1.58.0/nghttp2-1.58.0.tar.xz'
-fi
+curl -A "$user_agent" -fLsSo "$cwd/nghttp3-1.1.0.tar.xz" 'https://github.com/ngtcp2/nghttp3/releases/download/v1.1.0/nghttp3-1.1.0.tar.xz' || exit 1
+curl -A "$user_agent" -fLsSo "$cwd/nghttp2-1.58.0.tar.xz" 'https://github.com/nghttp2/nghttp2/releases/download/v1.58.0/nghttp2-1.58.0.tar.xz' || exit 1
 
 # Extract the archive file http 2/3
 
@@ -287,16 +257,11 @@ fi
 
 # Create output directory ngtcp2
 
-if [ -d "$cwd/ngtcp2-1.1.0" ]; then
-    sudo rm -fr "$cwd/ngtcp2-1.1.0"
-fi
 mkdir -p "$cwd/ngtcp2-1.1.0/build"
 
 # Download the archive file ngtcp2
 
-if [ ! -f "$cwd/ngtcp2-1.1.0.tar.xz" ]; then
-    curl -A "$user_agent" -Lso "$cwd/ngtcp2-1.1.0.tar.xz" 'https://github.com/ngtcp2/ngtcp2/releases/download/v1.1.0/ngtcp2-1.1.0.tar.xz'
-fi
+curl -A "$user_agent" -fLsSo "$cwd/ngtcp2-1.1.0.tar.xz" 'https://github.com/ngtcp2/ngtcp2/releases/download/v1.1.0/ngtcp2-1.1.0.tar.xz' || exit 1
 
 # Extract the archive file ngtcp2
 
@@ -362,16 +327,11 @@ fi
 
 # Create output directory c-ares
 
-if [ -d "$cwd/c-ares-1.23.0" ]; then
-    sudo rm -fr "$cwd/c-ares-1.23.0"
-fi
 mkdir -p "$cwd/c-ares-1.23.0/build"
 
 # Download the archive file c-ares
 
-if [ ! -f "$cwd/c-ares-1.23.0.tar.gz" ]; then
-    curl -A "$user_agent" -Lso "$cwd/c-ares-1.23.0.tar.gz" 'https://github.com/c-ares/c-ares/archive/refs/tags/cares-1_23_0.tar.gz'
-fi
+curl -A "$user_agent" -fLsSo "$cwd/c-ares-1.23.0.tar.gz" 'https://github.com/c-ares/c-ares/archive/refs/tags/cares-1_23_0.tar.gz' || exit 1
 
 # Extract the archive file c-ares
 
@@ -404,16 +364,11 @@ fi
 
 # Create output directory curl
 
-if [ -d "$cwd/$archive_dir" ]; then
-    sudo rm -fr "$cwd/$archive_dir"
-fi
 mkdir -p "$cwd/$archive_dir/build"
 
 # Download the archive file curl
 
-if [ ! -f "$cwd/${archive_name}" ]; then
-    curl -A "$user_agent" -Lso "$cwd/${archive_name}" "${archive_url}"
-fi
+curl -A "$user_agent" -fLsSo "$cwd/${archive_name}" "${archive_url}" || exit 1
 
 # Extract the archive file curl
 
@@ -428,7 +383,7 @@ printf "\n%s\n%s\n\n" \
    '==================================================================='
 
 # Download the latest cacert.pem file from the official curl website
-if ! curl -A "$user_agent" -Lso "$cwd"/cacert.pem 'https://curl.se/ca/cacert.pem'; then
+if ! curl -A "$user_agent" -fLsSo "$cwd"/cacert.pem 'https://curl.se/ca/cacert.pem'; then
     fail_fn "Failed to download the latest \"cacert.pem\" file. Line: ${LINENO}"
 fi
 
@@ -470,12 +425,10 @@ cd build || exit 1
             "${wopts[@]}"
 if ! make "-j$(nproc --all)"; then
     fail_fn "Failed to execute: make -j$(nproc --all). Line: ${LINENO}"
-    exit 1
 fi
 
 if ! sudo make install; then
     fail_fn "Failed to execute: sudo make install. Line: ${LINENO}"
-    exit 1
 fi
 
 # Prompt user to clean up files

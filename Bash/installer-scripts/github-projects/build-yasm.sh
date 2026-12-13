@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2162,SC2317
 
 chrome_user_agent() {
     local source_path lookup_path script_text
@@ -30,10 +29,6 @@ script_ver=1.1
 prog_name="yasm"
 cwd="$PWD/yasm-build-script"
 packages="$cwd/packages"
-user_agent=$(chrome_user_agent) || exit 1
-version=$(curl -fsS -A "$user_agent" "https://yasm.tortall.net/releases/Release1.3.0.html" | grep -oP 'yasm-\K\d+\.\d+\.\d+' | sort -ruV | head -n1)
-archive_name="$prog_name-$version"
-install_dir="/usr/local/programs/$archive_name"
 debug=OFF # Change THE DEBUG VARIABLE TO "ON" FOR HELP TROUBLESHOOTING ISSUES
 
 echo
@@ -42,7 +37,7 @@ echo "==============================================="
 echo
 
 # Create output directory
-[[ ! -d "$cwd" ]] && mkdir -p "$packages"
+mkdir -p -- "$packages" || exit 1
 
 # Set the c+cpp compilers
 CC="gcc"
@@ -85,16 +80,14 @@ cleanup() {
     echo "[1] Yes"
     echo "[2] No"
     echo
-    read -p "Your choices are (1 or 2): " choice
-    echo
-
-    case "$choice" in
-        1) sudo rm -fr "$cwd" "$0" ;;
-        2) ;;
-        *) unset choice
-           cleanup
-           ;;
-    esac
+    read -r -p 'Your choice (1 or 2): ' choice || choice=2
+    if [[ $choice == 1 ]]; then
+        cd /tmp || exit 1
+        rm -rf -- "$target_dir" || exit 1
+        rm -f -- "$packages/yasm.done" || exit 1
+    else
+        printf 'Build files kept in %s\n' "$target_dir"
+    fi
 }
 
 build() {
@@ -108,7 +101,7 @@ build() {
             echo "$1 version $2 already built. Remove $packages/$1.done lockfile to rebuild it."
             return 1
         else
-            echo "$1 is outdated, but will not be rebuilt. Pass in --latest to rebuild it or remove $packages/$1.done lockfile."
+            echo "$1 is outdated, but will not be rebuilt. Remove $packages/$1.done lockfile."
             return 1
         fi
     fi
@@ -118,104 +111,53 @@ build() {
 execute() {
     echo "$ $*"
 
-    if [[ "${debug}" = "ON" ]]; then
-        if ! output=$("$@"); then
-            notify-send 5000 "Failed to execute: $*"
-            fail "Failed to execute: $*"
-        fi
+    if [[ $debug == ON ]]; then
+        "$@" || fail "Failed to execute: $*"
     else
-        if ! output=$("$@" 2>&1); then
-            notify-send 5000 "Failed to execute: $*"
-            fail "Failed to execute: $*"
-        fi
+        "$@" >/dev/null || fail "Failed to execute: $*"
     fi
 }
 
 download() {
-    dl_path="$packages"
-    dl_url="$1"
-    dl_file="${2:-"${1##*/}"}"
-
-    if [[ "$dl_file" =~ tar. ]]; then
-        output_dir="${dl_file%.*}"
-        output_dir="${3:-"${output_dir%.*}"}"
-    else
-        output_dir="${3:-"${dl_file%.*}"}"
-    fi
-
-    target_file="$dl_path/$dl_file"
-    target_dir="$dl_path/$output_dir"
-
-    if [[ -f "${target_file}" ]]; then
-        echo "The file \"$dl_file\" is already downloaded."
-    else
-        echo "Downloading \"${dl_url}\" saving as \"$dl_file\""
-        if ! curl -A "$user_agent" -Lso "${target_file}" "${dl_url}"; then
-            printf "\n%s\n\n" "The script failed to download \"$dl_file\" and will try again in 10 seconds..."
-            sleep 10
-            if ! curl -A "$user_agent" -Lso "${target_file}" "${dl_url}"; then
-                fail "The script failed to download \"$dl_file\" twice and will now exit."
-            fi
-        fi
-        echo "Download Completed"
-    fi
-
-    if [[ -d "$target_dir" ]]; then
-        sudo rm -fr "$target_dir"
-    fi
-
-    mkdir -p "$target_dir"
-
-    if [[ -n "$3" ]]; then
-        if ! tar -xf "${target_file}" -C "$target_dir" 2>/dev/null >/dev/null; then
-            sudo rm "${target_file}"
-            fail "The script failed to extract \"$dl_file\" so it was deleted. Please re-run the script."
-        fi
-    else
-        if ! tar -xf "${target_file}" -C "$target_dir" --strip-components 1 2>/dev/null >/dev/null; then
-            sudo rm "${target_file}"
-            fail "The script failed to extract \"$dl_file\" so it was deleted. Please re-run the script."
-        fi
-    fi
-
-    printf "%s\n\n" "File extracted: $dl_file"
-
-    cd "$target_dir" || fail "Unable to change the working directory to: $target_dir"
+    target_dir=$(mktemp -d -- /tmp/yasm-build.XXXXXXXX) || exit 1
+    printf 'Build directory: %s\n' "$target_dir"
+    cd "$target_dir" || exit 1
+    curl -A "$user_agent" -fLsS --retry 1 --retry-delay 10 -o "$2" "$1" || fail "Download failed: $1"
+    tar -xf "$2" --strip-components 1 || fail "Extraction failed: $2"
 }
 
 # Install required apt packages
-pkgs=(
-    autogen automake binutils bison build-essential bzip2 ccache cmake
-    curl libc6-dev libintl-perl libpth-dev yasm yasm-bin lzip lzma-dev
-    nasm ninja-build texinfo yasm yasm1g-dev
-)
+pkgs=(build-essential ca-certificates curl tar gzip)
 
+missing_pkgs=()
 for pkg in "${pkgs[@]}"; do
-    missing_pkg="$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -o 'ok installed')"
-
-    [[ -z "$missing_pkg" ]] && missing_pkgs+="$pkg "
+    if [[ $(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null) != 'install ok installed' ]]; then
+        missing_pkgs+=("$pkg")
+    fi
 done
 
-if [[ -n "$missing_pkgs" ]]; then
-    sudo apt update
-    sudo apt install $missing_pkgs
-    clear
+if (( ${#missing_pkgs[@]} )); then
+    sudo apt update || exit 1
+    sudo apt install "${missing_pkgs[@]}" || exit 1
 fi
 
 build_done() { echo "$2" > "$packages/$1.done"; }
 
-# Build program from source
-if build "yasm" "$version"; then
-    download "http://www.tortall.net/projects/yasm/releases/yasm-$version.tar.gz" "yasm-$version.tar.gz"
-    execute autoreconf -fi
-    execute cmake -B build -DCMAKE_INSTALL_DIR="$install_dir" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -G Ninja -Wno-dev
-    execute ninja "-j$(nproc --all)" -C build
-    execute sudo ninja -C build install
-    build_done "yasm" "$version"
-fi
+user_agent=$(chrome_user_agent) || exit 1
+base_url=https://www.tortall.net/projects/yasm/releases
+version=$(curl -fsS -A "$user_agent" "$base_url/" |
+    grep -oP 'href="yasm-\K[0-9]+(\.[0-9]+)+(?=\.tar\.gz")' | sort -ruV | sed -n '1p')
+[[ -n $version ]] || fail "Could not determine the Yasm release."
+install_dir="/usr/local/programs/$prog_name-$version"
 
-# Prompt user to clean up files
-cleanup
+if build "yasm" "$version"; then
+    download "$base_url/yasm-$version.tar.gz" "yasm-$version.tar.gz"
+    execute ./configure --prefix="$install_dir"
+    execute make "-j$(nproc --all)"
+    execute sudo make install
+    build_done "yasm" "$version" || exit 1
+    cleanup
+fi
 
 # Show exit message
 exit_function

@@ -238,7 +238,6 @@ cd "$cwd/$archive_dir" || exit 1
 
 cd build || exit 1
 ../configure --prefix="$install_dir"       \
-             --{build,host}=x86_64-linux-gnu \
              --disable-nls                   \
              --enable-threads=posix
 if ! make "-j$gnu_jobs"; then

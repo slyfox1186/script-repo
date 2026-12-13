@@ -208,8 +208,8 @@ install_dependencies() {
     local -a pkgs=() missing_pkgs=()
     log "Installing dependencies..."
     pkgs=(autoconf autoconf-archive autogen automake binutils bison build-essential bzip2 ccache curl
-                libc6-dev libintl-perl libpth-dev libtool libtool-bin lzip lzma-dev m4 nasm texinfo
-                zlib1g-dev yasm)
+                libc6-dev libdmalloc-dev libintl-perl libpcre2-dev libpth-dev libtool libtool-bin
+                lzip liblzma-dev m4 nasm pkg-config texinfo zlib1g-dev yasm)
 
     for pkg in "${pkgs[@]}"; do
         if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then

@@ -31,11 +31,11 @@ usage() {
     local prog
     prog="$(basename "$0")"
     cat <<EOF
-$prog — log in to a website and export its cookies for aria2/curl/wget
+$prog - log in to a website and export its cookies for aria2/curl/wget
 
   >>> IMPORTANT: the URL you pass with -w MUST load the login page    <<<
   >>> directly (the page that has the username + password fields).    <<<
-  >>> Do NOT pass the homepage / root domain — pre-fill will fail and <<<
+  >>> Do NOT pass the homepage / root domain - pre-fill will fail and <<<
   >>> the script will sit waiting for a login that never happens.     <<<
 
 WHAT IT DOES
@@ -57,7 +57,7 @@ REQUIRED ARGUMENTS
   -o, --output PATH     Where to write the cookies file. Parent dir is
                         created (mode 700); file is created (mode 600).
                         Example: ~/.aria2/cookies.txt
-  -w, --url    URL      Full URL of the LOGIN PAGE — the exact page that
+  -w, --url    URL      Full URL of the LOGIN PAGE - the exact page that
                         shows the username and password fields. NOT the
                         homepage, NOT just the domain. Must start with
                         http:// or https://.
@@ -92,10 +92,10 @@ EXIT CODES
       (login was not completed within the 5-minute window).
 
 NOTES
-  • The first run takes ~30s to set up a Python venv and install
+  - The first run takes ~30s to set up a Python venv and install
     Playwright. Subsequent runs are fast.
-  • You have up to 5 minutes after the browser opens to log in.
-  • Cookies for the site's root domain (and its subdomains) are saved.
+  - You have up to 5 minutes after the browser opens to log in.
+  - Only cookies matching the login host or its parent domains are saved.
 EOF
 }
 
@@ -177,7 +177,7 @@ fi
 PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
 export PLAYWRIGHT_BROWSERS_PATH
 
-# Idempotent — skips download if matching browser is already cached.
+# Idempotent - skips download if matching browser is already cached.
 echo "[+] Ensuring Chromium is installed (this is a no-op if already cached)"
 python -m playwright install chromium >/dev/null
 
@@ -201,7 +201,6 @@ LOGIN_URL = os.environ["LOGIN_URL"]
 HEADLESS = os.environ.get("HEADLESS", "0") not in ("0", "", "false", "False")
 
 HOSTNAME = (urlparse(LOGIN_URL).hostname or "").lower()
-ROOT_DOMAIN = ".".join(HOSTNAME.split(".")[-2:]) if HOSTNAME.count(".") >= 1 else HOSTNAME
 
 UA = sys.argv[1]
 
@@ -247,7 +246,7 @@ with sync_playwright() as p:
         print(f"[!] Could not pre-fill credentials: {e}", file=sys.stderr)
 
     if HEADLESS:
-        print("[!] HEADLESS=1 — submitting blindly. CAPTCHA likely to fail.",
+        print("[!] HEADLESS=1 - submitting blindly. CAPTCHA likely to fail.",
               file=sys.stderr)
         try:
             page.click('input[type="submit"]')
@@ -286,11 +285,12 @@ with sync_playwright() as p:
 
 site_cookies = [
     c for c in cookies
-    if ROOT_DOMAIN and ROOT_DOMAIN in (c.get("domain", "") or "").lower()
+    if (domain := (c.get("domain") or "").lower().lstrip("."))
+    and (HOSTNAME == domain or HOSTNAME.endswith("." + domain))
 ]
 
 if not site_cookies:
-    print(f"[X] No cookies for {ROOT_DOMAIN!r} were captured. Login likely failed.",
+    print(f"[X] No cookies for {HOSTNAME!r} were captured. Login likely failed.",
           file=sys.stderr)
     sys.exit(2)
 

@@ -272,7 +272,7 @@ set_compiler_flags() {
         clang) CXX="clang++" ;;
         *) fail "Unsupported compiler: $compiler. Choose gcc or clang." ;;
     esac
-    CFLAGS="-O2 -fPIC -fPIE -pipe -march=native"
+    CFLAGS="-O2 -fPIC -pipe -march=native"
     CXXFLAGS="$CFLAGS"
     LDFLAGS="-Wl,-rpath,$install_dir/$archive_name/lib"
     PATH="/usr/lib/ccache:$PATH"

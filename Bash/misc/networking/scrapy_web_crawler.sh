@@ -44,11 +44,15 @@ output_file=$(prompt "Enter the output file name (e.g., results.json)" "results.
 [[ -n "$output_file" ]] || { echo "Output file name is required." >&2; exit 1; }
 
 user_agent=$(chrome_user_agent) || exit 1
+# These values are data inside single-quoted Python literals.
+start_url=${start_url//\\/\\\\}
+output_literal=${output_file//\\/\\\\}
+output_literal=${output_literal//\'/\\\'}
+user_agent=${user_agent//\\/\\\\}
+user_agent=${user_agent//\'/\\\'}
 cat > info_spider.py <<EOL
 import scrapy
 from scrapy.crawler import CrawlerProcess
-import random
-import time
 
 class InfoSpider(scrapy.Spider):
     name = 'info_spider'
@@ -93,17 +97,15 @@ class InfoSpider(scrapy.Spider):
         }
         for link in links:
             if link.startswith('http'):
-                time.sleep(random.uniform(1, 3))
                 yield response.follow(link,
                                       self.parse,
-                                      headers={'User-Agent': self.user_agent},
-                                      dont_filter=True
+                                      headers={'User-Agent': self.user_agent}
                                      )
 
 if __name__ == "__main__":
     process = CrawlerProcess(settings={
         'FEEDS': {
-            '${output_file}': {
+            '${output_literal}': {
                 'format': 'json',
                 'encoding': 'utf8',
                 'store_empty': False,
