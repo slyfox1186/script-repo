@@ -79,20 +79,15 @@ class UnsolvableError(UpdaterError):
 
 
 class WheelRefusal(UpdaterError):
-    """A downloaded wheel must not be installed over the files on disk.
-
-    ``hold`` names the planned packages to leave as installed so that the
-    rest of the plan can be resolved and applied without them.  ``cappers``
-    are the staying packages whose files the refused wheel would disturb and
-    ``versions`` the installed versions of them and of the held packages, so
-    the hold can be remembered until one of them moves (_file_hold_records).
+    """
+    File checks rejected specific wheels before anything was installed.
+    A new dependency can be refused independently of its selected parents.
     """
 
-    def __init__(self, message, hold, cappers=(), versions=None):
+    def __init__(self, message, wheels, cappers=()):
         super().__init__(message)
-        self.hold = frozenset(hold)
+        self.wheels = frozenset(wheels)
         self.cappers = frozenset(cappers)
-        self.versions = dict(versions or {})
 
 
 class UpdateInterrupted(BaseException):
@@ -1305,6 +1300,7 @@ class PackageScanProgress(_Dashboard):
         super().__init__(stream)
         self.cached_count = cached_count
         self.render = render
+        self.warning = ""
         self._lock = threading.Lock()
         self._state = {
             "phase": "Reading installed package metadata",
@@ -1678,7 +1674,7 @@ def set_cached_packages(env_name, packages):
 
 
 def remove_cached_packages(env_name, names):
-    """Remove successfully-updated package names from one env cache entry."""
+    """Drop resolved selections from the cached list of waiting updates."""
     cache = load_cache()
     entry = cache["envs"].get(env_name)
     if not isinstance(entry, dict):
@@ -1754,6 +1750,45 @@ def build_change(installed, newest):
     if _local_build(installed) == _local_build(newest):
         return None
     return f"{newest} is a different build than the installed {installed}"
+
+
+def _same_build_update(prefix, name, installed):
+    """Find the highest newer wheel with the installed build label."""
+    from packaging.version import InvalidVersion, Version
+
+    result = run_command(
+        [
+            *pip_command(prefix),
+            "index",
+            "versions",
+            name,
+            "--json",
+            "--only-binary=:all:",
+        ],
+        capture_output=True,
+        timeout=60,
+    )
+    if result.returncode:
+        raise command_failure(f"Checking available builds of {name}", result)
+    data = parse_json_output(result.stdout, f"checking available builds of {name}")
+    if not isinstance(data, dict) or not isinstance(data.get("versions"), list):
+        raise UpdaterError(f"Invalid version list for {name}.")
+    try:
+        current = Version(installed)
+        return max(
+            (
+                v
+                for v in data["versions"]
+                if isinstance(v, str)
+                and SAFE_VERSION.fullmatch(v)
+                and not build_change(installed, v)
+                and Version(v) > current
+            ),
+            key=Version,
+            default=None,
+        )
+    except InvalidVersion as exc:
+        raise UpdaterError(f"Invalid version while checking builds of {name}.") from exc
 
 
 def _is_within(path, parent):
@@ -2434,7 +2469,9 @@ def ownership_problem(normalized, installed, ownership, prefix):
     return "editable/direct-URL installs are not reproducible" if direct else None
 
 
-def filter_outdated_packages(packages, inventory, conda_ownership, prefix):
+def filter_outdated_packages(
+    packages, inventory, conda_ownership, prefix, *, progress=None
+):
     """Split pip's outdated list into eligible and excluded distributions."""
     inventory_by_name = index_inventory(inventory, prefix)
     eligible = {}
@@ -2455,7 +2492,15 @@ def filter_outdated_packages(packages, inventory, conda_ownership, prefix):
         elif swap := build_change(
             installed.get("version") or "", package.get("latest_version") or ""
         ):
-            reason = swap
+            try:
+                compatible = _same_build_update(prefix, name, installed["version"])
+            except UpdaterError as exc:
+                excluded.append((name, f"could not check matching builds ({exc})"))
+                continue
+            if compatible:
+                package = {**package, "latest_version": compatible}
+            else:
+                reason = swap
 
         if reason:
             excluded.append((name, reason))
@@ -2466,6 +2511,22 @@ def filter_outdated_packages(packages, inventory, conda_ownership, prefix):
     settled = _settled_holds(
         eligible, holds, imported_versions(inventory_by_name, foreign)
     )
+    if settled and progress is not None:
+        progress.update(phase="Checking for compatible intermediate releases")
+        progress.tick()
+        try:
+            upgrades = _recheck_holds(
+                prefix, inventory_by_name, foreign, eligible, holds, settled, progress
+            )
+        except UpdaterError as exc:
+            if not eligible.keys() - settled.keys():
+                raise
+            progress.warning = (
+                f"Could not recheck saved holds. Keeping them for this scan. {exc}"
+            )
+        else:
+            for name in upgrades:
+                settled.pop(name, None)
     for normalized, cappers in settled.items():
         how = (
             "shares files with " if holds[normalized].get("files") else "held back by "
@@ -2473,6 +2534,56 @@ def filter_outdated_packages(packages, inventory, conda_ownership, prefix):
         excluded.append((eligible.pop(normalized)["name"], how + cappers))
     offered = _by_name(eligible.values())
     return offered, excluded
+
+
+def _recheck_holds(prefix, inventory, foreign, eligible, holds, settled, progress):
+    """
+    A patch release can appear below an unchanged latest version. Check the
+    ranges together, without running repairs or writing plans from a scan.
+    """
+    installed = InstalledRequirements.load(
+        inventory, marker_environment(prefix), foreign
+    )
+    targets = {
+        key: (item["name"], item["latest_version"]) for key, item in eligible.items()
+    }
+    for name in installed.exposure(targets):
+        del targets[name]
+    if not targets.keys() & settled.keys():
+        return set()
+    refused = {}
+    for name in settled:
+        pairs = holds[name].get("refused")
+        if not isinstance(pairs, list):
+            continue
+        for pair in pairs:
+            if (
+                isinstance(pair, list)
+                and len(pair) == 2
+                and all(isinstance(part, str) for part in pair)
+                and SAFE_PROJECT_NAME.fullmatch(pair[0])
+                and SAFE_VERSION.fullmatch(pair[1])
+            ):
+                refused[tuple(pair)] = ()
+    installed = dataclasses.replace(installed, refused=refused)
+    try:
+        report = _solve(
+            prefix,
+            (targets, [], (), (), (), ()),
+            installed,
+            StreamHooks(on_start=progress.watch, on_tick=progress.tick),
+            uv_resolver(prefix),
+        )
+    except UnsolvableError:
+        # Only a successful resolution justifies lifting a saved hold.
+        return set()
+    from packaging.version import Version
+
+    return {
+        name
+        for name, version in _report_versions(report)
+        if name in targets and Version(version) > Version(inventory[name]["version"])
+    }
 
 
 def imported_versions(inventory, foreign):
@@ -2527,14 +2638,14 @@ def _hold_cappers(hold, package, versions):
 
 
 def _settled_holds(eligible, holds, versions):
-    """Return ``{normalized: capper text}`` for offers a recorded hold settles.
+    """
+    Return the holds that still apply, keyed by normalized package name.
 
-    A hold proves only that the selections tried together could not move the
-    package.  It stays hidden while every capper that could itself move was
-    part of that attempt and is hidden too; any other movable capper might
-    release it in a joint update, so the package is offered for a real retest.
+    A joint retry needs both packages in the picker. Hiding an untried
+    capper would pin it during every retry, even with Update All selected.
     """
     pending = {}
+    retry = set()
     for normalized, package in eligible.items():
         hold = holds.get(normalized)
         cappers = _hold_cappers(hold, package, versions)
@@ -2546,15 +2657,16 @@ def _settled_holds(eligible, holds, versions):
             if isinstance(tried, list)
             else set()
         )
-        pending[normalized] = (cappers - {normalized}, tried, hold.get("cappers"))
+        movable = (cappers & eligible.keys()) - {normalized}
+        pending[normalized] = (movable, hold.get("cappers"))
+        retry.update(movable - tried)
+    for name in retry:
+        pending.pop(name, None)
     changed = True
     while changed:
         changed = False
-        for normalized, (cappers, tried, _named) in list(pending.items()):
-            if any(
-                capper not in pending or capper not in tried
-                for capper in cappers & eligible.keys()
-            ):
+        for normalized, (movable, _) in list(pending.items()):
+            if not movable <= pending.keys():
                 del pending[normalized]
                 changed = True
     return {
@@ -2563,7 +2675,7 @@ def _settled_holds(eligible, holds, versions):
             if isinstance(named, dict) and named
             else "installed package requirements"
         )
-        for normalized, (_cappers, _tried, named) in pending.items()
+        for normalized, (_, named) in pending.items()
     }
 
 
@@ -2609,12 +2721,14 @@ def scan_outdated_packages(prefix, *, report_exclusions=False, progress=None):
         progress.tick()
         ownership = load_conda_ownership(prefix)
         eligible, excluded = filter_outdated_packages(
-            packages, inventory, ownership, prefix
+            packages, inventory, ownership, prefix, progress=progress
         )
         progress.update(found=len(eligible))
         success = True
     finally:
         progress.finish(success)
+    if progress.warning and progress.render:
+        announce("!", progress.warning)
     if report_exclusions and excluded:
         print_excluded_packages(excluded)
     return eligible
@@ -2632,18 +2746,12 @@ def print_excluded_packages(excluded):
         (
             "held back by",
             "Version-capped:",
-            (
-                " (installed packages cap each of these; they are offered "
-                "again once a capping package changes or has its own update)"
-            ),
+            " (limited by installed package requirements)",
         ),
         (
             "shares files with",
             "Shared files:",
-            (
-                " (a package staying installed provides a file their new wheels "
-                "would replace; they are offered again once either package changes)"
-            ),
+            " (a newer wheel conflicts with files from another package)",
         ),
     )
     groups = {key: [] for key, _, _ in labels}
@@ -2829,7 +2937,7 @@ def _all_selected(packages, selected):
 
 
 def _package_row(idx, packages, selected):
-    """Text of list row ``idx``: update-all, a package, or the confirm button."""
+    """Render the update-all row, a package, or the Continue button."""
     if idx == 0:
         mark = "[x]" if _all_selected(packages, selected) else "[ ]"
         return f"  {mark}  ** UPDATE ALL **"
@@ -2841,7 +2949,7 @@ def _package_row(idx, packages, selected):
             f"-> {pkg['latest_version']}"
         )
     selected_count = sum(1 for pkg in packages if pkg["name"].lower() in selected)
-    return f"  >>> CONFIRM ({selected_count} selected) <<<"
+    return f"  >>> CONTINUE ({selected_count} selected) <<<"
 
 
 def _toggled(cursor, packages, selected):
@@ -2869,11 +2977,11 @@ class _PackageSelector:
         self.nav = ListCursor()
 
     def run(self):
-        """Return chosen names, QUIT, or BACK_TO_ENV.
+        """
+        Return chosen names, QUIT, or BACK_TO_ENV.
 
-        The names are [] when CONFIRM was chosen with nothing ticked, and when
-        a completed live scan left nothing to choose: there is nothing left
-        to confirm, so the selector closes on its own.
+        Return [] when the user continues without selecting packages or a
+        completed live scan leaves nothing to choose.
         """
         self.stdscr.timeout(150)
         while True:
@@ -2892,7 +3000,7 @@ class _PackageSelector:
         state = _read_selector_state(self.package_state)
         packages = state["packages"]
         self.selected &= {pkg["name"].lower() for pkg in packages}
-        total = len(packages) + 2  # update all + packages + confirm
+        total = len(packages) + 2  # Update all and Continue bookend the packages.
         self.nav.cursor = min(self.nav.cursor, total - 1)
 
         # erase(), not clear(): clear() forces a full repaint on every refresh,
@@ -2902,7 +3010,7 @@ class _PackageSelector:
         safe_w = max(1, width - 1)
         self._draw_header(len(packages), _scan_status(state, safe_w), safe_w)
 
-        # Reserve 2 rows at bottom: blank + confirm button
+        # Reserve space for a blank row and the Continue button.
         visible = max(height - self.LIST_TOP - 2, 1)
         self.nav.follow(visible)
         for offset in range(min(visible, total - self.nav.scroll)):
@@ -2924,7 +3032,7 @@ class _PackageSelector:
             safe_w,
             curses.A_BOLD,
         )
-        help_line = " [SPACE] Toggle  [a] All  [n] None  [ENTER] Confirm"
+        help_line = " [SPACE] Toggle  [a] All  [n] None  [ENTER] Continue"
         if self.allow_back:
             help_line += "  [b] Back"
         help_line += "  [q] Quit"
@@ -3554,8 +3662,7 @@ def conda_repair_plan(prefix, records):
     builds are downloaded before anything is removed, and reinstalled
     offline after it.  No command passes -y: when printed for the user,
     Conda shows its plan and pip lists the files it will remove before
-    either changes anything; repair_conda_damage adds it after its own
-    confirmation.
+    either changes anything. Automatic repairs pass it to both tools.
     """
     inventory = get_environment_inventory(prefix)
     copies = foreign_distribution_metadata(prefix, records, inventory)
@@ -3662,8 +3769,8 @@ def explain_conda_damage(prefix, sections, snapshot, *, preview=False):
     else:
         names = ", ".join(record["name"] for record in records)
         status = (
-            "A real run repairs this automatically after confirmation; the "
-            "commands it runs are:"
+            "A real run repairs this automatically. Use --confirm to review "
+            "the repair before it runs."
             if preview
             else "No automatic repair was attempted."
         )
@@ -3681,16 +3788,12 @@ def _unattended(kind, command):
 
 
 def repair_conda_damage(target, prefix, sections, snapshot):
-    """Restore the damaged records' exact builds, after the usual confirmation.
-
-    The steps are the ones conda_repair_plan prints for a manual repair, run
-    in the same order with prompts answered (``-y`` skips the updater's own
-    confirmation, as everywhere else); the final doctor check is left to the
-    caller, which rereads health.  A copy no uninstall by name can reach is
-    never removed: the manual explanation is raised instead.  A step that
-    fails stops the repair with the remaining commands to run by hand; the
-    builds are downloaded before anything is removed, so the offline
-    reinstall can always be run again.
+    """
+    Restore the damaged records' exact builds in the order conda_repair_plan
+    prints them. The caller reruns the final doctor check when it rereads
+    health. If uninstalling by name cannot reach a copy, stop with manual
+    instructions. A failed step leaves the remaining commands for the user.
+    Downloading builds before removal allows another offline reinstall.
     """
     try:
         records = damaged_conda_records(prefix, sections)
@@ -3708,7 +3811,7 @@ def repair_conda_damage(target, prefix, sections, snapshot):
         print(f"  {line}", flush=True)
     print("  The updater runs these commands in order:", flush=True)
     print("\n".join(_numbered_steps(steps)), flush=True)
-    if not target.args.yes and not _confirmed(target.env_name):
+    if not _confirmed(target):
         raise UpdaterError("Cancelled. Conda's files were not changed.")
     to_run = [step for step in steps if step[0] != "doctor"]
     for number, (kind, what, command) in enumerate(to_run, 1):
@@ -4177,7 +4280,7 @@ def print_capped(capped, plan, reasons):
     announce(
         "INFO",
         f"{count_label(len(capped), 'selected package')} can only update "
-        "as far as other packages allow:",
+        "as far as compatibility checks allow:",
     )
     for normalized, (name, latest) in sorted(capped.items()):
         line = (
@@ -4209,7 +4312,7 @@ def _check_selected_ownership(names, inventory, ownership, prefix):
             raise UpdaterError(refusal)
 
 
-def _compatible_wheel_targets(prefix, names, hooks):
+def _compatible_wheel_targets(prefix, names, hooks, *, constraints=()):
     """Ask pip for each selection's newest compatible wheel, ignoring deps.
 
     Returns ``(targets, newest_requires)``: ``targets`` maps each selection
@@ -4226,6 +4329,7 @@ def _compatible_wheel_targets(prefix, names, hooks):
             *names,
         ],
         action=f"Finding compatible wheels for {prefix}",
+        constraints=constraints,
         report_name="candidate",
         timeout=300,
         hooks=hooks,
@@ -4361,15 +4465,11 @@ class InstalledRequirements:
     extras: dict
     broken: dict
     foreign: dict = dataclasses.field(default_factory=dict)
-    excluded: frozenset = frozenset()
+    refused: dict = dataclasses.field(default_factory=dict)
 
     @classmethod
-    def load(cls, inventory, marker_env, foreign=None, excluded=frozenset()):
-        """Read the applicable requirements of every installed package.
-
-        ``excluded`` names packages that are not installed and must not be
-        installed by any solve (their wheels were refused).
-        """
+    def load(cls, inventory, marker_env, foreign=None, refused=None):
+        """Read applicable requirements and retain version-specific file exclusions."""
         if marker_env is None:
             raise UpdaterError(
                 "Cannot read the target Python's requirement markers; no update was planned."
@@ -4391,9 +4491,7 @@ class InstalledRequirements:
                 if _marker_applies(requirement, extras.get(owner, set()), marker_env)
             )
         broken = broken_installed_requirements(inventory, marker_env, parsed)
-        return cls(
-            inventory, marker_env, edges, extras, broken, foreign, frozenset(excluded)
-        )
+        return cls(inventory, marker_env, edges, extras, broken, foreign, refused or {})
 
     def without(self, names):
         """Return the requirements as they stand once ``names`` are removed."""
@@ -4402,7 +4500,7 @@ class InstalledRequirements:
             for normalized, row in self.inventory.items()
             if normalized not in names
         }
-        return self.load(inventory, self.marker_env, self.foreign, self.excluded)
+        return self.load(inventory, self.marker_env, self.foreign, self.refused)
 
     def row(self, normalized):
         """Return the inventory or user-site row of ``normalized``."""
@@ -4461,10 +4559,8 @@ class InstalledRequirements:
         is kept too, so a selection moves only to repair that conflict, except
         the ``dropped_caps`` a group repair has proven no upgrade can satisfy.
         ``fixed`` names packages the request itself places (pinned by a spec,
-        or floored so the solve may move them).  Each ``excluded`` package
-        gets a bound no version satisfies (``<0.dev0``; both pip and uv then
-        reject any plan that needs it), so a refused new wheel is never
-        planned again while another release of its dependents may still fit.
+        or floored so the solve may move them). A refused wheel excludes
+        only that version, even when it is a new transitive dependency.
         """
         moving = set(targets) | set(fixed)
         for owner, requirement in self.edges:
@@ -4487,7 +4583,7 @@ class InstalledRequirements:
                 or canonicalize_name(requirement.name) not in self.inventory
             )
         }
-        caps.update(f"{name}<0.dev0" for name in self.excluded)
+        caps.update(f"{name}!={version}" for name, version in self.refused)
         return retained_environment_pins(self.inventory, moving) + sorted(caps)
 
     def exposure(self, targets):
@@ -4932,6 +5028,28 @@ def _report_holds(prefix, outcome, plan, installed, *, explain=True):
     limited = {**held, **capped}
     reasons = _limitation_reasons(limited, outcome, plan, installed) if limited else {}
     records = _hold_records(limited, reasons, installed, plan, outcome.targets)
+    planned = {canonicalize_name(item["name"]): item["version"] for item in plan}
+    for (wheel, version), (owners, parents) in installed.refused.items():
+        # A new dependency can itself become an installed, capped package.
+        # Keep its file refusal separate from unrelated selections.
+        if wheel in planned and wheel not in outcome.targets and planned[wheel]:
+            records.setdefault(
+                wheel,
+                {
+                    "name": wheel,
+                    "installed": planned[wheel],
+                    "latest": version,
+                    "tried": sorted(outcome.targets),
+                },
+            )
+        for name in ({wheel} | parents) & records.keys():
+            record = records[name]
+            record["files"] = True
+            record.setdefault("refused", []).append([wheel, version])
+            for owner in owners:
+                row = installed.inventory.get(owner)
+                if row:
+                    record.setdefault("cappers", {})[owner] = row["version"]
     cached_holds = get_cached_holds(prefix)
     # Explain every result, not only holds that are new since the last scan.
     if explain and held:
@@ -4946,47 +5064,6 @@ def _report_holds(prefix, outcome, plan, installed, *, explain=True):
     merged.update(records)
     if merged != cached_holds:
         set_cached_holds(prefix, merged)
-
-
-def _file_hold_records(holds, versions, offers, tried):
-    """Describe file-ownership holds so the next scan hides them like resolver holds.
-
-    ``holds`` maps each held package to the staying packages whose files its
-    new wheel would disturb; ``versions`` gives the installed version of all
-    of them as the inventory spells it (what _hold_cappers compares).  Only an
-    offered package gets a record: a held new dependency is not offered.
-    """
-    offered = {canonicalize_name(package["name"]): package for package in offers}
-    records = {}
-    for name, cappers in holds.items():
-        normalized = canonicalize_name(name)
-        offer = offered.get(normalized)
-        if offer is None or not cappers:
-            continue
-        records[normalized] = {
-            "name": offer["name"],
-            "installed": versions.get(normalized, ""),
-            "latest": offer["latest_version"],
-            "tried": sorted(tried),
-            "cappers": {capper: versions.get(capper, "") for capper in sorted(cappers)},
-            "files": True,
-        }
-    return records
-
-
-def _remember_file_holds(target, holds, versions, offers, tried):
-    """Persist file-ownership holds and drop the held offers from the cache.
-
-    Without this the next pass offers the package again from the cache and
-    repeats a pass that cannot succeed.  The record self-invalidates like a
-    resolver hold: the scan offers the package again once it or a capper
-    changes (see _hold_cappers).
-    """
-    records = _file_hold_records(holds, versions, offers, tried)
-    if not records:
-        return
-    set_cached_holds(target.prefix, {**get_cached_holds(target.prefix), **records})
-    remove_cached_packages(target.env_key, [r["name"] for r in records.values()])
 
 
 def _announce_conflict_repairs(plan, broken):
@@ -5213,7 +5290,49 @@ def _pip_solve(prefix, requirements, constraints, hooks):
     )
 
 
+def _report_versions(report):
+    """Validate each resolver candidate before using it in another constraint."""
+    from packaging.version import InvalidVersion, Version
+
+    for item in report_install_items(report, "Invalid resolver report."):
+        metadata = item.get("metadata")
+        if not isinstance(metadata, dict):
+            raise UpdaterError("Missing package metadata in resolver report.")
+        name = str(metadata.get("name") or "")
+        version = str(metadata.get("version") or "")
+        if not SAFE_PROJECT_NAME.fullmatch(name) or not SAFE_VERSION.fullmatch(version):
+            raise UpdaterError("Invalid package name or version in resolver report.")
+        try:
+            Version(version)
+        except InvalidVersion as exc:
+            raise UpdaterError(
+                f"Invalid version for {name} in resolver report."
+            ) from exc
+        yield canonicalize_name(name), version
+
+
 def _solve(prefix, request, installed, hooks, uv):
+    """
+    Pip's version ranges compare public versions. If backtracking picks
+    another build, reject that version and let both solvers search again.
+    """
+    while True:
+        report = _solve_once(prefix, request, installed, hooks, uv)
+        incompatible = {}
+        for name, version in _report_versions(report):
+            row = installed.inventory.get(name)
+            if row and build_change(row["version"], version):
+                if (name, version) in installed.refused:
+                    raise UpdaterError(f"Cannot resolve a matching build for {name}.")
+                incompatible[name, version] = ((), set())
+        if not incompatible:
+            return report
+        installed = dataclasses.replace(
+            installed, refused=installed.refused | incompatible
+        )
+
+
+def _solve_once(prefix, request, installed, hooks, uv):
     """Ask for the joint plan that moves only what ``request`` names.
 
     ``request`` is ``(targets, specs, fixed, floors, dropped_caps, free)``:
@@ -5614,7 +5733,6 @@ def _resolver_units(
     triage,
     updatable,
     grouping=True,
-    hold=frozenset(),
     owned=frozenset(),
 ):
     """Build the units the plan grows by: repairs, downgrades, then selections.
@@ -5626,10 +5744,8 @@ def _resolver_units(
     repairs stays where it is while the other conflicts are repaired); with
     ``grouping`` each is tried with its tied packages free to move up first,
     then alone, then with them free to move down as a last resort.  A
-    missing requirement whose package is in ``hold`` (its wheel was refused)
-    is only reported: nothing may install it, and that proves nothing about
-    its holder.  Returns ``(base targets, units, exposure, unfixable,
-    parties, capped)``, where ``unfixable`` maps each holder with a
+    missing requirement may still fit an older wheel. Returns ``(base targets,
+    units, exposure, unfixable, parties, capped)``, where ``unfixable`` maps each holder with a
     requirement no upgrade or downgrade can satisfy to the reasons,
     ``parties`` each package of a repairable conflict to that conflict, and
     ``capped`` each holder whose only blockers are Conda-``owned`` packages
@@ -5665,16 +5781,7 @@ def _resolver_units(
             )
         ]
         kind = "missing" if unit.package is None else "repair"
-        refused = sorted(
-            name for option in usable for name in option.tags if name in hold
-        )
-        if refused:
-            reason = (
-                f"{unit.reason} ({', '.join(refused)} stays uninstalled: its wheel "
-                "was refused)"
-            )
-            grown.append((("repair", unit.holder, reason), f"repair: {reason}", []))
-        elif usable:
+        if usable:
             grown.append(
                 ((kind, unit.holder, unit.reason), f"repair: {unit.reason}", usable)
             )
@@ -5785,6 +5892,8 @@ def _attributed(installed, kept, parties, report):
         own.update(option.fixed)
         own.update(option.downgraded)
         own.update(canonicalize_name(requirement_name(spec)) for spec in option.specs)
+    if not repairs:
+        return {}
     moved = set(repairs)
     names = {
         canonicalize_name(str(metadata.get("name"))): str(metadata.get("name"))
@@ -5893,6 +6002,23 @@ def _newest_wheels(prefix, names, inventory, repairable, hooks):
         return {}, ({}, {}), {}
     found, newest_requires = _compatible_wheel_targets(prefix, candidates, hooks)
     found, rebuilt = _split_rebuilt(found, inventory)
+    matching = {}
+    for key, (name, current, _) in rebuilt.items():
+        version = _same_build_update(prefix, name, current)
+        if version:
+            matching[name] = version
+    if matching:
+        alternatives, requirements = _compatible_wheel_targets(
+            prefix,
+            list(matching),
+            hooks,
+            constraints=[f"{name}=={version}" for name, version in matching.items()],
+        )
+        for key, candidate in alternatives.items():
+            if not build_change(inventory[key]["version"], candidate[1]):
+                found[key] = candidate
+                newest_requires[key] = requirements[key]
+                rebuilt.pop(key)
     return (
         found,
         (
@@ -5946,7 +6072,7 @@ def _triage(prefix, installed, found, newest_requires, updatable, uv, progress):
 
 
 def _run_resolver(
-    prefix, names, installed, repairable, updatable, hold=frozenset(), owned=frozenset()
+    prefix, names, installed, repairable, updatable, owned=frozenset(), *, uv
 ):
     """Find each candidate's newest wheel, then grow the joint plan with pip.
 
@@ -5963,7 +6089,6 @@ def _run_resolver(
     progress.phase = "Discovering compatible wheels"
     progress.tick()
     hooks = StreamHooks(progress.watch, progress.note, progress.tick)
-    uv = uv_resolver(prefix)
     try:
         found, searched, selected = _newest_wheels(
             prefix, names, installed.inventory, repairable, hooks
@@ -5977,7 +6102,6 @@ def _run_resolver(
             triage,
             updatable,
             uv is not None,
-            hold,
             owned,
         )
         grown = ({"install": []}, [], [])
@@ -6100,15 +6224,15 @@ def removal_problem(normalized, inventory, ownership, prefix, dependents, shared
     return None
 
 
-def _removable(prefix, installed, ownership, unfixable, hold=frozenset()):
+def _removable(prefix, installed, ownership, unfixable):
     """Split packages no version choice can satisfy into removals and keeps.
 
     Returns ``({normalized: reason}, [explanations])``: the packages the plan
     removes with every unmet requirement as the reason, and one line per
     package that stays, saying why it cannot be removed.  A package is still
     required when any applicable requirement names it (``installed.edges``:
-    an activated extra and a user-site package count), a held package stays
-    as it is, and a user-site holder always stays: the updater never
+    an activated extra and a user-site package count), and a user-site holder
+    always stays: the updater never
     modifies the user site.
     """
     if not unfixable:
@@ -6126,11 +6250,6 @@ def _removable(prefix, installed, ownership, unfixable, hold=frozenset()):
             kept.append(
                 f"{reason} ({name} lives in the user site, which the updater "
                 "never modifies)"
-            )
-            continue
-        if normalized in hold:
-            kept.append(
-                f"{reason} ({inventory[normalized]['name']} is held as installed)"
             )
             continue
         problem = removal_problem(
@@ -6443,8 +6562,8 @@ def apply_conda_moves(prefix, env_label, items):
             problem = conda_move_problem(prefix, item["conda"], item["conda_name"])
             if problem:
                 raise UpdaterError(
-                    f"Conda's plan for {item['name']} changed after confirmation "
-                    f"({problem}); nothing was modified."
+                    f"Conda's plan for {item['name']} changed during recheck "
+                    f"({problem}). Nothing was modified."
                 )
         revision = _conda_revision(prefix)
         names = ", ".join(
@@ -6501,12 +6620,10 @@ def apply_conda_moves(prefix, env_label, items):
 MAX_REMOVAL_PASSES = 3
 
 
-def resolve_update_plan(prefix, names, *, explain=True, hold=frozenset()):
+def resolve_update_plan(prefix, names, *, explain=True, refused=None):
     """Resolve an update without mutation and enforce package ownership.
 
-    ``hold`` names packages that stay exactly as installed, whatever the
-    selection or a repair would do with them (their new wheels were refused
-    for the files they would overwrite).
+    ``refused`` identifies exact wheel versions rejected before installation.
 
     Existing conflicts are repaired along with the selection: by updates
     where a release fits, by downgrades where only an older release does,
@@ -6522,7 +6639,6 @@ def resolve_update_plan(prefix, names, *, explain=True, hold=frozenset()):
     for name in names:
         if not SAFE_PROJECT_NAME.fullmatch(name):
             raise UpdaterError(f"Unsafe project name in selection: {name!r}")
-    names = [name for name in names if canonicalize_name(name) not in hold]
 
     inventory = index_inventory(get_environment_inventory(prefix), prefix)
     ownership = load_conda_ownership(prefix)
@@ -6532,13 +6648,12 @@ def resolve_update_plan(prefix, names, *, explain=True, hold=frozenset()):
         inventory,
         marker_environment(prefix),
         foreign,
-        {name for name in hold if name not in inventory},
+        refused,
     )
     updatable = {
         normalized
         for normalized, row in inventory.items()
-        if normalized not in hold
-        and not _ownership_refusal(str(row.get("name")), inventory, ownership, prefix)
+        if not _ownership_refusal(str(row.get("name")), inventory, ownership, prefix)
     }
     blocked = PROTECTED_BOOTSTRAP_PACKAGES | set(ownership["distributions"])
     removals = {}
@@ -6561,10 +6676,11 @@ def resolve_update_plan(prefix, names, *, explain=True, hold=frozenset()):
                 f"requirements ({', '.join(from_user_site)}); the missing ones "
                 "are installed here, since the user site is never modified.",
             )
-        if explain and uv_resolver(prefix) is None and repairable[0]:
+        uv = uv_resolver(prefix)
+        if explain and repairable[0] and uv is None:
             announce(
                 "INFO",
-                "uv is not installed, so conflicts that need several packages "
+                "uv is unavailable for this index, so conflicts that need several packages "
                 "to move together, or a downgrade, are not repaired.",
             )
         active = _unheld(names, removals)
@@ -6574,15 +6690,28 @@ def resolve_update_plan(prefix, names, *, explain=True, hold=frozenset()):
             current,
             repairable,
             updatable - set(removals),
-            hold,
             ownership["distributions"],
+            uv=uv,
         )
+        # A wheel refusal is not proof that a package must be removed or
+        # that Conda must move. Only the original solve can establish that.
+        if refused:
+            kept = [
+                f"{current.row(name)['name']} stays installed after a file conflict"
+                for name in sorted(
+                    outcome.unfixable.keys() | outcome.conda_capped.keys()
+                )
+            ]
+            outcome = dataclasses.replace(
+                outcome, unrepairable=[*outcome.unrepairable, *kept]
+            )
+            break
         moves, kept = _conda_moves(prefix, current, outcome.conda_capped)
         if moves:
             if explain:
                 _announce_conda_moves(moves)
             return moves
-        found, more = _removable(prefix, current, ownership, outcome.unfixable, hold)
+        found, more = _removable(prefix, current, ownership, outcome.unfixable)
         kept.extend(more)
         new = {name: reason for name, reason in found.items() if name not in removals}
         if new and not passes_left:
@@ -6630,6 +6759,12 @@ def resolve_update_plan(prefix, names, *, explain=True, hold=frozenset()):
         _announce_conflict_repairs(plan, installed.broken)
         _announce_removals(plan)
         _announce_unrepairable(outcome)
+    if len(plan) > 1 and outcome.targets:
+        # Only active extras link a wheel refusal to a selected parent.
+        items = {canonicalize_name(item["name"]): item for item in plan}
+        for parent, dependency in _planned_edges(outcome.report, current):
+            if dependency in items:
+                items[dependency].setdefault("parents", set()).add(parent)
     _report_holds(prefix, outcome, plan, current, explain=explain)
     return plan
 
@@ -7140,38 +7275,6 @@ def shared_file_report(prefix, plan):
     }
 
 
-def shared_file_holds(report, plan):
-    """Map each planned package whose new wheel cannot replace a shared file
-    to the staying packages that provide the file.
-
-    From shared_file_report's groups: a planned package that shares a file
-    with a package staying installed, while the copy on disk is a staying
-    package's recorded copy, would have its wheel refused once downloaded
-    (see _WheelOwnershipCheck._check_shared_copy), so holding it now spares
-    the download.  The one case that check allows, a new wheel shipping the
-    identical bytes, cannot be known before the download; the hold then
-    skips an update that would have fit.
-    """
-    planned = {canonicalize_name(item["name"]) for item in plan}
-    holds = {}
-    for group, detail in report["details"].items():
-        staying = set(group) - planned
-        kept = detail["on_disk"] & staying
-        if not kept:
-            continue
-        for name in sorted(set(group) & planned):
-            holds[name] = set(kept)
-    return holds
-
-
-def _file_hold_reason(cappers):
-    """Say why a package stays as installed: ``cappers`` provide a file it ships."""
-    return (
-        f"its new wheel would replace a file {', '.join(sorted(cappers))} shares "
-        "and currently provides"
-    )
-
-
 def _sharer_line(name, required_by):
     """One sharer and the installed packages that declare it, for the warning."""
     if required_by:
@@ -7524,35 +7627,14 @@ def _copy_cached_wheels(prefix, ordered, destination, progress):
     return misses
 
 
-def _reverse_requirements(plan):
-    """Map each dependency name to the plan items that unconditionally need it."""
-    reverse = {}
-    for item in plan:
-        parent = canonicalize_name(item["name"])
-        for requirement in item.get("requires") or []:
-            requirement_text = str(requirement)
-            _requirement, separator, marker = requirement_text.partition(";")
-            # Wheel metadata lists requirements for every optional extra, but
-            # pip's report does not identify which parent (if any) activated an
-            # extra. An optional entry alone is therefore not evidence that the
-            # selected package caused this dependency, and using it here would
-            # implicate unrelated updates (for example diffusers -> phonemizer).
-            if separator and re.search(r"\bextra\b", marker, re.IGNORECASE):
-                continue
-            dependency = requirement_name(requirement_text)
-            if dependency:
-                reverse.setdefault(canonicalize_name(dependency), set()).add(parent)
-    return reverse
-
-
-def _selected_causes(name, reverse_requirements, items):
+def _selected_causes(name, items):
     """Return the user-selected updates that transitively pull in ``name``."""
     causes = set()
     pending = [canonicalize_name(name)]
     seen = set(pending)
     while pending:
         dependency = pending.pop()
-        for parent in reverse_requirements.get(dependency, ()):
+        for parent in items.get(dependency, {}).get("parents", ()):
             item = items.get(parent, {})
             if item.get("requested"):
                 causes.add(item.get("name", parent))
@@ -7562,78 +7644,13 @@ def _selected_causes(name, reverse_requirements, items):
     return causes
 
 
-def explain_owner_collisions(prefix, collisions, plan=()):
-    """Turn raw file-ownership collisions into something the user can act on.
-
-    Reaching this point means an installed package that is staying put owns
-    files the new wheel wants to write.  Rolling the update back could not
-    restore them, because the older version of the updated package never
-    shipped them, so the only safe outcome is to stop and let the user retire
-    one of the two packages.
-    """
-    pip = shlex.join([environment_python(prefix), "-I", "-m", "pip"])
-    blockers = sorted({owner for _, owner in collisions})
-    items = {canonicalize_name(item["name"]): item for item in plan}
-    reverse_requirements = _reverse_requirements(plan)
-
-    lines = [
-        "A new wheel and an installed package target the same files, so this",
-        "update cannot run.",
-        "",
-    ]
-    for (updating, owner), targets in sorted(collisions.items()):
-        lines.append(
-            f"  Updating {updating} would replace "
-            f"{count_label(len(targets), 'file')} belonging to {owner},"
-        )
-        lines.append(f"  such as {min(targets)}.")
-    introduced = sorted(
-        {
-            updating
-            for updating, _ in collisions
-            if "current_version" in items.get(canonicalize_name(updating), {})
-            and items[canonicalize_name(updating)].get("current_version") is None
-        }
+def explain_owner_collisions(collisions):
+    """Name an example path for each pair without suggesting an uninstall."""
+    return "\n".join(
+        f"{updating} would replace {count_label(len(paths), 'file')} belonging "
+        f"to {owner}, including {min(paths)}."
+        for (updating, owner), paths in sorted(collisions.items())
     )
-    skip_updates = set()
-    for name in introduced:
-        skip_updates.update(_selected_causes(name, reverse_requirements, items))
-
-    lines += [
-        "",
-        "The updater stopped before installation because uninstalling or rolling",
-        "back either side could delete files still claimed by the other package.",
-        "This collision is not proof that either installed package is unused, so",
-        "the updater will not guess which one to remove.",
-    ]
-    if introduced:
-        lines += [
-            "",
-            "The conflicting package is a new dependency in this plan:",
-            "",
-        ]
-        lines += [f"  {name}" for name in introduced]
-    if skip_updates:
-        lines += [
-            "",
-            "Safest way to update everything else: run the selector again and",
-            "leave these updates unchecked:",
-            "",
-        ]
-        lines += [f"  {name}" for name in sorted(skip_updates)]
-    lines += [
-        "",
-        "To investigate the installed owners without changing anything:",
-        "",
-    ]
-    lines += [f"  {pip} show {name}" for name in blockers]
-    lines += [
-        "",
-        "Do not uninstall one merely because it appears here. If both are needed,",
-        "keep the conflicting update out of this environment or use a separate",
-        "environment until the wheel owners no longer overlap.",
-    ]
-    return "\n".join(lines)
 
 
 def _check_downloaded_artifacts(plan, new_wheels, *, require_complete):
@@ -7764,13 +7781,6 @@ class _WheelOwnershipCheck:
                 f"Wheel {wheel['name']} would overwrite unowned existing file {target}."
             )
 
-    def _versions(self, names):
-        """Return the installed version of each of ``names`` as the inventory spells it."""
-        return {
-            name: str((self.inventory.get(name) or {}).get("version") or "")
-            for name in names
-        }
-
     def _recorded_hash(self, name, target):
         """Return the hash installed ``name`` records for ``target``, or None."""
         if name not in self._recorded:
@@ -7829,11 +7839,9 @@ class _WheelOwnershipCheck:
         cappers = kept or unhashed or sorted(staying)
         raise WheelRefusal(
             f"Updating {wheel['name']} would replace shared file {target}, but "
-            f"{whose}; {wheel['name']} stays as installed to keep that file "
-            "intact.",
+            f"{whose}.",
             {normalized},
             cappers,
-            self._versions({normalized, *cappers}),
         )
 
     def check_stranded_shared_files(self):
@@ -7875,46 +7883,19 @@ class _WheelOwnershipCheck:
                 "retain the identical shared file, regardless of installation order.",
                 missing,
                 claimants - implicated,
-                self._versions(claimants),
             )
-
-
-def _collision_holds(collisions, plan):
-    """Name the plan's packages to leave alone so the collisions disappear.
-
-    An installed package whose new wheel collides is held itself.  A new
-    dependency that collides is held through the selections that pull it in;
-    when no selection does (a repair needs it), it is held itself, which
-    keeps it uninstalled (see InstalledRequirements.constraints) while its
-    dependents may still settle on a release that does not need it.
-    """
-    items = {canonicalize_name(item["name"]): item for item in plan}
-    reverse_requirements = _reverse_requirements(plan)
-    holds = set()
-    for updating, _ in collisions:
-        normalized = canonicalize_name(updating)
-        item = items.get(normalized, {})
-        causes = set()
-        if "current_version" in item and item.get("current_version") is None:
-            causes = {
-                canonicalize_name(name)
-                for name in _selected_causes(normalized, reverse_requirements, items)
-            }
-        holds.update(causes or {normalized})
-    return holds
 
 
 def _check_wheel_ownership(prefix, plan, new_wheels, inventory, ownership):
     check = _WheelOwnershipCheck(prefix, plan, new_wheels, inventory, ownership)
     collisions = check.claim_targets(new_wheels)
     if collisions:
-        hold = _collision_holds(collisions, plan)
+        wheels = {canonicalize_name(name) for name, _ in collisions}
         owners = {owner for _, owner in collisions}
         raise WheelRefusal(
-            explain_owner_collisions(prefix, collisions, plan),
-            hold,
+            explain_owner_collisions(collisions),
+            wheels,
             owners,
-            check._versions(hold | owners),
         )
     check.check_stranded_shared_files()
 
@@ -8413,27 +8394,34 @@ def _exact_specs(items):
     return [f"{item['name']}=={item['version']}" for item in items]
 
 
-def _download_new_wheels(prefix, plan, transaction_dir, inventory, ownership):
+def _download_new_wheels(
+    prefix, plan, transaction_dir, inventory, ownership, recheck=frozenset()
+):
     """Download and validate every new wheel into ``transaction_dir/new``."""
     new_dir = transaction_dir / "new"
     preflight_dir = transaction_dir / "new-dependency-preflight"
-    introduced = [
-        item
-        for item in plan
-        if "current_version" in item and item["current_version"] is None
-    ]
-    remaining = [item for item in plan if item not in introduced]
-    if introduced:
+    # Check replacements for rejected wheels before fetching unrelated
+    # packages again. A single large CUDA wheel can dwarf the whole retry.
+    early, remaining = [], []
+    for item in plan:
+        if (
+            item["current_version"] is None
+            or canonicalize_name(item["name"]) in recheck
+        ):
+            early.append(item)
+        else:
+            remaining.append(item)
+    if early and remaining:
         announce(
             "INFO",
-            "Checking newly introduced dependencies before the large download...",
+            "Checking new dependencies and replacement wheels first...",
         )
         download_exact_wheels(
             prefix,
-            _exact_specs(introduced),
+            _exact_specs(early),
             preflight_dir,
-            "New dependencies ",
-            artifacts=introduced,
+            "Preflight wheels ",
+            artifacts=early,
         )
         validate_wheels(
             prefix,
@@ -8443,6 +8431,8 @@ def _download_new_wheels(prefix, plan, transaction_dir, inventory, ownership):
             ownership,
             complete=False,
         )
+    else:
+        remaining = plan
 
     download_exact_wheels(
         prefix,
@@ -8462,7 +8452,7 @@ def _download_new_wheels(prefix, plan, transaction_dir, inventory, ownership):
     return wheels
 
 
-def prepare_transaction(prefix, plan, baseline):
+def prepare_transaction(prefix, plan, baseline, *, recheck=frozenset()):
     """Validate new wheels and save the exact files this transaction can change."""
     transaction_dir = None
     try:
@@ -8491,7 +8481,7 @@ def prepare_transaction(prefix, plan, baseline):
             item["name"]: item["current_version"] for item in plan if item.get("remove")
         }
         new_wheels = _download_new_wheels(
-            prefix, installs, transaction_dir, inventory, ownership
+            prefix, installs, transaction_dir, inventory, ownership, recheck
         )
         owners, _, shared = installed_file_owners(prefix, inventory)
         # A removed package's files are saved too, so a rollback restores it.
@@ -8737,11 +8727,10 @@ def apply_transaction(transaction_dir, manifest):
     _safe_remove_transaction(transaction_dir)
 
 
-def update_packages(prefix, env_label, names, expected_plan, hold=frozenset()):
+def update_packages(prefix, env_label, names, expected_plan, *, refused=None):
     """Run an ownership-safe, journaled pip transaction.
 
-    ``hold`` names packages an earlier attempt's refused wheel keeps as
-    installed; the re-resolution must see the same holds.
+    The locked resolution must enforce the same wheel exclusions as the preview.
     """
     if expected_plan and all(item.get("conda") for item in expected_plan):
         apply_conda_moves(prefix, env_label, expected_plan)
@@ -8759,12 +8748,16 @@ def update_packages(prefix, env_label, names, expected_plan, hold=frozenset()):
     with environment_lock(prefix):
         recover_incomplete_transactions(prefix)
         baseline = preflight_health(prefix)
-        current_plan = resolve_update_plan(prefix, names, explain=False, hold=hold)
+        current_plan = resolve_update_plan(
+            prefix, names, explain=False, refused=refused
+        )
         if plan_signature(current_plan) != plan_signature(expected_plan):
             raise UpdaterError(
-                "The resolved update plan changed after confirmation; no packages were modified."
+                "The update plan changed during recheck. No packages were modified."
             )
-        transaction_dir, manifest = prepare_transaction(prefix, current_plan, baseline)
+        transaction_dir, manifest = prepare_transaction(
+            prefix, current_plan, baseline, recheck={name for name, _ in refused or ()}
+        )
         announce(
             "OK",
             "Downloads, checksums, file ownership, and recovery backups passed.",
@@ -8981,7 +8974,7 @@ HELP_EXAMPLES = [
     ("Pick an environment, then packages, from menus", ""),
     ("Pick packages in the 'myenv' environment", "myenv"),
     ("Preview every update without installing anything", "myenv --all --dry-run"),
-    ("Update everything without being asked to confirm", "myenv --all -y"),
+    ("Ask before applying updates and repairs", "myenv --all --confirm"),
     ("Update just two packages", "myenv --packages numpy,requests"),
 ]
 
@@ -8990,11 +8983,12 @@ def parse_args():
     parser = HelpParser(
         title="Conda pip Updater",
         description=(
-            "Safely update pip- and uv-installed packages in a named conda environment. "
-            "Repairs existing dependency conflicts on its own (updating, downgrading when "
-            "only an older release fits, or removing a package nothing depends on whose "
-            "requirements no version can satisfy), protects base and conda-owned packages, "
-            "and saves verified recovery files before installing."
+            "Update pip- and uv-installed packages in a named Conda environment. "
+            "Updates and repairs run without confirmation by default. Repairs may "
+            "upgrade packages, downgrade them when only an older release fits, or "
+            "remove an unused package whose requirements cannot be satisfied. "
+            "The updater protects base and Conda-owned packages and saves verified "
+            "recovery files before installing."
         ),
         examples=HELP_EXAMPLES,
     )
@@ -9023,10 +9017,10 @@ def parse_args():
         help="Show what would be updated and what to run next, without changing anything",
     )
     how.add_argument(
-        "-y",
-        "--yes",
+        "-c",
+        "--confirm",
         action="store_true",
-        help="Skip update and repair prompts. Selected updates in qwen already skip the install prompt",
+        help="Ask before applying each update or repair plan",
     )
     how.add_argument(
         "--refresh",
@@ -9131,7 +9125,7 @@ def format_plan_change(item, name_width=0, version_width=0):
         f"{paint(item['version'] or 'removed', 'new')}"
     )
     if item.get("newest"):
-        note = f"(newest is {item['newest']}; capped by another package)"
+        note = f"(newest is {item['newest']}; limited by compatibility checks)"
         line += " " + paint(note, "note")
     if item.get("conda"):
         line += " " + paint(f"(Conda moves it: {item['repair']})", "note")
@@ -9264,18 +9258,19 @@ def build_apply_command(env_name, args, selected):
     mode plans on its own; ``--all`` reaches them without a selector.
     """
     if args.all or not selected:
-        return build_update_command(env_name, ["--all"], show_details=args.details)
-    packages = args.packages or ",".join(selected)
-    return build_update_command(
-        env_name, ["--packages", packages], show_details=args.details
-    )
+        selection = ["--all"]
+    else:
+        selection = ["--packages", args.packages or ",".join(selected)]
+    return build_update_command(env_name, selection, args)
 
 
-def build_update_command(env_name, selection, *, show_details=False):
+def build_update_command(env_name, selection, args):
     """Build a copy-and-paste command updating ``selection`` after a fresh scan."""
     command = [sys.executable, display_script_command(), env_name, *selection]
     command.append("--refresh")
-    if show_details:
+    if args.confirm:
+        command.append("--confirm")
+    if args.details:
         command.append("--details")
     return shlex.join(command)
 
@@ -9412,9 +9407,7 @@ def print_dry_run_result(env_name, args, selected, plan, baseline=None):
             "one at a time:"
         )
         for item in _by_name(major_changes):
-            command = build_update_command(
-                env_name, ["--packages", item["name"]], show_details=args.details
-            )
+            command = build_update_command(env_name, ["--packages", item["name"]], args)
             print("\n    " + paint(command, "command"))
         print("\n  After each update, start the application or run its tests.")
         print("  Then run your preview command again to see what remains.")
@@ -9428,10 +9421,10 @@ def print_dry_run_result(env_name, args, selected, plan, baseline=None):
             "\n    " + paint(build_apply_command(env_name, args, selected), "command")
         )
         print("\n  Afterward, start the application or run its tests.")
-    if env_name == "qwen" and selected:
-        print("\nThe updater will recheck and install these updates without asking.")
+    if args.confirm:
+        print("\nThe updater will recheck the plan and ask before applying changes.")
     else:
-        print("\nThe updater will recheck everything and ask before installing.")
+        print("\nThe updater will recheck the plan and apply changes without asking.")
     print(
         "\n"
         + paint(
@@ -9518,13 +9511,10 @@ def print_update_success(env_name, plan, before_conflicts=(), after_conflicts=()
     if capped:
         announce(
             "INFO",
-            f"{count_label(len(capped), 'package')} went only as far as other "
-            f"packages allow: {', '.join(capped)}.",
+            f"{count_label(len(capped), 'package')} went only as far as "
+            f"compatibility checks allow: {', '.join(capped)}.",
         )
-        print(
-            "       pip still lists newer releases for them; the updater skips them "
-            "as version-capped until a package capping them changes."
-        )
+        print("       Future scans will check for newer compatible releases.")
     if after:
         if before - after:
             announce(
@@ -9614,9 +9604,10 @@ def _choose_environment(selectable, environments, up_to_date):
 
 
 def _check_environment(target, root_prefix):
-    """Activate, recover interrupted updates, and read environment health.
+    """
+    Activate, recover interrupted updates, and read environment health.
 
-    Damaged Conda files are repaired here in a real run (confirmed first).
+    Damaged Conda files are repaired here in a real run.
     Returns ``(baseline, inventory)``: the health check's baseline (see
     preflight_health) and the installed packages indexed by normalized name,
     read after every repair so they describe the environment as it is now.
@@ -9803,6 +9794,8 @@ def _choose_interactive(target, packages, from_cache, live):
             f"Failed to initialize terminal UI ({exc}). Run this in a local terminal."
         ) from exc
     wait_for_background_scan(refresh_thread, refresh_progress)
+    if refresh_progress and refresh_progress.warning:
+        announce("!", refresh_progress.warning)
     if selected in (BACK_TO_ENV, QUIT):
         return selected
 
@@ -9890,11 +9883,13 @@ def _unselected(packages, selected):
     return [p for p in packages if canonicalize_name(p["name"]) not in chosen]
 
 
-def _confirmed(env_name):
+def _confirmed(target):
+    if not target.args.confirm:
+        return True
     if not sys.stdin.isatty():
-        raise UpdaterError("Confirmation requires a TTY; re-run with --yes.")
+        raise UpdaterError("--confirm requires an interactive terminal.")
     try:
-        answer = input(f"\nApply these changes to '{env_name}'? [y/N] ")
+        answer = input(f"\nApply these changes to '{target.env_name}'? [y/N] ")
     except EOFError:  # Ctrl-D answers no, like any other non-"y" reply.
         print()
         return False
@@ -9923,20 +9918,14 @@ def _plan_and_apply(target, selected, live_packages, baseline):
         announce("INFO", "No longer need an update: " + ", ".join(dropped))
     waiting = _unselected(live_packages, selected)
 
-    hold = set()
     moved = set()
-    hold_rounds = 0
     plan = resolve_update_plan(target.prefix, selected)
     while True:
         if not plan:
-            return _nothing_to_update(target, waiting, all_held=bool(selected or hold))
-        conda_only = _conda_only(plan)
-        # The selector already confirms a choice. Standalone repairs have no selection.
-        confirm = not selected or (
-            target.env_name != "qwen"
-            and (conda_only or args.all or bool(args.packages))
-        )
-        if conda_only:
+            if selected:
+                remove_cached_packages(target.env_key, selected)
+            return _nothing_to_update(target, waiting, all_held=bool(selected))
+        if _conda_only(plan):
             announce("OK", "Conda can move the package pip packages cap.")
             print_resolved_plan(plan, show_details=args.details)
             if args.dry_run:
@@ -9947,10 +9936,7 @@ def _plan_and_apply(target, selected, live_packages, baseline):
                     "Conda made this move already and the conflict is still "
                     "reported; no further change was made."
                 )
-            if confirm and not args.yes and not _confirmed(target.env_name):
-                print(paint("Cancelled. No packages were changed.", "warn"))
-                return _another_environment_wanted(target)
-            if _apply_with_holds(target, selected, plan, hold, confirm=confirm) is None:
+            if _apply_with_holds(target, selected, plan) is None:
                 return _another_environment_wanted(target)
             moved.add(signature)
             _report_success(target, plan, baseline)
@@ -9959,57 +9945,30 @@ def _plan_and_apply(target, selected, live_packages, baseline):
             if args.all or args.packages:
                 # A hold the moved package capped has lapsed; the scan sees it.
                 live_packages = _live_scan(target, report_exclusions=False)
-                selected = _unheld(
-                    select_non_interactive(
-                        live_packages,
-                        select_all=args.all,
-                        requested_csv=args.packages,
-                    ),
-                    hold,
+                selected = select_non_interactive(
+                    live_packages, select_all=args.all, requested_csv=args.packages
                 )
                 waiting = _unselected(live_packages, selected)
-            plan = resolve_update_plan(target.prefix, selected, hold=hold)
+            plan = resolve_update_plan(target.prefix, selected)
             continue
-        if hold_rounds > MAX_HOLD_RETRIES:
-            break
         announce("OK", "pip found a compatible update plan.")
         print_resolved_plan(plan, show_details=args.details)
-        holds, report = {}, {}
         try:
-            report = shared_file_report(target.prefix, plan)
-            print_shared_file_warning(report)
-            holds = shared_file_holds(report, plan)
+            print_shared_file_warning(shared_file_report(target.prefix, plan))
         except (UpdaterError, OSError) as exc:
-            # Advisory only; validate_wheels enforces the real guarantee
-            # before anything is installed, so this must never end the run.
             announce("INFO", f"Could not check for shared files ({exc}).")
-        holds = {name: cappers for name, cappers in holds.items() if name not in hold}
-        if not holds:
-            break
-        for name, cappers in sorted(holds.items()):
-            announce("!", f"{name} stays as installed: {_file_hold_reason(cappers)}.")
-        tried = hold | {canonicalize_name(name) for name in selected}
-        _remember_file_holds(target, holds, report["versions"], live_packages, tried)
-        hold.update(holds)
-        hold_rounds += 1
-        selected = _unheld(selected, hold)
-        announce("INFO", "Planning the rest again without it.")
-        plan = resolve_update_plan(target.prefix, selected, hold=hold)
+        break
 
     if args.dry_run:
         print_dry_run_result(target.env_name, args, selected, plan, baseline)
         return _another_environment_wanted(target)
-    if confirm and not args.yes and not _confirmed(target.env_name):
-        print(paint("Cancelled. No packages were changed.", "warn"))
-        return _another_environment_wanted(target)
-
-    applied = _apply_with_holds(
-        target, selected, plan, hold, confirm=confirm, offers=live_packages
-    )
+    refused = {}
+    applied = _apply_with_holds(target, selected, plan, refused)
     if applied is None:
         return _another_environment_wanted(target)
     selected, plan = applied
     if not plan:
+        remove_cached_packages(target.env_key, selected)
         return _nothing_to_update(target, waiting, all_held=True)
     # The plan can also update unselected offered packages (conflict repairs,
     # dependencies); one now at its offered version is no longer waiting.
@@ -10024,33 +9983,13 @@ def _plan_and_apply(target, selected, live_packages, baseline):
     waiting = _unselected(waiting, done)
     remove_cached_packages(target.env_key, [*selected, *done])
     _report_success(target, plan, baseline)
-    _repair_until_settled(target)
+    _repair_until_settled(target, refused)
     target.up_to_date = not waiting
     return _another_environment_wanted(target)
 
 
-MAX_HOLD_RETRIES = 4
-
-
 def _unheld(selected, hold):
     return [name for name in selected if canonicalize_name(name) not in hold]
-
-
-def _hold_summary(hold, plan):
-    """Say what each held package stays as: installed, or not installed at all."""
-    new = {
-        canonicalize_name(item["name"])
-        for item in plan
-        if item.get("current_version") is None
-    }
-    parts = []
-    if hold - new:
-        parts.append("Leaving " + ", ".join(sorted(hold - new)) + " as installed")
-    if hold & new:
-        parts.append("not installing " + ", ".join(sorted(hold & new)))
-    if hold - new:
-        return " and ".join(parts)
-    return parts[0][0].upper() + parts[0][1:]
 
 
 def _report_success(target, plan, baseline):
@@ -10063,78 +10002,75 @@ def _report_success(target, plan, baseline):
     )
 
 
-def _apply_with_holds(target, selected, plan, hold, *, confirm, offers=()):
-    """Apply ``plan``; when a wheel is refused, hold its package and re-plan.
+def _refused_wheels(plan, refusal):
+    """Associate each rejected wheel with the selections that require it."""
+    items = {canonicalize_name(item["name"]): item for item in plan}
+    return {
+        (name, items[name]["version"]): (
+            refusal.cappers,
+            {canonicalize_name(parent) for parent in _selected_causes(name, items)},
+        )
+        for name in refusal.wheels
+        if name in items and items[name]["version"]
+    }
 
-    A refusal happens before any mutation.  The refused package (or the
-    selections that pull a refused new dependency in) joins ``hold`` and is
-    remembered for the next scan when it is one of the ``offers``, the rest
-    is resolved again and, unless ``-y`` was given, confirmed again when
-    ``confirm`` is set.  A refusal that names nothing new to hold (a new
-    dependency only a repair pulls in) would repeat the same plan, so it
-    stops the run instead.  Returns ``(selected, plan)`` as applied,
-    ``([], [])`` when the holds left nothing to apply, or None when the user
-    declined.
+
+def _apply_with_holds(target, selected, plan, refused=None):
     """
-    args = target.args
-    for attempt in range(MAX_HOLD_RETRIES + 1):
+    Reject only the wheel versions that failed ownership checks. Replanning
+    keeps the selected packages eligible and rechecks every replacement.
+    """
+    if refused is None:
+        refused = {}
+    while True:
+        if not _confirmed(target):
+            print(paint("Cancelled. This plan was not applied.", "warn"))
+            return None
         try:
-            update_packages(target.prefix, target.env_name, selected, plan, hold)
+            update_packages(
+                target.prefix, target.env_name, selected, plan, refused=refused
+            )
             return selected, plan
         except WheelRefusal as refusal:
-            announce("!", str(refusal))
-            additional = refusal.hold - hold
-            if not additional:
+            rejected = _refused_wheels(plan, refusal)
+            if not rejected or rejected.keys() & refused.keys():
                 raise UpdaterError(
-                    "A refused wheel left nothing new to hold (it serves a repair, "
-                    "or its package is already held), so the same plan would be "
-                    f"refused again; no packages were changed.\n{refusal}"
+                    "The resolver repeated a refused wheel. No packages were changed."
                 ) from refusal
-            if attempt == MAX_HOLD_RETRIES:
-                break
-            tried = hold | {canonicalize_name(name) for name in selected}
-            hold.update(additional)
-            _remember_file_holds(
-                target,
-                dict.fromkeys(additional, refusal.cappers),
-                refusal.versions,
-                offers,
-                tried,
+            announce("!", str(refusal))
+            refused.update(rejected)
+            versions = ", ".join(
+                f"{name} {version}" for name, version in sorted(rejected)
             )
-            selected = _unheld(selected, hold)
             announce(
-                "INFO", _hold_summary(hold, plan) + " and planning the rest again."
+                "INFO", f"Checking the highest compatible versions without {versions}."
             )
-            plan = resolve_update_plan(target.prefix, selected, hold=hold)
+            plan = resolve_update_plan(target.prefix, selected, refused=refused)
             if not plan:
                 announce("OK", "Nothing else can be updated or repaired right now.")
-                return [], []
-            print_resolved_plan(plan, show_details=args.details)
-            if confirm and not args.yes and not _confirmed(target.env_name):
-                print(paint("Cancelled. No packages were changed.", "warn"))
-                return None
-    raise UpdaterError(
-        f"{MAX_HOLD_RETRIES + 1} plans in a row had a refused wheel; no packages "
-        "were changed."
-    )
+                return selected, []
+            print_resolved_plan(plan, show_details=target.args.details)
 
 
 MAX_REPAIR_ROUNDS = 3
 
 
-def _repair_until_settled(target):
-    """Re-plan after a successful update and apply any repair it still finds.
+def _repair_until_settled(target, refused=None):
+    """
+    Re-plan after a successful update and apply any repair it still finds.
 
     The changes just made can expose a repair the previous plan could not
     make: a removal deferred past the resolution pass limit, or a hold that
     lifted once another package moved.  Each further round is planned from
-    the live environment and applied under the same confirmation, until
-    nothing repairable remains or the round limit stops it.
+    the live environment until nothing repairable remains or the round limit
+    stops it.
     """
     args = target.args
+    if refused is None:
+        refused = {}
     for round_number in range(2, MAX_REPAIR_ROUNDS + 2):
         baseline = preflight_health(target.prefix)
-        plan = resolve_update_plan(target.prefix, [])
+        plan = resolve_update_plan(target.prefix, [], refused=refused)
         if not plan:
             return
         announce(
@@ -10143,10 +10079,7 @@ def _repair_until_settled(target):
             "that can still be repaired.",
         )
         print_resolved_plan(plan, show_details=args.details)
-        if not args.yes and not _confirmed(target.env_name):
-            print(paint("Stopped; the conflicts listed above remain.", "warn"))
-            return
-        applied = _apply_with_holds(target, [], plan, set(), confirm=True)
+        applied = _apply_with_holds(target, [], plan, refused)
         if applied is None or not applied[1]:
             return
         _report_success(target, applied[1], baseline)
