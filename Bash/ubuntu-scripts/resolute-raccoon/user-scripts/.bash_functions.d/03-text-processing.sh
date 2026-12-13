@@ -2,7 +2,7 @@
 #
 # 03-text-processing.sh
 # Ubuntu 26.04 LTS
-# Dependencies: sudo apt install ripgrep bat perl
+# Dependencies: sudo apt install ripgrep bat perl less
 # Optional desktop editor: sudo apt install gnome-text-editor
 #
 # Removes duplicate lines, edits with sed, searches text, and views or compares files.
@@ -774,7 +774,7 @@ find_any() {
     ' {} +
 }
 
-# Recursive text search with filters, context and an optional fast mode. Source: docs/shell/greps-function.sh
+# Recursive text search with filters, context and an optional fast mode.
 greps() {
     # --------------------------------------------------------------------------
     # Terminal colors (help and error messages only; grep colors its own output)
@@ -1009,6 +1009,11 @@ greps() {
         echo "  Skips binary files, devices, FIFOs, sockets, and nested symlinks."
         echo "  Value options also accept --option=value."
         echo
+        echo "${cyan}INTERACTIVE RESULTS${reset}"
+        echo "  Esc, q, Ctrl+C                    Exit and stop the search"
+        echo "  j / k                             Scroll down or up one line"
+        echo "  Space / b                         Page forward or back"
+        echo
         echo "${cyan}GENERAL OPTIONS${reset}"
         echo "  -h, --help                        Display this help menu"
         echo "  -d, --directory DIR               Search a specific directory"
@@ -1063,6 +1068,7 @@ greps() {
         echo "  0    Matches found"
         echo "  1    No matches found"
         echo "  2    Invalid input or search error"
+        echo "  130  Interrupted with Ctrl+C"
 
         return 0
     fi
@@ -1147,8 +1153,6 @@ greps() {
     # Apply search configuration
     # --------------------------------------------------------------------------
 
-    grep_args+=(--color=auto)
-
     grep_args+=(
         --recursive
         --binary-files=without-match
@@ -1165,7 +1169,49 @@ greps() {
     # Execute recursive search
     # --------------------------------------------------------------------------
 
-    command grep "${grep_args[@]}" --regexp="$pattern" -- "$search_dir"
+    grep_args+=(--regexp="$pattern" -- "$search_dir")
+    if [[ ! -t 1 || ! -t 0 || $output_mode == --quiet || ${TERM:-dumb} == dumb ]]; then
+        command grep --color=auto "${grep_args[@]}"
+        return
+    fi
+
+    (
+        local color first results search_pid feed relay_pid pager_status search_status
+        color=always
+        [[ -v NO_COLOR ]] && color=never
+        pager_status=0
+        search_status=0
+        exec {results}< <(exec grep --line-buffered --color="$color" "${grep_args[@]}")
+        search_pid=$!
+
+        # A closed pipe alone leaves grep scanning until its next match.
+        # Only signal the process that still owns this search's output pipe.
+        trap '
+            if [[ /proc/$search_pid/fd/1 -ef /dev/fd/$results ]]; then
+                kill "$search_pid" 2>/dev/null || :
+            fi
+            if [[ -v relay_pid ]]; then
+                exec {feed}<&-
+                wait "$relay_pid" || :
+            fi
+            wait "$search_pid" || search_status=$?
+            case $search_status in
+                0|141|143) ;;
+                *) exit "$search_status" ;;
+            esac
+        ' EXIT
+        trap 'exit 130' INT
+
+        # Keep empty searches and errors at the shell prompt.
+        if IFS= read -r -u "$results" first; then
+            exec {feed}< <(printf '%s\n' "$first"; exec cat <&"$results")
+            relay_pid=$!
+            LESS='' command less -RK --lesskey-content='\e quit' \
+                -P'j/k scroll   Space next page   Esc, q or Ctrl+C to exit' <&"$feed" || pager_status=$?
+            (( pager_status == 2 )) && exit 130
+        fi
+        exit "$pager_status"
+    )
 }
 
 
