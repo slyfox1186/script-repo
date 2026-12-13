@@ -129,7 +129,7 @@ wtemp() (
     local bold dim red yellow green cyan reset eol rule cell
     local cpu_whole cpu_id threads shared core group speed tty_state
     local logfile log_interval interval_us log_us micro stamp next_draw next_log pause
-    local body entry day code fault fence
+    local body entry day code fault banner logged
     local -a filled=() hollow=() cpu_core=() core_group=() group_first=() group_span=()
     local -a core_khz=() speeds=() placed=()
     local -A peak=() core_of=() group_of=()
@@ -239,9 +239,13 @@ ${cyan}LOG FILE${reset}
   ${green}--logfile=${reset}${yellow}NAME${reset}.
 
   ${bold}What gets written${reset}
-  Each entry is a Markdown heading with the date, time and PC name, then
-  the dashboard as plain text in a code block. New entries go on the end
-  of the file. A file that already exists is added to, never erased.
+  Each entry opens with a banner between two ruled lines. The banner
+  gives the date, the time, the entry number and the PC name. The entry
+  number starts again at 1 each time wtemp starts, which marks where one
+  run ends and the next begins. Under the banner is the dashboard as
+  plain text, indented so a Markdown viewer keeps its columns lined up.
+  Two blank lines part one entry from the next. New entries go on the
+  end of the file. A file that already exists is added to, never erased.
 
   ${bold}While it runs${reset}
   The last line of the screen shows the log interval and the full path
@@ -314,6 +318,10 @@ HELP
     done
     for (( cell = 0; cell < 76; cell++ )); do
         rule+=─
+    done
+    banner='' logged=0
+    for (( cell = 0; cell < 80; cell++ )); do
+        banner+=═
     done
 
     # row KEY LABEL MILLIDEGREES WARM HOT leaves the finished row in $line.
@@ -546,11 +554,16 @@ HELP
                     entry=${entry//"$code"/}
                 fi
             done
-            # The code fence keeps the columns lined up when the log is read as Markdown.
-            printf -v fence '\140\140\140'
-            printf -v entry '## %s  %s\n\n%stext\n%s%s\n' \
-                "$day" "${HOSTNAME:-}" "$fence" "${entry#$'\n'}" "$fence"
-            if ! { printf '%s\n' "$entry" >> "$logfile"; } 2>/dev/null; then
+            # Three more spaces put every line at least four deep, which Markdown reads as a
+            # code block, so the columns stay lined up there as well as in a terminal.
+            entry=${entry#$'\n'}
+            entry="   ${entry//$'\n'/$'\n'   }"
+            entry=${entry//$'\n'   $'\n'/$'\n\n'}
+            entry=${entry%   }
+            logged=$(( logged + 1 ))
+            printf -v entry '%s\n  %-19s    %-14s%41s\n%s\n\n%s\n\n' \
+                "$banner" "$day" "entry $logged" "${HOSTNAME:-}" "$banner" "$entry"
+            if ! { printf '%s' "$entry" >> "$logfile"; } 2>/dev/null; then
                 fault="cannot write to the log file $logfile"
                 exit 1
             fi
