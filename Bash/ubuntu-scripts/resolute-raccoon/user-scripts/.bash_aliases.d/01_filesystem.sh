@@ -68,7 +68,6 @@ alias cdg='pushd ~/tmp/thatsgemma && cl'
 # ==============================================================================
 
 alias mkdir='mkdir -p'                    # Create missing parent directories
-alias rm='rm -I --preserve-root'          # Guard against dangerous deletions
 
 
 # ==============================================================================
