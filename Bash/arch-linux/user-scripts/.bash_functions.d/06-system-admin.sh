@@ -132,30 +132,66 @@ wtemp() (
     local -a core_khz=() speeds=() placed=()
     local -A peak=() core_of=() group_of=()
 
+    live=0
+    bold='' dim='' red='' yellow='' green='' cyan='' reset='' eol=''
+    if [[ -t 1 ]]; then
+        live=1
+        eol=$'\e[K'
+        if [[ ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]]; then
+            bold=$'\e[1m' dim=$'\e[2m' red=$'\e[1;31m' yellow=$'\e[1;33m'
+            green=$'\e[1;32m' cyan=$'\e[1;36m' reset=$'\e[0m'
+        fi
+    fi
+
     interval=2
     case ${1:-} in
         -h|--help)
-            cat <<'HELP'
-wtemp  |  Live CPU, GPU, motherboard and drive temperatures and CPU core speeds
-  wtemp [-u SECONDS]
+            cat <<HELP
+${bold}wtemp${reset}  Live temperatures and CPU core speeds for this PC
 
-Options
-  -u, --update-interval SECONDS  Time between updates, a whole or
-                                 decimal number above zero (default 2)
+${cyan}USAGE${reset}
+  ${green}wtemp${reset} [${green}-u${reset} ${yellow}SECONDS${reset}]
 
-Examples
-  wtemp         Update every 2 seconds
-  wtemp -u 0.5  Update twice a second
-  wtemp -u 10   Update every 10 seconds
-  wtemp | cat   Print one plain snapshot
+${cyan}OPTIONS${reset}
+  ${green}-u${reset}, ${green}--update-interval${reset} ${yellow}SECONDS${reset}   Seconds between updates, as a whole or
+                                  decimal number above zero. Default 2.
+                                  Also written --update-interval=SECONDS.
+  ${green}-h${reset}, ${green}--help${reset}                      Show this help.
 
-Each row shows the reading, a 20 to 100 degree bar and the highest
-value seen since wtemp started. Green is normal, yellow is warm and
-red is hot for that kind of part. Press q, Esc or Ctrl+C to quit.
+${cyan}EXAMPLES${reset}
+  ${green}wtemp${reset}            Update every 2 seconds
+  ${green}wtemp -u${reset} ${yellow}0.5${reset}     Update twice a second
+  ${green}wtemp -u${reset} ${yellow}10${reset}      Update every 10 seconds
+  ${green}wtemp${reset} | cat      Print one snapshot as plain text, then exit
 
-Every CPU core shows its current speed in MHz under the temperature
-sensor of its chiplet. A Ryzen CPU has one sensor per chiplet and
-none per core. The whole CPU reading follows the cores.
+${cyan}KEYS${reset}
+  ${bold}q${reset}  ${bold}Esc${reset}  ${bold}Ctrl+C${reset}   Quit and return to the prompt
+
+${cyan}WHAT IT SHOWS${reset}
+  ${bold}CPU${reset}           Every core's speed in MHz under the temperature sensor of
+                its chiplet, then the whole CPU. A Ryzen has one sensor
+                per chiplet and none per core.
+  ${bold}GPU${reset}           Temperature, plus fan, power draw and load on NVIDIA cards.
+  ${bold}MOTHERBOARD${reset}   Whatever the board reports, such as VRM, RAM, Ethernet
+                and chipset sensors.
+  ${bold}DRIVES${reset}        NVMe drives. A SATA drive shows "no sensor" until you run
+                ${green}sudo modprobe drivetemp${reset}
+
+${cyan}READING A ROW${reset}
+  VRM                 ${green}62.0°C${reset}  ${green}████████${reset}${dim}░░░░░░░░${reset}  ${dim}peak  64.5${reset}
+  ${dim}sensor              reading 20 to 100°C       highest this run${reset}
+
+${cyan}COLORS${reset}
+  ${green}█${reset} normal   ${yellow}█${reset} warm   ${red}█${reset} hot
+
+  ${dim}                     warm from   hot from${reset}
+  CPU                    ${yellow}75°C${reset}        ${red}90°C${reset}
+  NVIDIA GPU             ${yellow}70°C${reset}        ${red}84°C${reset}
+  Other GPUs             ${yellow}70°C${reset}        ${red}85°C${reset}
+  Motherboard, RAM       ${yellow}65°C${reset}        ${red}85°C${reset}
+  Drives                 ${yellow}55°C${reset}        ${red}70°C${reset}
+
+  NO_COLOR=1 turns the colors off.
 HELP
             return ;;
         '') ;;
@@ -170,17 +206,6 @@ HELP
     if [[ ! $interval =~ ^([0-9]+\.?[0-9]*|\.[0-9]+)$ || $interval =~ ^[0.]+$ ]]; then
         printf 'wtemp: the update interval must be a number of seconds above zero. Try wtemp --help\n' >&2
         return 2
-    fi
-
-    live=0
-    bold='' dim='' red='' yellow='' green='' cyan='' reset='' eol=''
-    if [[ -t 1 ]]; then
-        live=1
-        eol=$'\e[K'
-        if [[ ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]]; then
-            bold=$'\e[1m' dim=$'\e[2m' red=$'\e[1;31m' yellow=$'\e[1;33m'
-            green=$'\e[1;32m' cyan=$'\e[1;36m' reset=$'\e[0m'
-        fi
     fi
 
     # Built by appending so the bars stay correct in a non-UTF-8 locale, where slicing a
