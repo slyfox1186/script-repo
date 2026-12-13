@@ -2,7 +2,7 @@
 
 The numbered files group Bash functions by topic.
 
-Run `funcs` to list functions with summaries and source lines. Try `funcs clipboard path` to search by purpose. Each word can match the name, summary, file path or parent. Use `funcs -b keyword` to search code too, `funcs -n` for names only and `funcs --help` for examples. Set `NO_COLOR=1` for plain text.
+Run `funcs` to list functions with summaries and source lines. Try `funcs clipboard path` to search by purpose. Each word can match the name, summary, file path or parent. Use `funcs -b keyword` to search code too, `funcs -n keyword` to match function names only and `funcs --help` for examples. A search lists the best match first: an exact name, a word of a name, part of a name, the summary, the parent, the file name, then the code. A plural search word also finds the singular. Set `NO_COLOR=1` for plain text.
 
 Keep `function-search.sh` and `function_summaries.txt` together. Add one line per function with its name, a space and a short description. The list includes nested helpers and startup scripts. Use `port_manager --help` for its internal `display_help` helper and `rdvc --help` for the Reddit calculator.
 
