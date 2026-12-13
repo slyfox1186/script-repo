@@ -6,14 +6,20 @@ TEMP=/tmp
 export TMPDIR TMP TEMP
 
 chrome_user_agent() {
-    local source_path lookup_path script_text
+    local source_path lookup_path script_text digest
+    if [[ $# == 0 && -n ${USER_AGENT:-} ]]; then
+        printf '%s\n' "$USER_AGENT"
+        return 0
+    fi
     source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
     lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
     if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
         bash "$lookup_path" "$@"
     else
-        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
-        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        script_text=$(curl -qfsS -m 2 -A "${USER_AGENT:-}" 'https://raw.githubusercontent.com/slyfox1186/script-repo/42a3a31f09da33b555ccbc35f238be18e65761c0/Bash/misc/user_agent_lookup.sh') || return 1
+        digest=$(sha256sum <<< "$script_text") || return 1
+        [[ ${digest%% *} == df9fd62a9ca321171fffc97a10f868cbdc6e93ec0473a89d056da5022b126e81 ]] ||
+            { echo 'Invalid User-Agent helper.' >&2; return 1; }
         bash -c "$script_text" user_agent_lookup.sh "$@"
     fi
 }
@@ -180,10 +186,11 @@ remove_installs() {
                 "${admin[@]}" rm -f -- "$custom/$file"
             done
             "${admin[@]}" unlink -- "$custom/.gnu-installer"
+            printf 'Removed tracked Emacs files under %s\n' "$dir"
         else
             "${admin[@]}" rm -rf -- "$dir"
+            printf 'Removed %s\n' "$dir"
         fi
-        printf 'Removed %s\n' "$dir"
     done
 }
 
@@ -275,8 +282,8 @@ check_dependencies() {
     local -a pkgs=() missing_pkgs=()
     pkgs=(
         autoconf autoconf-archive autogen automake binutils build-essential ccache
-        curl git guile-3.0-dev libdmalloc-dev libdmalloc5 libmpfr-dev libreadline-dev
-        libtool libtool-bin libgif-dev lzip m4 nasm ninja-build texinfo zlib1g-dev yasm
+        curl git guile-3.0-dev libmpfr-dev libreadline-dev
+        libtool libtool-bin libgif-dev lzip m4 nasm ninja-build texinfo xz-utils zlib1g-dev yasm
     )
     for pkg in "${pkgs[@]}"; do
         if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
@@ -287,6 +294,7 @@ check_dependencies() {
     if [[ ${#missing_pkgs[@]} -ne 0 ]]; then
         warn "The following dependencies are missing: ${missing_pkgs[*]}"
         log "Installing missing dependencies..."
+        sudo "$pkg_mgr" update
         sudo "$pkg_mgr" install -y "${missing_pkgs[@]}"
     fi
 }
@@ -340,7 +348,7 @@ build_emacs() {
     fi
 
     # A custom prefix can be shared. Track the exact files from a staged install.
-    local stage
+    local stage path
     stage="$CWD/stage$INSTALL_DIR"
     make install DESTDIR="$CWD/stage"
     [[ -d $stage/bin ]] || fail "Missing staged Emacs binaries."
@@ -355,8 +363,21 @@ build_emacs() {
         : > "$CWD/old-files"
     fi
     find "$stage" \( -type f -o -type l \) -printf '%P\n' > "$CWD/new-files"
+    if [[ $INSTALL_DIR != "/usr/local/programs/$PROGRAM-$VERSION" && -d $INSTALL_DIR ]]; then
+        # Shared prefixes can contain files and directory links owned by other programs.
+        find "$stage" -mindepth 1 -type d -printf '%P\n' > "$CWD/directories"
+        while IFS= read -r path; do
+            [[ ! -L $INSTALL_DIR/$path && ( ! -e $INSTALL_DIR/$path || -d $INSTALL_DIR/$path ) ]] ||
+                fail "Refusing to merge into $INSTALL_DIR/$path."
+        done < "$CWD/directories"
+        grep -Fxv -f "$CWD/old-files" "$CWD/new-files" > "$CWD/untracked" || [[ $? == 1 ]]
+        while IFS= read -r path; do
+            [[ ! -e $INSTALL_DIR/$path && ! -L $INSTALL_DIR/$path ]] ||
+                fail "Refusing to replace untracked file $INSTALL_DIR/$path."
+        done < "$CWD/untracked"
+    fi
     sudo mkdir -p -- "$INSTALL_DIR"
-    sudo cp -dR -- "$stage/." "$INSTALL_DIR/"
+    sudo cp -dR --remove-destination -- "$stage/." "$INSTALL_DIR/"
     {
         printf '%s\n' build-emacs.sh
         sort -u "$CWD/old-files" "$CWD/new-files"
@@ -367,15 +388,34 @@ build_emacs() {
 }
 
 link_binaries() {
-    local file target
+    local file target old prior record
+    local -a updates=()
     log "Linking $PROGRAM binaries to /usr/local/bin..."
     for file in "$CWD/stage$INSTALL_DIR/bin/"*; do
         file="$INSTALL_DIR/bin/${file##*/}"
         [[ -e "$file" || -L "$file" ]] || continue
         target="/usr/local/bin/${file##*/}"
         [[ $file != "$target" ]] || continue
-        [[ ! -e $target || -L $target ]] || fail "Refusing to replace $target."
-        sudo ln -sfnT -- "$file" "$target"
+        if [[ -L $target ]]; then
+            old=$(readlink -- "$target")
+            [[ $old != "$file" ]] || continue
+            prior=${old%/bin/*}
+            [[ $old == /* && $old == "$prior/bin/${file##*/}" ]] ||
+                fail "Unrelated link at $target points to $old."
+            if [[ ! $prior =~ ^/usr/local/programs/emacs-([0-9]+(\.[0-9]+)*|latest)$ ]]; then
+                record="$prior/.gnu-installer"
+                if [[ ! -f $record || -L $record || $(head -n 1 -- "$record") != build-emacs.sh ]] ||
+                    ! grep -Fxq -- "bin/${file##*/}" "$record"; then
+                    fail "Unrelated link at $target points to $old."
+                fi
+            fi
+        elif [[ -e $target ]]; then
+            fail "Refusing to replace $target."
+        fi
+        updates+=("$file")
+    done
+    for file in "${updates[@]}"; do
+        sudo ln -sfnT -- "$file" "/usr/local/bin/${file##*/}"
     done
 }
 

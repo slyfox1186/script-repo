@@ -6,14 +6,20 @@ TEMP=/tmp
 export TMPDIR TMP TEMP
 
 chrome_user_agent() {
-    local source_path lookup_path script_text
+    local source_path lookup_path script_text digest
+    if [[ $# == 0 && -n ${USER_AGENT:-} ]]; then
+        printf '%s\n' "$USER_AGENT"
+        return 0
+    fi
     source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
     lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
     if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
         bash "$lookup_path" "$@"
     else
-        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
-        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        script_text=$(curl -qfsS -m 2 -A "${USER_AGENT:-}" 'https://raw.githubusercontent.com/slyfox1186/script-repo/42a3a31f09da33b555ccbc35f238be18e65761c0/Bash/misc/user_agent_lookup.sh') || return 1
+        digest=$(sha256sum <<< "$script_text") || return 1
+        [[ ${digest%% *} == df9fd62a9ca321171fffc97a10f868cbdc6e93ec0473a89d056da5022b126e81 ]] ||
+            { echo 'Invalid User-Agent helper.' >&2; return 1; }
         bash -c "$script_text" user_agent_lookup.sh "$@"
     fi
 }
@@ -37,13 +43,6 @@ gnu_curl() {
     command curl -q --fail --location --show-error --retry 3 --retry-delay 2 \
         --connect-timeout 15 --max-time 600 --proto '=https' --proto-redir '=https' \
         --user-agent "$agent" "$@"
-}
-
-gnu_wget() {
-    local agent
-    agent=$(chrome_user_agent "${ua_options[@]}") || return 1
-    command wget --timeout=30 --tries=3 --https-only \
-        --user-agent="$agent" "$@"
 }
 
 usage() {
@@ -210,12 +209,6 @@ NC='\033[0m'
 # Set the variables
 script_ver=2.1
 prog_name="binutils"
-version=$(gnu_curl -fsS "https://ftp.gnu.org/gnu/$prog_name/" | grep -oP 'binutils-\K([0-9.])+(?=\.tar\..*)' | sort -ruV | sed -n '1p')
-archive_name="$prog_name-$version"
-archive_url="https://ftp.gnu.org/gnu/$prog_name/$prog_name-$version.tar.xz"
-archive_ext="${archive_url##*.}"
-tar_file="$archive_name.tar.$archive_ext"
-install_dir="/usr/local/programs/$archive_name"
 
 # Enhanced logging and error handling
 log() {
@@ -250,8 +243,8 @@ required_packages() {
     local pkg
     pkgs=(
         autoconf autoconf-archive automake binutils bison build-essential
-        ccache curl gettext libncursesw5-dev libpth-dev libreadline-dev
-        libtool lzip m4
+        ca-certificates ccache curl gettext libncurses-dev libreadline-dev
+        libtool libzstd-dev lzip m4 xz-utils zlib1g-dev
     )
 
     for pkg in "${pkgs[@]}"; do
@@ -262,7 +255,7 @@ required_packages() {
 
     if [ ${#missing_pkgs[@]} -gt 0 ]; then
         sudo apt update
-        sudo apt install "${missing_pkgs[@]}"
+        sudo apt install -y "${missing_pkgs[@]}"
     fi
 }
 
@@ -281,7 +274,7 @@ set_compiler_flags() {
 }
 
 download_archive() {
-    gnu_wget --show-progress -cqO "$cwd/$tar_file" "$archive_url" || fail "Failed to download archive with WGET. Line: $LINENO"
+    gnu_curl -o "$cwd/$tar_file" "$archive_url" || fail "Failed to download archive. Line: $LINENO"
 }
 
 extract_archive() {
@@ -343,6 +336,14 @@ create_soft_links() {
 }
 
 main_menu() {
+    required_packages
+    version=$(gnu_curl -fsS "https://ftp.gnu.org/gnu/$prog_name/" | grep -oP 'href="binutils-\K[0-9]+(\.[0-9]+)+(?=\.tar\.xz")' | sort -ruV | sed -n '1p')
+    [[ $version =~ ^[0-9]+(\.[0-9]+)+$ ]] || fail "Invalid Binutils release: $version"
+    archive_name="$prog_name-$version"
+    tar_file="$archive_name.tar.xz"
+    archive_url="https://ftp.gnu.org/gnu/$prog_name/$tar_file"
+    install_dir="/usr/local/programs/$archive_name"
+
     # Create output directory
 
     cwd=$(mktemp -d -- "/tmp/${0##*/}.XXXXXX")
@@ -351,7 +352,6 @@ main_menu() {
 
     mkdir -p "$cwd/$archive_name/build"
 
-    required_packages
     set_compiler_flags
     download_archive
     extract_archive

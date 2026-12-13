@@ -6,14 +6,20 @@ TEMP=/tmp
 export TMPDIR TMP TEMP
 
 chrome_user_agent() {
-    local source_path lookup_path script_text
+    local source_path lookup_path script_text digest
+    if [[ $# == 0 && -n ${USER_AGENT:-} ]]; then
+        printf '%s\n' "$USER_AGENT"
+        return 0
+    fi
     source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
     lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
     if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
         bash "$lookup_path" "$@"
     else
-        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
-        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        script_text=$(curl -qfsS -m 2 -A "${USER_AGENT:-}" 'https://raw.githubusercontent.com/slyfox1186/script-repo/42a3a31f09da33b555ccbc35f238be18e65761c0/Bash/misc/user_agent_lookup.sh') || return 1
+        digest=$(sha256sum <<< "$script_text") || return 1
+        [[ ${digest%% *} == df9fd62a9ca321171fffc97a10f868cbdc6e93ec0473a89d056da5022b126e81 ]] ||
+            { echo 'Invalid User-Agent helper.' >&2; return 1; }
         bash -c "$script_text" user_agent_lookup.sh "$@"
     fi
 }
@@ -198,7 +204,7 @@ install_deps() {
     log_msg "Installing dependencies..."
     if command -v apt-get >/dev/null 2>&1; then
         sudo apt-get update
-        sudo apt-get install -y --no-install-recommends autoconf autoconf-archive autogen automake autopoint autotools-dev binutils bison build-essential bzip2 ccache curl libc6-dev libpth-dev libtool libtool-bin lzip lzma-dev m4 nasm texinfo zlib1g-dev yasm
+        sudo apt-get install -y --no-install-recommends autoconf autoconf-archive autogen automake autopoint autotools-dev binutils bison build-essential bzip2 ccache curl libc6-dev libtool libtool-bin lzip xz-utils m4 nasm texinfo zlib1g-dev yasm
     elif command -v dnf >/dev/null 2>&1; then
         dnf install -y autoconf autoconf-archive autogen automake autopoint autotools-dev binutils bison bzip2 ccache curl gcc gcc-c++ kernel-devel libpth-devel libtool libtool-ltdl-devel lzip lzma-devel m4 make nasm perl-Thread-Queue tar texinfo xz yasm zlib-devel
     elif command -v pacman >/dev/null 2>&1; then
@@ -262,13 +268,20 @@ install_build() {
 
 create_symlinks() {
     local file target
+    local -a updates=()
     log_msg "Creating symlinks..."
     mkdir -p "$install_prefix/bin"
     for file in "$install_prefix/$program_name/bin/"*; do
         [[ -e "$file" || -L "$file" ]] || continue
         target="$install_prefix/bin/${file##*/}"
-        [[ ! -e $target || -L $target ]] || fail "Refusing to replace $target."
-        ln -sfnT -- "$file" "$target"
+        if [[ -L $target && $(readlink -- "$target") == "$file" ]]; then
+            continue
+        fi
+        [[ ! -e $target && ! -L $target ]] || fail "Refusing to replace $target."
+        updates+=("$file")
+    done
+    for file in "${updates[@]}"; do
+        ln -sT -- "$file" "$install_prefix/bin/${file##*/}"
     done
 }
 

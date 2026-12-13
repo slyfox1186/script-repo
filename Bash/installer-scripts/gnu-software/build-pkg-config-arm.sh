@@ -6,14 +6,20 @@ TEMP=/tmp
 export TMPDIR TMP TEMP
 
 chrome_user_agent() {
-    local source_path lookup_path script_text
+    local source_path lookup_path script_text digest
+    if [[ $# == 0 && -n ${USER_AGENT:-} ]]; then
+        printf '%s\n' "$USER_AGENT"
+        return 0
+    fi
     source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
     lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
     if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
         bash "$lookup_path" "$@"
     else
-        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
-        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        script_text=$(curl -qfsS -m 2 -A "${USER_AGENT:-}" 'https://raw.githubusercontent.com/slyfox1186/script-repo/42a3a31f09da33b555ccbc35f238be18e65761c0/Bash/misc/user_agent_lookup.sh') || return 1
+        digest=$(sha256sum <<< "$script_text") || return 1
+        [[ ${digest%% *} == df9fd62a9ca321171fffc97a10f868cbdc6e93ec0473a89d056da5022b126e81 ]] ||
+            { echo 'Invalid User-Agent helper.' >&2; return 1; }
         bash -c "$script_text" user_agent_lookup.sh "$@"
     fi
 }
@@ -286,10 +292,7 @@ cleanup() {
 }
 
 # Install required apt packages
-pkgs=(autoconf autoconf-archive autogen automake build-essential ca-certificates ccache clang curl \
-      libaria2-0 libaria2-0-dev libc-ares-dev libdmalloc-dev libgcrypt20-dev libgmp-dev libgnutls28-dev \
-      libgpg-error-dev libjemalloc-dev libmbedtls-dev libnghttp2-dev librust-openssl-dev libsqlite3-dev \
-      libssh2-1-dev libssh-dev libssl-dev libxml2-dev patch pkg-config zlib1g-dev)
+pkgs=(build-essential ca-certificates ccache curl gzip patch tar zlib1g-dev)
 
 missing_pkgs=()
 for pkg in "${pkgs[@]}"; do
@@ -299,7 +302,8 @@ for pkg in "${pkgs[@]}"; do
 done
 
 if [[ ${#missing_pkgs[@]} -gt 0 ]]; then
-    sudo apt-get install "${missing_pkgs[@]}"
+    sudo apt-get update
+    sudo apt-get install -y "${missing_pkgs[@]}"
 fi
 
 # Download the archive file
@@ -338,7 +342,13 @@ sudo install -m 0644 "$cwd/installer-record" "$install_dir/.gnu-installer"
 
 # Create soft links
 target=/usr/local/bin/pkg-config
-[[ ! -e $target || -L $target ]] || fail "Refusing to replace $target."
+if [[ -L $target ]]; then
+    old=$(readlink -- "$target")
+    [[ $old =~ ^/usr/local/programs/pkg-config-([0-9]+(\.[0-9]+)*|latest)/bin/pkg-config$ ]] ||
+        fail "Unrelated link at $target points to $old."
+elif [[ -e $target ]]; then
+    fail "Refusing to replace $target."
+fi
 sudo ln -sfnT -- "$install_dir/bin/pkg-config" "$target"
 
 # Prompt user to clean up files

@@ -6,14 +6,20 @@ TEMP=/tmp
 export TMPDIR TMP TEMP
 
 chrome_user_agent() {
-    local source_path lookup_path script_text
+    local source_path lookup_path script_text digest
+    if [[ $# == 0 && -n ${USER_AGENT:-} ]]; then
+        printf '%s\n' "$USER_AGENT"
+        return 0
+    fi
     source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
     lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
     if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
         bash "$lookup_path" "$@"
     else
-        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
-        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        script_text=$(curl -qfsS -m 2 -A "${USER_AGENT:-}" 'https://raw.githubusercontent.com/slyfox1186/script-repo/42a3a31f09da33b555ccbc35f238be18e65761c0/Bash/misc/user_agent_lookup.sh') || return 1
+        digest=$(sha256sum <<< "$script_text") || return 1
+        [[ ${digest%% *} == df9fd62a9ca321171fffc97a10f868cbdc6e93ec0473a89d056da5022b126e81 ]] ||
+            { echo 'Invalid User-Agent helper.' >&2; return 1; }
         bash -c "$script_text" user_agent_lookup.sh "$@"
     fi
 }
@@ -225,7 +231,7 @@ install_deps() {
     log "Installing dependencies..."
     if command -v apt-get &>/dev/null; then
         sudo apt update
-        sudo apt install autoconf-archive autogen automake autopoint autotools-dev binutils bison build-essential bzip2 ccache curl libtool libtool-bin lzip lzma-dev m4 nasm texinfo zlib1g-dev yasm
+        sudo apt install autoconf-archive autogen automake autopoint autotools-dev binutils bison build-essential bzip2 ccache curl libtool libtool-bin lzip xz-utils m4 nasm texinfo zlib1g-dev yasm
     elif command -v dnf &>/dev/null; then
         sudo dnf install autoconf-archive autogen automake autopoint autotools-dev binutils bison bzip2 ccache curl libtool libtool-ltdl-devel lzip lzma-devel m4 nasm texinfo xz yasm zlib-devel
     elif command -v pacman &>/dev/null; then
@@ -271,14 +277,28 @@ build_and_install() {
 
 # Create symlinks in a common bin directory
 create_symlinks() {
-    local file base_name target
+    local file base_name target old prior index
+    local -a sources=() targets=()
     log "Creating symlinks..."
     for file in "$install_prefix/${program_name}-${program_version}"/bin/*; do
         [[ -e "$file" || -L "$file" ]] || continue
         base_name=$(basename "$file" | sed 's/-[0-9].*$//') # Trim extra versioning if present
         target="/usr/local/bin/$base_name"
-        [[ ! -e $target || -L $target ]] || fail "Refusing to replace $target."
-        sudo ln -sfnT -- "$file" "$target"
+        if [[ -L $target ]]; then
+            old=$(readlink -- "$target")
+            [[ $old != "$file" ]] || continue
+            prior=${old%/bin/*}
+            [[ $prior =~ ^/usr/local/programs/autoconf-([0-9]+(\.[0-9]+)*|latest)$ &&
+               ( $old == "$prior/bin/$base_name" || $old == "$prior/bin/$base_name-${prior##*-}" ) ]] ||
+                fail "Unrelated link at $target points to $old."
+        elif [[ -e $target ]]; then
+            fail "Refusing to replace $target."
+        fi
+        sources+=("$file")
+        targets+=("$target")
+    done
+    for index in "${!sources[@]}"; do
+        sudo ln -sfnT -- "${sources[index]}" "${targets[index]}"
     done
 }
 

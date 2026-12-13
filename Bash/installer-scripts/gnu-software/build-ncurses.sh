@@ -6,14 +6,20 @@ TEMP=/tmp
 export TMPDIR TMP TEMP
 
 chrome_user_agent() {
-    local source_path lookup_path script_text
+    local source_path lookup_path script_text digest
+    if [[ $# == 0 && -n ${USER_AGENT:-} ]]; then
+        printf '%s\n' "$USER_AGENT"
+        return 0
+    fi
     source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
     lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
     if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
         bash "$lookup_path" "$@"
     else
-        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
-        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        script_text=$(curl -qfsS -m 2 -A "${USER_AGENT:-}" 'https://raw.githubusercontent.com/slyfox1186/script-repo/42a3a31f09da33b555ccbc35f238be18e65761c0/Bash/misc/user_agent_lookup.sh') || return 1
+        digest=$(sha256sum <<< "$script_text") || return 1
+        [[ ${digest%% *} == df9fd62a9ca321171fffc97a10f868cbdc6e93ec0473a89d056da5022b126e81 ]] ||
+            { echo 'Invalid User-Agent helper.' >&2; return 1; }
         bash -c "$script_text" user_agent_lookup.sh "$@"
     fi
 }
@@ -208,7 +214,7 @@ install_dependencies() {
     local -a pkgs=() missing_pkgs=()
     log "Installing dependencies..."
     pkgs=(autoconf autoconf-archive autogen automake binutils bison build-essential bzip2 ccache curl
-                libc6-dev libdmalloc-dev libintl-perl libpcre2-dev libpth-dev libtool libtool-bin
+                libc6-dev libintl-perl libpcre2-dev libtool libtool-bin
                 lzip liblzma-dev m4 nasm pkg-config texinfo zlib1g-dev yasm)
 
     for pkg in "${pkgs[@]}"; do
@@ -309,9 +315,10 @@ cd "$cwd/$archive_dir" || fail "Failed to change directory to $cwd/$archive_dir"
 cd build || fail "Failed to change directory to build"
 
 ../configure --prefix="$install_dir" \
+             --disable-ext-colors \
+             --with-xterm-kbs=DEL \
              --enable-pc-files \
              --with-cxx-shared \
-             --with-dmalloc \
              --with-pcre2 \
              --with-pkg-config="$(command -v pkg-config)" \
              --with-pthread \
@@ -322,10 +329,10 @@ if [ "$verbose" = true ]; then
     log "Building and installing ncurses..."
     make "-j$gnu_jobs" || fail "Failed to build ncurses"
 else
-    make "-j$gnu_jobs" >/dev/null 2>&1 || fail "Failed to build ncurses"
+    make "-j$gnu_jobs" >/dev/null || fail "Failed to build ncurses"
 fi
 
-sudo make install >/dev/null 2>&1 || fail "Failed to install ncurses"
+sudo make install >/dev/null || fail "Failed to install ncurses"
 printf '%s\n' 'build-ncurses.sh' > "$cwd/installer-record"
 sudo install -m 0644 "$cwd/installer-record" "$install_dir/.gnu-installer"
 
@@ -333,10 +340,23 @@ sudo install -m 0644 "$cwd/installer-record" "$install_dir/.gnu-installer"
 if [ "$verbose" = true ]; then
     log "Creating symlinks..."
 fi
+updates=()
 for file in "$install_dir"/bin/*; do
     [[ -e "$file" || -L "$file" ]] || continue
     target="/usr/local/bin/${file##*/}"
-    [[ ! -e $target || -L $target ]] || fail "Refusing to replace $target."
+    if [[ -L $target ]]; then
+        old=$(readlink -- "$target")
+        [[ $old != "$file" ]] || continue
+        prior=${old%/bin/*}
+        [[ $old == "$prior/bin/${file##*/}" && $prior =~ ^/usr/local/programs/ncurses-([0-9]+(\.[0-9]+)*|latest)$ ]] ||
+            fail "Unrelated link at $target points to $old."
+    elif [[ -e $target ]]; then
+        fail "Refusing to replace $target."
+    fi
+    updates+=("$file")
+done
+for file in "${updates[@]}"; do
+    target="/usr/local/bin/${file##*/}"
     sudo ln -sfnT -- "$file" "$target" || fail "Could not link $target."
 done
 

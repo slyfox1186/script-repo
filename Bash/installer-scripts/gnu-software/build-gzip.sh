@@ -6,14 +6,20 @@ TEMP=/tmp
 export TMPDIR TMP TEMP
 
 chrome_user_agent() {
-    local source_path lookup_path script_text
+    local source_path lookup_path script_text digest
+    if [[ $# == 0 && -n ${USER_AGENT:-} ]]; then
+        printf '%s\n' "$USER_AGENT"
+        return 0
+    fi
     source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
     lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
     if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
         bash "$lookup_path" "$@"
     else
-        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
-        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        script_text=$(curl -qfsS -m 2 -A "${USER_AGENT:-}" 'https://raw.githubusercontent.com/slyfox1186/script-repo/42a3a31f09da33b555ccbc35f238be18e65761c0/Bash/misc/user_agent_lookup.sh') || return 1
+        digest=$(sha256sum <<< "$script_text") || return 1
+        [[ ${digest%% *} == df9fd62a9ca321171fffc97a10f868cbdc6e93ec0473a89d056da5022b126e81 ]] ||
+            { echo 'Invalid User-Agent helper.' >&2; return 1; }
         bash -c "$script_text" user_agent_lookup.sh "$@"
     fi
 }
@@ -37,13 +43,6 @@ gnu_curl() {
     command curl -q --fail --location --show-error --retry 3 --retry-delay 2 \
         --connect-timeout 15 --max-time 600 --proto '=https' --proto-redir '=https' \
         --user-agent "$agent" "$@"
-}
-
-gnu_wget() {
-    local agent
-    agent=$(chrome_user_agent "${ua_options[@]}") || return 1
-    command wget --timeout=30 --tries=3 --https-only \
-        --user-agent="$agent" "$@"
 }
 
 print_usage() {
@@ -224,8 +223,8 @@ required_packages() {
     local -a missing_pkgs=() pkgs=()
     local pkg
     pkgs=(
-        autoconf automake build-essential bzip2 curl libc6-dev
-        libzstd-dev lzip lzma lzma-dev xz-utils zlib1g-dev zstd
+        autoconf automake build-essential bzip2 ca-certificates curl libc6-dev
+        libzstd-dev lzip lzma xz-utils zlib1g-dev zstd
     )
 
     for pkg in "${pkgs[@]}"; do
@@ -236,7 +235,7 @@ required_packages() {
 
     if [[ "${#missing_pkgs[@]}" -gt 0 ]]; then
         sudo apt update
-        sudo apt install "${missing_pkgs[@]}"
+        sudo apt install -y "${missing_pkgs[@]}"
     fi
 }
 
@@ -259,7 +258,7 @@ set_compiler_flags() {
 }
 
 download_archive() {
-    gnu_wget --show-progress -cqO "$cwd/$tar_file" "$archive_url" || fail "Failed to download archive with WGET. Line: $LINENO"
+    gnu_curl -o "$cwd/$tar_file" "$archive_url" || fail "Failed to download archive. Line: $LINENO"
 }
 
 extract_archive() {
@@ -354,6 +353,8 @@ main_menu() {
 
     [[ "$compiler" == gcc || "$compiler" == clang ]] || fail "Unsupported compiler: $compiler. Choose gcc or clang."
 
+    [[ -z $version || $version =~ ^[0-9]+(\.[0-9]+)+$ ]] || fail "Invalid version: $version"
+    required_packages
     if [[ -z "$version" ]]; then
         version=$(available_versions | sed -n '1p')
         log "No version specified, using default version: $version"
@@ -373,7 +374,6 @@ main_menu() {
 
     mkdir -p "$cwd/$archive_name/build"
 
-    required_packages
     set_compiler_flags
     download_archive
     extract_archive

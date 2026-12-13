@@ -6,14 +6,20 @@ TEMP=/tmp
 export TMPDIR TMP TEMP
 
 chrome_user_agent() {
-    local source_path lookup_path script_text
+    local source_path lookup_path script_text digest
+    if [[ $# == 0 && -n ${USER_AGENT:-} ]]; then
+        printf '%s\n' "$USER_AGENT"
+        return 0
+    fi
     source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
     lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
     if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
         bash "$lookup_path" "$@"
     else
-        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
-        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        script_text=$(curl -qfsS -m 2 -A "${USER_AGENT:-}" 'https://raw.githubusercontent.com/slyfox1186/script-repo/42a3a31f09da33b555ccbc35f238be18e65761c0/Bash/misc/user_agent_lookup.sh') || return 1
+        digest=$(sha256sum <<< "$script_text") || return 1
+        [[ ${digest%% *} == df9fd62a9ca321171fffc97a10f868cbdc6e93ec0473a89d056da5022b126e81 ]] ||
+            { echo 'Invalid User-Agent helper.' >&2; return 1; }
         bash -c "$script_text" user_agent_lookup.sh "$@"
     fi
 }
@@ -75,18 +81,17 @@ available_programs=(
 
 # Consolidated list of required packages for all programs
 MASTER_PKGS="ca-certificates wget pkg-config autoconf autoconf-archive automake build-essential bzip2 ccache curl libc6-dev"
-MASTER_PKGS+=" libintl-perl libtool lzip lzma lzma-dev m4 texinfo xz-utils zlib1g-dev"
+MASTER_PKGS+=" libintl-perl libtool lzip lzma m4 texinfo xz-utils zlib1g-dev"
 
 # Specific package lists for each program (excluding those already in MASTER_PKGS)
 BASH_PKGS="libacl1-dev libattr1-dev liblzma-dev libzstd-dev lzip lzop"
 GAWK_PKGS="libgmp-dev libmpfr-dev libreadline-dev libsigsegv-dev lzip"
 GREP_PKGS="libltdl-dev libsigsegv-dev"
 GZIP_PKGS="libzstd-dev zstd"
-MAKE_PKGS="libdmalloc-dev"
 NANO_PKGS="libncurses-dev"
 PKG_CONFIG_PKGS="libglib2.0-dev libpopt-dev patch"
 SED_PKGS="autopoint autotools-dev libaudit-dev librust-polling-dev valgrind"
-TAR_PKGS="libacl1-dev libattr1-dev libbz2-dev liblzma-dev libzstd-dev lzip lzop patch"
+TAR_PKGS="libacl1-dev libattr1-dev libbz2-dev liblzma-dev libzstd-dev lzip lzop patch zstd"
 PARALLEL_PKGS="autogen binutils bison lzip yasm"
 WGET_PKGS="libc-ares-dev libidn2-dev libpcre2-dev libpsl-dev libssl-dev libunistring-dev perl uuid-dev"
 WHICH_PKGS="curl gcc make tar"
@@ -332,8 +337,9 @@ remove_installs() {
     done
     refresh=false
     for dir in "${roots[@]}"; do
-        config="/etc/ld.so.conf.d/custom_libs.conf"
-        if [[ -f $config && ! -L $config ]]; then
+        for config in /etc/ld.so.conf.d/custom_{libs,make}.conf; do
+            [[ $config != */custom_make.conf || $dir == "$base/make-"* ]] || continue
+            [[ -f $config && ! -L $config ]] || continue
             changed=false
             lines=()
             while IFS= read -r line || [[ -n $line ]]; do
@@ -351,7 +357,7 @@ remove_installs() {
                 fi
                 refresh=true
             fi
-        fi
+        done
         "${admin[@]}" rm -rf -- "$dir"
         printf 'Removed %s\n' "$dir"
     done
@@ -425,9 +431,6 @@ required_packages() {
             gzip)
                 pkgs+=("$GZIP_PKGS")
                 ;;
-            make)
-                pkgs+=("$MAKE_PKGS")
-                ;;
             nano)
                 pkgs+=("$NANO_PKGS")
                 ;;
@@ -462,6 +465,7 @@ required_packages() {
         pkgs+=("$pkg")
     done
 
+    sudo apt update
     total="${#pkgs[@]}"
     for pkg in "${pkgs[@]}"; do
         current=$((current + 1))
@@ -477,8 +481,7 @@ required_packages() {
     log "Dependency scan complete: $total packages checked; ${#available_pkgs[@]} available for installation."
 
     if [[ "${#available_pkgs[@]}" -gt 0 ]]; then
-        log "Refreshing APT metadata and installing available build dependencies."
-        sudo apt update
+        log "Installing available build dependencies."
         sudo apt install -y "${available_pkgs[@]}"
     fi
 }
@@ -488,7 +491,11 @@ set_compiler_flags() {
     CXX="g++"
     CFLAGS="-O2 -pipe -march=native"
     CXXFLAGS="$CFLAGS"
-    LDFLAGS="-Wl,-rpath=$install_dir/lib"
+    if [[ $prog_name == make ]]; then
+        LDFLAGS=""
+    else
+        LDFLAGS="-Wl,-rpath=$install_dir/lib"
+    fi
     PATH="/usr/lib/ccache:$PATH"
     PKG_CONFIG_PATH="/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig:/usr/lib/pkgconfig:/usr/lib64/pkgconfig:/usr/lib/x86_64-linux-gnu/pkgconfig"
     export CC CXX CFLAGS CXXFLAGS LDFLAGS PATH PKG_CONFIG_PATH
@@ -557,7 +564,7 @@ configure_build() {
             ;;
         make)
             ./configure --prefix="$install_dir" --enable-option-checking=fatal --disable-nls \
-                        --enable-year2038 --with-dmalloc || fail "Failed to execute: configure. Line: $LINENO"
+                        --enable-year2038 || fail "Failed to execute: configure. Line: $LINENO"
             ;;
         nano)
             ./configure --prefix="$install_dir" --enable-utf8 || fail "Failed to execute: configure. Line: $LINENO"
@@ -574,7 +581,7 @@ configure_build() {
             apply_tar_libiconv_fix "$cwd/$archive_name"
             ./configure --prefix="$install_dir" --disable-nls --disable-gcc-warnings --with-bzip2="$(command -v bzip2)" \
                         --with-lzip="$(command -v lzip)" --with-lzma="$(command -v lzma)" --with-xz="$(command -v xz)" \
-                        --with-zstd="$(command -v zstd)" --with-lzop="$(command -v lzop)" --with-gzip="$(command -v gzip)" || fail "Failed to execute: configure. Line: $LINENO"
+                        --with-lzop="$(command -v lzop)" --with-gzip="$(command -v gzip)" || fail "Failed to execute: configure. Line: $LINENO"
             ;;
         wget)
             ./configure --prefix="$install_dir" --enable-option-checking=fatal --with-ssl=openssl \
@@ -666,7 +673,7 @@ build_program() {
     configure_build
     compile_and_install "$version"
     create_soft_links "$install_dir"
-    ld_linker_path
+    if [[ $prog_name != make ]]; then ld_linker_path; fi
     cd "$previous_dir" || fail "Failed to return to $previous_dir. Line: $LINENO"
     cleanup
 }

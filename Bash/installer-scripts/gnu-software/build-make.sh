@@ -6,14 +6,20 @@ TEMP=/tmp
 export TMPDIR TMP TEMP
 
 chrome_user_agent() {
-    local source_path lookup_path script_text
+    local source_path lookup_path script_text digest
+    if [[ $# == 0 && -n ${USER_AGENT:-} ]]; then
+        printf '%s\n' "$USER_AGENT"
+        return 0
+    fi
     source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
     lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
     if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
         bash "$lookup_path" "$@"
     else
-        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
-        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        script_text=$(curl -qfsS -m 2 -A "${USER_AGENT:-}" 'https://raw.githubusercontent.com/slyfox1186/script-repo/42a3a31f09da33b555ccbc35f238be18e65761c0/Bash/misc/user_agent_lookup.sh') || return 1
+        digest=$(sha256sum <<< "$script_text") || return 1
+        [[ ${digest%% *} == df9fd62a9ca321171fffc97a10f868cbdc6e93ec0473a89d056da5022b126e81 ]] ||
+            { echo 'Invalid User-Agent helper.' >&2; return 1; }
         bash -c "$script_text" user_agent_lookup.sh "$@"
     fi
 }
@@ -37,13 +43,6 @@ gnu_curl() {
     command curl -q --fail --location --show-error --retry 3 --retry-delay 2 \
         --connect-timeout 15 --max-time 600 --proto '=https' --proto-redir '=https' \
         --user-agent "$agent" "$@"
-}
-
-gnu_wget() {
-    local agent
-    agent=$(chrome_user_agent "${ua_options[@]}") || return 1
-    command wget --timeout=30 --tries=3 --https-only \
-        --user-agent="$agent" "$@"
 }
 
 show_usage() {
@@ -157,8 +156,8 @@ remove_installs() {
     done
     refresh=false
     for dir in "${roots[@]}"; do
-        config="/etc/ld.so.conf.d/custom_make.conf"
-        if [[ -f $config && ! -L $config ]]; then
+        for config in /etc/ld.so.conf.d/custom_{libs,make}.conf; do
+            [[ -f $config && ! -L $config ]] || continue
             changed=false
             lines=()
             while IFS= read -r line || [[ -n $line ]]; do
@@ -176,7 +175,7 @@ remove_installs() {
                 fi
                 refresh=true
             fi
-        fi
+        done
         "${admin[@]}" rm -rf -- "$dir"
         printf 'Removed %s\n' "$dir"
     done
@@ -245,8 +244,7 @@ required_packages() {
     local pkg
     log "Installing dependencies..."
     pkgs=(
-         autoconf automake build-essential gettext libdmalloc-dev
-         libintl-perl libsigsegv2 libtool lzip texinfo
+         autoconf automake build-essential ca-certificates curl gettext libintl-perl libtool lzip texinfo
     )
 
     for pkg in "${pkgs[@]}"; do
@@ -257,7 +255,7 @@ required_packages() {
 
     if [[ "${#missing_pkgs[@]}" -gt 0 ]]; then
         sudo apt update
-        sudo apt install "${missing_pkgs[@]}"
+        sudo apt install -y "${missing_pkgs[@]}"
     fi
 }
 
@@ -267,17 +265,15 @@ set_compiler_flags() {
     CFLAGS="-O2 -pipe -march=native"
     CXXFLAGS="$CFLAGS"
     CPPFLAGS="-D_FORTIFY_SOURCE=2"
-    LDFLAGS="-Wl,-rpath=$install_dir/lib64:$install_dir/lib"
-    PKG_CONFIG="$(command -v pkg-config)"
     PATH="/usr/lib/ccache:$PATH"
     PKG_CONFIG_PATH="/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig:/usr/local/share/pkgconfig:/usr/lib/pkgconfig:/usr/lib64/pkgconfig:/usr/share/pkgconfig"
     PKG_CONFIG_PATH+=":/usr/local/cuda/lib64/pkgconfig:/usr/local/cuda/lib/pkgconfig:/opt/cuda/lib64/pkgconfig:/opt/cuda/lib/pkgconfig"
     PKG_CONFIG_PATH+=":/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/lib/i386-linux-gnu/pkgconfig:/usr/lib/arm-linux-gnueabihf/pkgconfig:/usr/lib/aarch64-linux-gnu/pkgconfig"
-    export CC CXX CFLAGS CPPFLAGS CXXFLAGS LDFLAGS PATH PKG_CONFIG PKG_CONFIG_PATH
+    export CC CXX CFLAGS CPPFLAGS CXXFLAGS PATH PKG_CONFIG_PATH
 }
 
 download_archive() {
-    gnu_wget --show-progress -cqO "$cwd/$tar_file" "$archive_url" || fail "Failed to download archive with WGET. Line: $LINENO"
+    gnu_curl -o "$cwd/$tar_file" "$archive_url" || fail "Failed to download archive. Line: $LINENO"
 }
 
 extract_archive() {
@@ -288,8 +284,8 @@ configure_build() {
     cd "$cwd/$archive_name" || fail "Failed to cd into $cwd/$archive_name. Line: $LINENO"
 
     cd build || fail "Failed to cd into the build directory. Line: $LINENO"
-    ../configure --prefix="$install_dir" --disable-nls --enable-year2038 --with-dmalloc \
-             --with-libsigsegv-prefix=/usr --with-libiconv-prefix=/usr --with-libintl-prefix=/usr || (
+    ../configure --prefix="$install_dir" --disable-nls --enable-year2038 \
+             --with-libiconv-prefix=/usr --with-libintl-prefix=/usr || (
                 fail "Failed to execute: configure. Line: $LINENO"
             )
 }
@@ -302,11 +298,6 @@ install_build() {
     sudo make install || fail "Failed to execute: make install. Line: $LINENO"
     printf '%s\n' 'build-make.sh' > "$cwd/installer-record"
     sudo install -m 0644 "$cwd/installer-record" "$install_dir/.gnu-installer"
-}
-
-ld_linker_path() {
-    echo -e "$install_dir/lib64\\n$install_dir/lib" | sudo tee "/etc/ld.so.conf.d/custom_$prog_name.conf" >/dev/null
-    sudo ldconfig
 }
 
 create_soft_links() {
@@ -361,6 +352,7 @@ done
 main_menu() {
 
     prog_name="make"
+    required_packages
     version="${make_version:-}"
     if [[ -z "$version" ]]; then
         version=$(gnu_curl -fsS "https://ftp.gnu.org/gnu/$prog_name/" | grep -oP 'href="make-\K[0-9]+(\.[0-9]+)+(?=\.tar\.lz")' | sort -ruV | sed -n '1p')
@@ -377,7 +369,6 @@ main_menu() {
     archive_url="https://ftp.gnu.org/gnu/$prog_name/$archive_name.tar.lz"
     tar_file="$archive_name.tar.lz"
 
-    required_packages
     set_compiler_flags
     download_archive
     extract_archive
@@ -385,7 +376,6 @@ main_menu() {
     compile_build
     install_build
     create_soft_links "$install_dir"
-    ld_linker_path
     cleanup
     exit_function
 }

@@ -6,14 +6,20 @@ TEMP=/tmp
 export TMPDIR TMP TEMP
 
 chrome_user_agent() {
-    local source_path lookup_path script_text
+    local source_path lookup_path script_text digest
+    if [[ $# == 0 && -n ${USER_AGENT:-} ]]; then
+        printf '%s\n' "$USER_AGENT"
+        return 0
+    fi
     source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
     lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
     if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
         bash "$lookup_path" "$@"
     else
-        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
-        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        script_text=$(curl -qfsS -m 2 -A "${USER_AGENT:-}" 'https://raw.githubusercontent.com/slyfox1186/script-repo/42a3a31f09da33b555ccbc35f238be18e65761c0/Bash/misc/user_agent_lookup.sh') || return 1
+        digest=$(sha256sum <<< "$script_text") || return 1
+        [[ ${digest%% *} == df9fd62a9ca321171fffc97a10f868cbdc6e93ec0473a89d056da5022b126e81 ]] ||
+            { echo 'Invalid User-Agent helper.' >&2; return 1; }
         bash -c "$script_text" user_agent_lookup.sh "$@"
     fi
 }
@@ -57,8 +63,6 @@ ${heading}GNU TEXINFO INSTALLER${reset}
   ${heading}Usage${reset}  ${command}./build-texinfo.sh${reset} [OPTIONS]
 
 ${heading}OPTIONS${reset}
-  ${command}-d${reset}                 Disable dmalloc support.
-  ${command}-s${reset}                 Request shared libraries.
       ${command}--remove${reset}       Remove installed releases and links after confirmation.
   ${command}-h, --help${reset}         Show this menu and exit.
 
@@ -67,9 +71,8 @@ ${heading}BUILD SETTINGS${reset}
   Build files go in a private directory under ${value}/tmp${reset}.
   ${value}--linux${reset}  Use Linux Chrome. ${value}--refresh-ua${reset} forces a fresh lookup.
 
-${heading}EXAMPLES${reset}
-  ${command}./build-texinfo.sh${reset}     Install texinfo-7.3.
-  ${command}./build-texinfo.sh -d${reset}  Build without dmalloc.
+${heading}EXAMPLE${reset}
+  ${command}./build-texinfo.sh${reset}  Install texinfo-7.3.
 
 Run as a normal user. The installer uses sudo when needed.
 Install path   ${value}/usr/local/programs/texinfo-7.3${reset}
@@ -252,7 +255,7 @@ install_dependencies() {
     done
     if [[ ${#missing_pkgs[@]} -gt 0 ]]; then
         sudo apt-get update
-        sudo apt-get install "${missing_pkgs[@]}"
+        sudo apt-get install -y "${missing_pkgs[@]}"
     fi
 }
 
@@ -281,9 +284,7 @@ build_program() {
     ../configure --prefix="$install_dir" \
                  --disable-nls \
                  --enable-perl-xs \
-                 --enable-threads=posix \
-                 ${dmalloc_opt:+"$dmalloc_opt"} \
-                 ${shared_opt:+"$shared_opt"}
+                 --enable-threads=posix
     make "-j$gnu_jobs" || fail "Failed to execute: make -j$gnu_jobs. Line: ${LINENO}"
     if ! sudo make install; then
         fail "Failed to execute: sudo make install. Line: ${LINENO}"
@@ -348,8 +349,8 @@ while getopts ":hds-:" opt; do
         -) [[ $OPTARG == help ]] || { printf 'Unknown option: --%s\n' "$OPTARG" >&2; exit 2; }
            usage; exit 0 ;;
         h) usage; exit 0 ;;
-        d) dmalloc_opt="--without-dmalloc" ;;
-        s) shared_opt="--enable-shared" ;;
+        # Legacy callers already get both settings from Texinfo's defaults.
+        d|s) continue ;;
         \?) echo "Invalid option: -$OPTARG" >&2
             exit 1
             ;;
