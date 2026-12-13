@@ -98,7 +98,7 @@ NETWORK_ENV_VARS = _words(
     "CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR"
 )
 
-DEFAULT_PREFIX_ROOT = "/usr/local"
+DEFAULT_PREFIX_ROOT = "/usr/local/programs"
 DEFAULT_WORK_DIR = f"/tmp/install_gcc-{os.getuid()}"
 # Login PATH. The build PATH leaves out /usr/local so locally installed make, as, ld or ccache
 # cannot leak into the bootstrap.
@@ -344,7 +344,7 @@ class Style:
         self.unicode = unicode_ok
 
     def __call__(self, text: str, *styles: str) -> str:
-        if not self.enabled or not styles:
+        if not self.enabled or not styles or not text:
             return text
         codes = ";".join(self.CODES[s] for s in styles)
         return f"\033[{codes}m{text}\033[0m"
@@ -364,6 +364,12 @@ def _unicode_ok(stream: IO[str]) -> bool:
 
 S = Style(False, False)
 _ANSI_RE = re.compile(r"\033\[[0-9;]*m")
+# Every printed line sits on one grid: the body starts under the phase title, labels share one
+# column and values, messages and progress bars start in the next.
+GRID_INDENT = 5
+GRID_LABEL = 13
+GRID_VALUE = GRID_INDENT + GRID_LABEL
+BAR_WIDTH = 24
 
 
 def visible_len(text: str) -> int:
@@ -387,12 +393,17 @@ def _flow(text: str, width: int) -> list[str]:
     return lines
 
 
+def _cell(label: str, *styles: str) -> str:
+    """The label column of the grid."""
+    return " " * GRID_INDENT + S(label, *styles) + " " * max(1, GRID_LABEL - len(label))
+
+
 def _message(label: str, text: str, color: str, *, error: bool = False) -> None:
-    prefix = f"  {S(label, color, 'bold')}  "
-    indent = " " * (len(label) + 4)
-    lines = _flow(text, min(term_width(), 96) - len(indent))
+    lines = _flow(text, min(term_width(), 96) - GRID_VALUE)
     print(
-        prefix + ("\n" + indent).join(lines), file=sys.stderr if error else sys.stdout, flush=True
+        _cell(label, color, "bold") + ("\n" + " " * GRID_VALUE).join(lines),
+        file=sys.stderr if error else sys.stdout,
+        flush=True,
     )
 
 
@@ -414,21 +425,21 @@ def fail(text: str) -> None:
 
 def heading(title: str, color: str = "bcyan") -> None:
     out()
-    for line in _flow(title, min(term_width(), 96) - 2):
-        out("  " + S(line, "bold", color))
+    for line in _flow(title, min(term_width(), 96) - GRID_INDENT):
+        out(" " * GRID_INDENT + S(line, "bold", color))
 
 
-def report_row(label: str, value: str, col: int = 13) -> None:
-    width = min(term_width(), 96) - 4
+def report_row(label: str, value: str, col: int = GRID_LABEL) -> None:
+    width = min(term_width(), 96) - GRID_INDENT
     # Put wide paths on their own line when that keeps them intact.
     if len(label) + 2 > col or any(
         len(word) > width - col for word in _ANSI_RE.sub("", value).split()
     ):
-        out("    " + S(label, "bold"))
+        out(" " * GRID_INDENT + S(label, "bold"))
         label, col = "", 2
     for i, part in enumerate(_flow(value, width - col)):
         key = S(label, "bold") if i == 0 else ""
-        out("    " + key + " " * (col - visible_len(key)) + part)
+        out(" " * GRID_INDENT + key + " " * (col - visible_len(key)) + part)
 
 
 class Phases:
@@ -857,7 +868,7 @@ class _HelpAction(argparse.Action):
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
         fail(message)
-        print(f"  Run {SCRIPT_NAME} --help for usage.", file=sys.stderr, flush=True)
+        _message("Usage", f"Run {SCRIPT_NAME} --help for the options.", "bcyan", error=True)
         self.exit(2)
 
 
@@ -1030,9 +1041,13 @@ STAGE_NAMES = {
     "stageprofile": "Instrumented compiler",
     "stagetrain": "Profile training",
     "stagefeedback": "Optimized compiler",
+    "final": "Remaining libraries",
 }
 PROFILE_STAGES = ("stage1", "stageprofile", "stagetrain", "stagefeedback")
 BOOTSTRAP_STAGES = ("stage1", "stage2", "stage3")
+# After the last bootstrap stage make builds the libraries and tools that are compiled only once.
+# stage_current keeps naming the last stage, so the status line tracks this part itself.
+FINAL_STAGE = "final"
 
 
 def live_terminal() -> bool:
@@ -1040,25 +1055,45 @@ def live_terminal() -> bool:
 
 
 def progress_row(
-    label: str, percent: int | None, suffix: str = "", *, estimate: bool = False
+    label: str, percent: int | None, suffix: str = "", *, estimate: bool = False, state: str = ""
 ) -> str:
-    width = max(1, shutil.get_terminal_size((100, 24)).columns - 1)
-    value = "" if percent is None else f"{'~' if estimate else ''}{percent}%"
-    size = min(32, max(4, width - len(label) - max(22, 5 + len(value) + len(suffix))))
+    """
+    One grid row: label, bar, percentage, text. The text is plain; it is clipped to the
+    terminal before any color is added, so a row never wraps under the live redraw.
+
+    state is "pending" (not started), "failed", "minor" (a detail of the row above) or "".
+    """
+    width = max(GRID_VALUE + 6, shutil.get_terminal_size((100, 24)).columns - 1)
+    # Leave room for a time and the longest stage name on an 80-column terminal.
+    size = min(BAR_WIDTH, max(4, width - GRID_VALUE - 9 - 30))
+    fill, track = S.sym("━", "#"), S.sym("─", ".")
+    before, moving, after = 0, 0, size
     if percent is None:
         # Activity only. A moving segment makes no claim about time remaining.
         pos = int(time.monotonic() * 3) % (2 * (size - 3))
-        start = min(pos, 2 * (size - 3) - pos)
-        bar = "." * start + "###" + "." * (size - start - 3)
-    else:
-        filled = max(int(percent > 0), size * percent // 100)
-        bar = "#" * filled + "." * (size - filled)
-    text = f"  {label} [{bar}] {value:>5}  {suffix}".rstrip()
-    if len(text) > width:
-        text = f"{label.rstrip()} [{bar}] {value} {suffix}".rstrip()
-    if len(text) > width:
-        text = text[: width - 3].rstrip() + "..." if width > 12 else text[:width]
-    return text.replace(f"[{bar}]", S(f"[{bar}]", "bgreen" if percent == 100 else "bcyan"), 1)
+        before, moving = min(pos, 2 * (size - 3) - pos), 3
+        after = size - before - moving
+    elif state != "pending":
+        moving = max(int(percent > 0), size * percent // 100)
+        after = size - moving
+    done = percent == 100 and not state
+    color = "bred" if state == "failed" else "bgreen" if done else "bcyan"
+    bar = S(track * before, "dim") + S(fill * moving, color) + S(track * after, "dim")
+    if state == "failed":
+        bar = S(track * size, "bred")
+    shown = percent is not None and state in ("", "minor")
+    value = f"{'~' if estimate else ''}{percent}%" if shown else ""
+    room = width - GRID_VALUE - size - 9
+    if len(suffix) > room:
+        suffix = suffix[: max(0, room - 3)].rstrip() + "..." if room > 3 else ""
+    if state == "pending":
+        return _cell(label[: GRID_LABEL - 1], "dim") + bar + " " * 9 + S(suffix, "dim")
+    running = ("bold",) if done else ("bold", "bcyan")
+    label_style = {"failed": ("bold", "bred"), "minor": ("dim",)}.get(state, running)
+    value_style = ("bold", "bgreen") if done else ("bold",)
+    text = S(suffix, "bred") if state == "failed" else suffix
+    row = _cell(label[: GRID_LABEL - 1], *label_style) + bar + "  "
+    return (row + S(f"{value:>5}", *value_style) + "  " + text).rstrip()
 
 
 def show_progress(label: str, done: int, total: int, detail: str = "") -> None:
@@ -1128,8 +1163,11 @@ class Runner:
         check: bool = True,
         umask: int = -1,
         watch: re.Pattern[str] | None = None,
+        label: str = "",
     ) -> int:
+        """name is the log file's name; label is what the progress row shows."""
         self.watch_hit = False
+        label = label or name
         while True:
             self.counter += 1
             log_path = self.log_dir / f"{self.counter:02d}-{name}.log"
@@ -1142,7 +1180,7 @@ class Runner:
         resume_stage = current_stage(stage_file.parent) if stage_file else ""
         started = time.monotonic()
         if self.verbose:
-            heading(name)
+            heading(label)
             show_command(full)
         with open(log_path, "x", encoding="utf-8", errors="replace") as log:
             log.write(f"$ {shlex.join(full)}\n# cwd: {cwd or os.getcwd()}\n\n")
@@ -1185,6 +1223,7 @@ class Runner:
                 target=cmd[-1],
                 scratch=env.get("TMPDIR") if stage_file and env else None,
                 resume_stage=resume_stage,
+                label=label,
             )
             try:
                 status.tick()
@@ -1213,10 +1252,12 @@ class Runner:
                 warn(f"{name}: a leftover process still holds its output; the rest is not logged.")
         took = fmt_duration(time.monotonic() - started)
         if self.verbose:
-            mark = S("OK", "bgreen", "bold") if rc == 0 else S(f"Exit {rc}", "bred", "bold")
-            out(f"  {mark}  {name} ({took})")
+            if rc == 0:
+                ok(f"{label} ({took})")
+            else:
+                _message(f"Exit {rc}", f"{label} ({took})", "bred")
         elif not status.tty and rc == 0:
-            ok(f"{name} ({took})")
+            ok(f"{label} ({took})")
         if rc != 0 and check:
             hint = []
             if not self.verbose:
@@ -1227,7 +1268,7 @@ class Runner:
                 for line in diagnostics[:5] or lines[-5:]:
                     hint.append(line if len(line) <= 240 else line[:120] + " ... " + line[-115:])
             hint.append(f"Full log: {log_path}")
-            raise InstallerError(f"{name} failed (exit {rc}) after {took}.", "\n".join(hint))
+            raise InstallerError(f"{label} failed (exit {rc}) after {took}.", "\n".join(hint))
         return rc
 
 
@@ -1294,7 +1335,7 @@ class _Pump:
             text = S(text, "yellow")
         elif any(pattern.match(text) for pattern, _ in self.milestones):
             text = S(text, "bold", "bcyan")
-        out("    " + text)
+        out(" " * GRID_INDENT + text)
 
 
 def _terminate(proc: subprocess.Popen[bytes], own_group: bool) -> bool:
@@ -1407,17 +1448,26 @@ class _StatusLine:
         target: str,
         scratch: str | None = None,
         resume_stage: str = "",
+        label: str = "",
     ) -> None:
         self.name, self.started = name, started
+        self.label = label or name
         self.stage_file, self.events, self.quiet = stage_file, events, quiet
         self.tty = quiet and live_terminal()
         self.scratch = scratch
         self.last_plain = self.stage_started = started
-        self.stages = PROFILE_STAGES if target == "profiledbootstrap" else BOOTSTRAP_STAGES
+        stages = PROFILE_STAGES if target == "profiledbootstrap" else BOOTSTRAP_STAGES
+        self.stages = (*stages, FINAL_STAGE)
         self.resume_stage = resume_stage
         self.stage = ""
         self.completed: dict[str, str] = {}
-        self.previous = self.compiles = self.rows = 0
+        self.compiles = self.rows = 0
+        # Each stage compiles the compiler, links its programs, then compiles that stage's
+        # runtime libraries. The compile counts at the first and the last link divide the three
+        # steps, and the previous stage's counts are the reference for the estimates.
+        self.link_at: int | None = None
+        self.libs_at: int | None = None
+        self.prev_compile = self.prev_libs = 0
         self.links: set[str] = set()
         self.linked: set[str] = set()
         self.partials: dict[str, float] = {}
@@ -1426,7 +1476,8 @@ class _StatusLine:
         self.detail = ""
 
     def _change_stage(self, stage: str) -> None:
-        if stage not in self.stages or stage == self.stage:
+        # stage_current still names the last bootstrap stage during the final part.
+        if stage not in self.stages or stage == self.stage or self.stage == FINAL_STAGE:
             return
         now = time.monotonic()
         if self.stage:
@@ -1434,12 +1485,19 @@ class _StatusLine:
                 reused = self.stage in self.completed and not self.compiles and not self.linked
                 if not reused:
                     self.completed[self.stage] = fmt_duration(now - self.stage_started)
-                self.previous = self.compiles if self.stage != self.resume_stage else 0
+                # Only a stage watched from its first compile to its last is a reference.
+                watched = self.stage != self.resume_stage and None not in (
+                    self.link_at,
+                    self.libs_at,
+                )
+                self.prev_compile = (self.link_at or 0) if watched else 0
+                self.prev_libs = self.compiles - (self.libs_at or 0) if watched else 0
             else:
                 # make revisits earlier stages when resuming a bootstrap.
-                self.previous = 0
+                self.prev_compile = self.prev_libs = 0
                 self.completed.clear()
             self.compiles = 0
+            self.link_at = self.libs_at = None
             self.links.clear()
             self.linked.clear()
             self.partials.clear()
@@ -1463,6 +1521,14 @@ class _StatusLine:
                 if text.startswith("stage "):
                     key, _, text = text.partition(": ")
                     self._change_stage(key.replace(" ", ""))
+                elif (
+                    self.stage == self.stages[-2]
+                    and text.startswith("configuring ")
+                    and "build-machine" not in text
+                ):
+                    # The top-level Makefile names no stage for what it configures once the
+                    # bootstrap is over.
+                    self._change_stage(FINAL_STAGE)
                 if not self.tty or "FAILED" in text:
                     self.clear()
                     report_row(fmt_duration(time.monotonic() - self.started), text)
@@ -1471,10 +1537,13 @@ class _StatusLine:
                 self.compiles += 1
                 self.detail = f"Compiling {text}"
             elif kind == "link":
+                if self.link_at is None:
+                    self.link_at = self.compiles
                 self.links.add(text)
                 self.linked.discard(text)
                 self.partials.pop(text, None)
             elif kind == "linked":
+                self.libs_at = self.compiles
                 self.links.discard(text)
                 self.linked.add(text)
                 self.detail = f"Linked {text}"
@@ -1494,10 +1563,11 @@ class _StatusLine:
                 self._change_stage(self.stage_file.read_text(encoding="ascii").strip())
 
     def _link_counts(self, active: set[str]) -> tuple[int, int]:
-        if self.targets is None and self.stage_file:
+        resumed = self.stage == self.resume_stage
+        if not self.targets and self.stage_file and (active or self.linked or resumed):
             directory = self.stage_file.parent / "gcc"
             self.targets = compiler_links(directory)
-            if self.stage == self.resume_stage:
+            if resumed:
                 for name in self.targets - active:
                     program = directory / name
                     if owned_file(program) and os.access(program, os.X_OK):
@@ -1506,80 +1576,94 @@ class _StatusLine:
             return len(self.linked - active), 0
         return len((self.linked & self.targets) - active), len(self.targets)
 
+    def _counted(self, label: str, count: int, reference: int) -> str:
+        """A compile step: an estimate against the same step of the previous stage, if any."""
+        pct = min(99, count * 100 // reference) if reference else None
+        text = f"{count:,} files  {self.detail}".rstrip()
+        return progress_row(label, pct, text, estimate=True)
+
+    def _step_rows(
+        self, active: set[str], lto: dict[str, tuple[int, int]], spare: int
+    ) -> list[str]:
+        done, total = self._link_counts(active)
+        linking = bool(active) or (bool(self.linked) and done < total)
+        if not linking and not self.linked:
+            return [
+                self._counted("  Compile", self.compiles, self.prev_compile),
+                progress_row("  Link", 0, "Pending", state="pending"),
+                progress_row("  Libraries", 0, "Pending", state="pending"),
+            ]
+        # A resumed stage starts counting after its compiler was already built.
+        compiled = f"{self.link_at:,} files" if self.link_at else "Done in an earlier run"
+        rows = [progress_row("  Compile", 100, compiled)]
+        if not linking:
+            rows.append(progress_row("  Link", 100, f"{len(self.linked)} programs"))
+            count = self.compiles - (self.libs_at or 0)
+            return [*rows, self._counted("  Libraries", count, self.prev_libs)]
+        if total:
+            # GCC removes its temporary files before announcing the finished link.
+            for name, (n, size) in lto.items():
+                self.partials[name] = n / size
+            partial = sum(self.partials.get(name, 0) for name in active)
+            pct = min(99, int(100 * (done + partial) / total))
+            text = f"{done} of {total} programs"
+            rows.append(progress_row("  Link", pct, text, estimate=partial > 0))
+        else:
+            rows.append(progress_row("  Link", None, f"{done} programs finished"))
+        for name in sorted(lto)[: max(0, spare)]:
+            n, size = lto[name]
+            pct = min(99, n * 100 // size)
+            text = f"{n} of {size} parts"
+            rows.append(progress_row(f"  {name}", pct, text, estimate=True, state="minor"))
+        return [*rows, progress_row("  Libraries", 0, "Pending", state="pending")]
+
     def _lines(self, success: bool | None = None) -> list[str]:
         now = time.monotonic()
         elapsed = fmt_duration(now - self.started)
-        detail = self.detail
-        lto = lto_progress(self.scratch) if self.scratch and self.stage and success is None else {}
-        active = self.links.union(lto)
-        if active:
-            detail = "Linking " + ", ".join(sorted(active))
-        if self.compiles and (active or self.previous or self.linked):
-            detail += f"  {self.compiles:,} compile commands"
-        cols, height = shutil.get_terminal_size((100, 24))
-        rows = []
-        if self.stage:
-            for i, stage in enumerate(self.stages, 1):
-                if height < len(self.stages) + 3 and stage != self.stage:
-                    continue
-                label = f"{i} {STAGE_NAMES[stage]:<21}" if cols >= 54 else f"Stage {i}"
-                if stage == self.stage:
-                    took = fmt_duration(now - self.stage_started)
-                    if success:
-                        rows.append(progress_row(label, 100, took))
-                    elif success is False:
-                        rows.append(S(f"  {label} Failed  {took}"[: cols - 1], "bred"))
-                    elif active:
-                        done, total = self._link_counts(active)
-                        if total:
-                            # GCC removes its temporary files before announcing the finished link.
-                            for name, (n, size) in lto.items():
-                                self.partials[name] = n / size
-                            partial = sum(self.partials.get(name, 0) for name in active)
-                            pct = min(99, int(100 * (done + partial) / total))
-                            rows.append(
-                                progress_row(
-                                    label, pct, f"{done}/{total} links", estimate=partial > 0
-                                )
-                            )
-                        else:
-                            rows.append(f"  {label} Linking  {done} finished"[: cols - 1])
-                    elif self.previous and self.compiles and not self.linked:
-                        pct = min(99, self.compiles * 100 // self.previous)
-                        rows.append(progress_row(label, pct, "Compiling", estimate=True))
-                    else:
-                        if self.linked:
-                            status = f"{len(self.linked)} links finished"
-                        elif self.compiles:
-                            status = f"{self.compiles:,} compile commands"
-                        else:
-                            status = "Checking build"
-                        rows.append(f"  {label} {status}"[: cols - 1])
-                elif stage in self.completed:
-                    rows.append(progress_row(label, 100, self.completed[stage]))
-                elif success is None and height >= len(self.stages) + 3:
-                    earlier = i <= self.stages.index(self.stage)
-                    rows.append(progress_row(label, 0, "Skipped" if earlier else "Pending"))
-            stage_time = fmt_duration(now - self.stage_started)
-            timers = f"Stage {stage_time}  Run {elapsed}"
-            if len(detail) + len(timers) + 5 <= cols:
-                detail = f"{detail}  {timers}".strip()
-            else:
-                detail = f"{elapsed}  {detail}".rstrip()
-        else:
+        height = shutil.get_terminal_size((100, 24)).lines
+        if not self.stage:
             if success is False:
-                rows.append(S(f"  Failed  {self.name}  {elapsed}"[: cols - 1], "bred"))
-            else:
-                rows.append(progress_row(self.name, 100 if success else None, elapsed))
-        for name in sorted(lto)[: max(0, height - len(rows) - 2)]:
-            n, total = lto[name]
-            label = f"LTO {name}"[:22].ljust(23 if cols >= 54 else 12)
-            rows.append(
-                progress_row(label, min(99, n * 100 // total), f"{n}/{total}", estimate=True)
-            )
-        if detail and success is None and height > len(rows):
-            rows.append(("  " + detail)[: max(1, cols - 1)])
-        return rows
+                return [progress_row(self.label, 0, f"{elapsed}  Failed", state="failed")]
+            if success:
+                return [progress_row(self.label, 100, elapsed)]
+            detail = "Linking " + ", ".join(sorted(self.links)) if self.links else self.detail
+            if self.compiles:
+                detail = f"{self.compiles:,} files  {detail}"
+            return [progress_row(self.label, None, f"{elapsed}  {detail}".rstrip())]
+        lto = lto_progress(self.scratch) if self.scratch and success is None else {}
+        active = self.links.union(lto)
+        # A short terminal shows only the running stage, so the redraw never scrolls.
+        compact = height < len(self.stages) + 6
+        spare = height - 6 - (1 if compact else len(self.stages))
+        rows = []
+        for i, stage in enumerate(self.stages, 1):
+            label = "Final" if stage == FINAL_STAGE else f"Stage {i}"
+            name = STAGE_NAMES[stage]
+            if stage == self.stage:
+                took = fmt_duration(now - self.stage_started)
+                if success:
+                    rows.append(progress_row(label, 100, f"{took:<7}  {name}"))
+                elif success is False:
+                    rows.append(
+                        progress_row(label, 0, f"{took:<7}  {name}: failed", state="failed")
+                    )
+                elif stage == FINAL_STAGE:
+                    text = f"{took:<7}  {name}  {self.compiles:,} files  {self.detail}".rstrip()
+                    rows.append(progress_row(label, None, text))
+                else:
+                    rows.append(progress_row(label, None, f"{took:<7}  {name}"))
+                    rows += self._step_rows(active, lto, spare)
+            elif compact and success is None:
+                continue
+            elif stage in self.completed:
+                rows.append(progress_row(label, 100, f"{self.completed[stage]:<7}  {name}"))
+            elif success is None:
+                skipped = i <= self.stages.index(self.stage)
+                text = f"{'Skipped' if skipped else '':<7}  {name}"
+                rows.append(progress_row(label, 0, text, state="pending"))
+        if success is None:
+            rows.append(_cell("Elapsed", "bold") + elapsed)
+        return rows[: max(1, height - 1)]
 
     def tick(self) -> None:
         if not self.quiet:
@@ -1595,8 +1679,9 @@ class _StatusLine:
             self.last_plain = time.monotonic()
             elapsed = fmt_duration(self.last_plain - self.started)
             detail = "Linking " + ", ".join(sorted(self.links)) if self.links else self.detail
-            count = f"  {self.compiles:,} compile commands" if self.compiles else ""
-            report_row(elapsed, f"{self.name} {self.stage}  {detail}{count}".strip())
+            count = f"  {self.compiles:,} files" if self.compiles else ""
+            where = STAGE_NAMES.get(self.stage, self.label)
+            report_row(elapsed, f"{where}  {detail}{count}".strip())
 
     def finish(self, *, success: bool) -> None:
         if self.quiet:
@@ -1626,11 +1711,10 @@ def ask(prompt: str, default: str = "") -> str:
             "Pass the matching command-line option (see --help).",
         )
     suffix = f" [{S(default, 'bold')}]" if default else ""
-    question = f"  {S('?', 'bmagenta', 'bold')} {prompt}{suffix}: "
+    question = f"{_cell('Question', 'bmagenta', 'bold')}{prompt}{suffix}: "
     if visible_len(question) + 3 > min(term_width(), 96):
-        for line in _flow(prompt, min(term_width(), 96) - 4):
-            out("    " + line)
-        question = f"  {S('?', 'bmagenta', 'bold')} Answer{suffix}: "
+        _message("Question", prompt, "bmagenta")
+        question = _cell("Answer", "bmagenta", "bold") + (f"{suffix.strip()}: " if default else "")
     try:
         answer = input(question).strip()
     except EOFError as exc:
@@ -1640,7 +1724,7 @@ def ask(prompt: str, default: str = "") -> str:
 
 def confirm(prompt: str, *, default: bool, assume_yes: bool = False) -> bool:
     if assume_yes:
-        info(f"{prompt} {S('yes (--yes)', 'dim')}")
+        _message("Question", f"{prompt} {S('yes (--yes)', 'dim')}", "bmagenta")
         return True
     if not interactive():
         raise InstallerError(
@@ -1648,10 +1732,6 @@ def confirm(prompt: str, *, default: bool, assume_yes: bool = False) -> bool:
             "Re-run with --yes to accept, or run it in a terminal.",
         )
     choices = "Y/n" if default else "y/N"
-    if len(prompt) + len(choices) + 12 > min(term_width(), 96):
-        for line in _flow(prompt, min(term_width(), 96) - 4):
-            out("    " + line)
-        prompt = "Proceed?"
     while True:
         answer = ask(f"{prompt} ({choices})").lower()
         if not answer:
@@ -2266,7 +2346,7 @@ def download(urls: Sequence[str], dest: Path, label: str) -> None:
                 os.chmod(tmp, 0o666 & ~_umask())
                 os.replace(tmp, dest)
                 if live_terminal():
-                    out(progress_row(label, 100, fmt_bytes(fh_size)))
+                    out(progress_row("Download", 100, f"{label}  {fmt_bytes(fh_size)}"))
                 else:
                     ok(f"{label} downloaded ({fmt_bytes(fh_size)})")
                 return
@@ -2314,7 +2394,8 @@ def _stream(resp: Any, fh: IO[bytes], total: int, label: str) -> None:
             done += len(chunk)
             if live_terminal():
                 rate = done / max(time.monotonic() - started, 1e-6)
-                show_progress(label, done, total, f"{fmt_bytes(done)}  {fmt_bytes(rate)}/s")
+                detail = f"{label}  {fmt_bytes(done)}  {fmt_bytes(rate)}/s"
+                show_progress("Download", done, total, detail)
             elif total and done * 100 >= total * next_report and done < total:
                 info(f"{label}  {done * 100 // total}% of {fmt_bytes(total)}")
                 next_report = (done * 100 // total // 25 + 1) * 25
@@ -2542,7 +2623,7 @@ def check_tar_members(tarball: Path, root: str) -> int:
             for member in tar:
                 count += 1
                 if count % 256 == 1:
-                    show_progress("Checking archive", raw.tell(), total, f"{count:,} entries")
+                    show_progress("Checking", raw.tell(), total, f"{count:,} archive entries")
                 name = member.name.rstrip("/")
                 parts = Path(name).parts
                 if name.startswith("/") or ".." in parts or not parts or parts[0] != root:
@@ -3643,7 +3724,9 @@ def report_kernel_and_cuda(major: int) -> None:
     kcc = kernel_cc_name()
     kmajor = kernel_compiler_major()
     if kcc and kcc not in ("gcc", "cc"):
-        report_row("Kernel", f"DKMS uses {kcc}")
+        report_row(
+            "Kernel", f"Kernel modules (DKMS) keep using {kcc}. This choice does not affect them."
+        )
     elif kmajor is not None and kmajor != major:
         warn(
             f"Kernel built with GCC {kmajor}. If DKMS fails with GCC {major}, "
@@ -3674,7 +3757,7 @@ def report_resolution(title: str, expected: str) -> None:
         warn("Your shell PATH has no gcc.")
         return
     if os.path.realpath(shell) == resolved:
-        report_row("Refresh", "hash -r or open a new terminal")
+        report_row("This shell", "Run hash -r or open a new terminal so it picks up the change.")
         return
     # ccache has its own executable path. Compare the actual compiler it invokes.
     cache = shutil.which("ccache", path=BUILD_PATH)
@@ -3689,7 +3772,7 @@ def report_resolution(title: str, expected: str) -> None:
             and os.path.isabs(actual)
         ):
             if os.path.realpath(backend) == os.path.realpath(actual):
-                report_row("Shell", "Same compiler via ccache")
+                report_row("This shell", "Runs gcc through ccache, which uses this same compiler.")
                 return
             report_row("ccache", actual)
             warn("ccache uses a different compiler. Check PATH and CCACHE_COMPILER.")
@@ -3725,44 +3808,47 @@ def _compiler_choices(
             marks.append(S("No " + ", ".join(missing), "yellow"))
         rows.append((cand, " / ".join(marks) or "Available"))
 
-    heading("Default compiler")
+    pad = " " * GRID_INDENT
+    report_row(
+        "About",
+        "The default compiler is what the commands gcc, g++, cc and gfortran run. Choosing one "
+        f"points the links in {ALT_BIN_DIR} at it. The OS compiler in {os.path.dirname(HOST_CC)} "
+        "is never changed.",
+    )
     out()
     if rows:
         version_w = max(7, max(len(c.version) for c, _ in rows)) + 2
         status_w = max(6, max(visible_len(m) for _, m in rows)) + 2
-        wide = 7 + version_w + status_w + max(len(c.gcc) for c, _ in rows) <= width
-        header = "       " + "GCC".ljust(version_w) + "Status"
+        indent = GRID_INDENT + 4
+        wide = indent + version_w + status_w + max(len(c.gcc) for c, _ in rows) <= width
+        header = " " * indent + "GCC".ljust(version_w) + "Status"
         if wide:
-            header += " " * (status_w - 6) + "Executable"
+            header += " " * (status_w - 6) + "Location"
         out(S(header, "bold"))
         for idx, (cand, status) in enumerate(rows, 1):
-            key = S(f"{idx:>2})", "bold", "bcyan")
-            line = f"  {key}  " + S(cand.version.ljust(version_w), "bold")
+            key = S(f"{idx:<4}", "bold", "bcyan")
+            line = pad + key + S(cand.version.ljust(version_w), "bold")
             if wide:
-                pad = " " * (status_w - visible_len(status))
-                out(line + status + pad + cand.gcc)
+                out(line + status + " " * (status_w - visible_len(status)) + cand.gcc)
                 continue
             if visible_len(line + status) > width:
-                status = ("\n" + " " * (7 + version_w)).join(status.split(" / "))
+                status = ("\n" + " " * (indent + version_w)).join(status.split(" / "))
             out(line + status)
             path = cand.gcc
-            if len(path) > width - 7 and sum(c.version == cand.version for c, _ in rows) == 1:
+            if len(path) > width - indent and sum(c.version == cand.version for c, _ in rows) == 1:
                 path = ".../" + "/".join(Path(path).parts[-3:])
-            for part in _wrap(path, width - 7):
-                out("       " + S(part, "dim"))
+            for part in _wrap(path, width - indent):
+                out(" " * indent + S(part, "dim"))
     else:
-        out("  No selectable GCC versions found.")
+        out(pad + "No selectable GCC versions found.")
+    if blocked:
+        warn("Switching is blocked by an unmanaged gcc link.")
+    else:
+        out(pad + S("R   ", "bold", "bcyan") + "Restore the OS compiler as the default")
+    out(pad + S("K   ", "bold", "bcyan") + "Keep the current default and change nothing")
     if unavailable:
         out()
-        for part in _wrap("Missing g++    " + ", ".join(unavailable), width - 2):
-            out("  " + S(part, "yellow"))
-    out()
-    if blocked:
-        for part in _wrap("Switching is blocked by an unmanaged gcc link.", width - 2):
-            out("  " + S(part, "yellow"))
-    else:
-        out("   " + S("R)", "bold", "bcyan") + "  Restore the OS default")
-    out("   " + S("K)", "bold", "bcyan") + "  Keep the current compiler")
+        report_row("Unavailable", ", ".join(unavailable) + ": no C++ compiler (g++) installed.")
     out()
     return {str(i): cand for i, (cand, _) in enumerate(rows, 1)}
 
@@ -3771,6 +3857,11 @@ def _confirm_link_transfer(
     legacy: Candidate, selected: Candidate | None, links: dict[str, str], bin_dir: str
 ) -> bool:
     heading("One-time setup for update-alternatives")
+    report_row(
+        "About",
+        f"build-gcc.sh made direct links in {bin_dir} for GCC {legacy.version}. "
+        "update-alternatives takes them over so the default can be switched and restored.",
+    )
     if selected is None:
         report_row("Default", "Restore the OS compiler")
         report_row("Remove", f"{len(links)} overrides in {bin_dir}")
@@ -3787,7 +3878,7 @@ def _confirm_link_transfer(
             report_row("Remove", ", ".join(sorted(removed)))
     report_row("Unchanged", "Versioned commands")
     out()
-    return confirm("Apply these changes?", default=False)
+    return confirm("Let update-alternatives take over these links?", default=False)
 
 
 def switch_menu(prefix_roots: Sequence[str], highlight: Sequence[str] = ()) -> None:
@@ -3804,12 +3895,12 @@ def switch_menu(prefix_roots: Sequence[str], highlight: Sequence[str] = ()) -> N
     fresh = {os.path.realpath(h) for h in highlight}
     selectable = _compiler_choices(candidates, current, fresh, blocked)
     while True:
-        answer = ask("Choose", "K").strip().upper()
+        answer = ask("Enter a number, R or K", "K").strip().upper()
         if answer == "K":
             info("Default compiler unchanged.")
             return
         if answer != "R" and answer not in selectable:
-            warn("Choose one of the listed options.")
+            warn("Enter one of the numbers in the list, R or K.")
             continue
         if blocked:
             raise InstallerError(f"Cannot change the default while {chosen} is unmanaged.")
@@ -3820,22 +3911,19 @@ def switch_menu(prefix_roots: Sequence[str], highlight: Sequence[str] = ()) -> N
             switcher.apply(legacy, adopting=links)
             if selectable.get(answer) is legacy:
                 report_resolution("Compiler links transferred", legacy.gcc)
-                out()
                 return
         if answer == "R":
             removed = switcher.remove()
             report_resolution("OS default restored" if removed else "OS default unchanged", HOST_CC)
-            out()
             return
         cand = selectable[answer]
         switcher.apply(cand)
         report_resolution("Default compiler selected", cand.gcc)
         missing = [t for t, s in ALT_SLAVES if s != "gcc" and s not in cand.tools]
         if missing:
-            report_row("Not linked", ", ".join(missing))
+            report_row("Not linked", ", ".join(missing) + ": this compiler does not provide them.")
         report_kernel_and_cuda(parse_version(cand.version)[0])
-        report_row("Restore", f"{SCRIPT_NAME} --switch-only, then R")
-        out()
+        report_row("Undo", f"Run {SCRIPT_NAME} --switch-only and choose R.")
         return
 
 
@@ -3845,12 +3933,12 @@ def switch_menu(prefix_roots: Sequence[str], highlight: Sequence[str] = ()) -> N
 def show_command(args: Sequence[str]) -> None:
     """Keep shell arguments intact when wrapping a command for the terminal."""
     width = min(term_width(), 100) - 2
-    line = "    "
+    line = " " * GRID_INDENT
     for arg in args:
         word = shlex.quote(arg)
         if line.strip() and len(line) + len(word) + 1 > width:
             out(S(line + " \\", "bgreen"))
-            line = "      "
+            line = " " * (GRID_INDENT + 2)
         if line.strip():
             line += " "
         # Close and reopen quoted words across continuations without adding spaces.
@@ -4044,14 +4132,16 @@ def as_installer_error(exc: Exception) -> InstallerError:
 def _report_error(exc: InstallerError) -> None:
     fail(str(exc))
     if exc.hint:
-        for line in _flow(exc.hint, min(term_width(), 96) - 4):
-            print(f"    {line}", file=sys.stderr, flush=True)
+        for line in _flow(exc.hint, min(term_width(), 96) - GRID_VALUE):
+            print(" " * GRID_VALUE + line, file=sys.stderr, flush=True)
 
 
 def run_install(args: argparse.Namespace) -> int:
     phases = Phases()
     prefix_root = Path(args.prefix_root)
-    if not prefix_root.is_absolute() or not SAFE_PATH_RE.match(str(prefix_root)):
+    # A ".." would let the staged copy of the prefix leave the staging folder.
+    plain = SAFE_PATH_RE.match(str(prefix_root)) and ".." not in prefix_root.parts
+    if not prefix_root.is_absolute() or not plain:
         raise UsageError(
             f"--prefix-root must be an absolute path of plain characters: {prefix_root}"
         )
@@ -4090,13 +4180,24 @@ def run_install(args: argparse.Namespace) -> int:
     clean_as_you_go = False
     if batch and todo and not args.dry_run:
         names = ", ".join(vstr(v) for v in todo)
-        question = f"Build and install {len(todo)} releases one after another ({names})?"
+        report_row(
+            "About",
+            f"GCC {names} are built, installed and verified one after another. A release that "
+            "fails is reported and the others still run.",
+        )
+        question = f"Build and install these {len(todo)} releases?"
         if not confirm(question, default=True, assume_yes=args.yes):
             info("Cancelled before building.")
             return 0
         if not args.keep_cache and interactive():
+            report_row(
+                "Build files",
+                "Each release leaves its unpacked source and compiled objects behind. They take "
+                "a lot of disk space and only save time if you reinstall that exact release. "
+                "Tarballs and logs are kept either way.",
+            )
             clean_as_you_go = confirm(
-                "Delete source and build trees after each verified install? Logs stay.",
+                "Delete them after each verified install?",
                 default=True,
             )
 
@@ -4181,12 +4282,9 @@ def _after_install(
     cleanup: bool,
 ) -> None:
     """Once per run: shell warnings, the default compiler, versioned commands, cleanup."""
-    notes = shell_environment_notes(installed[-1].prefix, dict(os.environ))
-    if notes:
-        heading("Shell environment", "byellow")
-        for note in notes:
-            warn(note)
-    phases.start("Compiler commands")
+    for note in shell_environment_notes(installed[-1].prefix, dict(os.environ)):
+        warn(note)
+    phases.start("Default compiler")
     # The compilers are installed and verified; a failure here is reported and the remaining steps
     # still run.
     try:
@@ -4207,24 +4305,31 @@ def _after_install(
 
 
 def _offer_versioned_commands(args: argparse.Namespace, installed: Sequence[Outcome]) -> None:
-    example = f"gcc-{installed[-1].version}"
+    def listed(links: Sequence[str]) -> str:
+        more = f" and {len(links) - 3} more" if len(links) > 3 else ""
+        return ", ".join(os.path.basename(link) for link in links[:3]) + more
+
+    last = installed[-1]
+    if not args.versioned_commands and not interactive():
+        report_row(
+            "Versioned", f"Skipped gcc-{last.version} and related links. Use --versioned-commands."
+        )
+        return
+    heading("Versioned commands")
     if not args.versioned_commands:
-        if not interactive():
-            report_row(
-                "Versioned", f"Skipped {example} and related links. Use --versioned-commands."
-            )
-            return
-        if not confirm(
-            f"Add commands like {example} to {ALT_BIN_DIR}? The default stays the same.",
-            default=True,
-        ):
+        planned = [link for link, _ in versioned_command_links(last.prefix, last.version)]
+        report_row(
+            "About",
+            "Extra command names that always run one exact release, whichever compiler is the "
+            f"default: {listed(planned)}.",
+        )
+        report_row("Location", f"Links in {ALT_BIN_DIR}. The default compiler does not change.")
+        if not confirm("Add these commands?", default=True):
             return
     for o in installed:
         links = add_versioned_commands(o.prefix, o.version)
         if links:
-            names = ", ".join(os.path.basename(link) for link in links[:3])
-            more = f" and {len(links) - 3} more" if len(links) > 3 else ""
-            ok(f"GCC {o.version}: {names}{more} in {ALT_BIN_DIR}")
+            ok(f"GCC {o.version}: {listed(links)} in {ALT_BIN_DIR}")
             report_row("Link target", f"{o.prefix}/bin/")
 
 
@@ -4325,6 +4430,11 @@ def _occupied_prefix(prefix: Path, state: dict[str, Any] | None) -> None:
         )
     if state and state.get("state") in ("installing", "unverified"):
         warn(f"{prefix} holds an incomplete installation from an earlier run of this script.")
+        report_row(
+            "About",
+            "That run stopped while copying files there, or its checks failed, so the folder is "
+            "not a usable compiler. Deleting it lets this run install a complete one.",
+        )
         if interactive() and confirm(
             f"Delete {prefix} so it can be installed again?", default=False
         ):
@@ -4451,6 +4561,7 @@ class Session:
             if self.own_keeper:
                 self.keeper.stop()
         _summary(
+            self.phases,
             self.ver,
             self.prefix,
             self.timings,
@@ -4515,6 +4626,12 @@ class Session:
         if self.args.dry_run:
             info("Dry run. Package installation skipped.")
             return
+        report_row(
+            "About",
+            "Required packages are needed to compile GCC. Optional ones enable extra compiler "
+            f"features, and the build continues without them. {pkgs.manager} installs them "
+            "through sudo.",
+        )
         question = f"Install them with {pkgs.manager} now?"
         if not confirm(question, default=True, assume_yes=self.args.yes):
             if missing:
@@ -4522,7 +4639,7 @@ class Session:
             return
         self.keeper.start(f"installing packages with {pkgs.manager}")
         if self.distro.family == "debian" and self.runner.run(
-            "apt-update", [*APT, "update"], privileged_cmd=True, check=False
+            "apt-update", [*APT, "update"], privileged_cmd=True, check=False, label="apt update"
         ):
             warn("apt update reported errors (often an unrelated repository). Continuing.")
         if missing:
@@ -4544,7 +4661,7 @@ class Session:
         # Success is checked by querying afterwards, since zypper and dnf can exit nonzero over
         # unrelated repository trouble.
         for name, cmd in package_install_commands(self.distro.family, packages):
-            self.runner.run(name, cmd, privileged_cmd=True, check=False)
+            self.runner.run(name, cmd, privileged_cmd=True, check=False, label="Packages")
 
     def verify(self) -> None:
         self.phases.start("Verifying the signature")
@@ -4650,6 +4767,14 @@ class Session:
         _preflight_space(self.installer, self.prefix, resources, self.args.yes)
         if self.prefix.exists():
             _occupied_prefix(self.prefix, prefix_state(self.prefix))
+        if not self.confirmed and not self.args.yes:
+            report_row(
+                "About",
+                f"Compiles GCC {self.ver} from source with {resources.jobs} parallel jobs. The "
+                "CPU stays fully loaded for anything from under an hour to several hours. "
+                f"Nothing is written to {self.prefix} until the build has finished. Ctrl-C "
+                "stops it, and the same command resumes it later.",
+            )
         question = f"Build and install GCC {self.ver} now?"
         if not self.confirmed and not confirm(question, default=True, assume_yes=self.args.yes):
             return False
@@ -4711,13 +4836,16 @@ class Session:
                 "cannot tell. Starting over is the safe choice."
             )
         out()
-        out("   " + S("R)", "bold", "bcyan") + "  Resume the build")
-        out("   " + S("S)", "bold", "bcyan") + "  Delete the build and start over")
-        out("   " + S("C)", "bold", "bcyan") + "  Cancel")
+        for choice, effect in (
+            ("R Resume", "Continue where it stopped. Finished stages are reused."),
+            ("S Start over", "Delete the build folder and compile everything again."),
+            ("C Cancel", "Change nothing and exit."),
+        ):
+            out(_cell(choice, "bold", "bcyan") + effect)
         out()
         default = "R" if prior.clean else "S"
         while True:
-            answer = ask("Choose", default).strip().lower()
+            answer = ask("Enter R, S or C", default).strip().lower()
             if answer in ("r", "resume"):
                 return "resume"
             if answer in ("s", "start over"):
@@ -4758,6 +4886,7 @@ class Session:
                 [CONFIG_SHELL, str(self.src / "configure"), *plan.configure_args],
                 env=env,
                 cwd=self.build,
+                label="Configure",
             )
             self._mark_build("configured")
 
@@ -4768,7 +4897,7 @@ class Session:
         self.phases.start(f"{verb} ({plan.make_target}, -j{plan.jobs})")
         report_row("Logs", str(self.logs))
         if not self.args.verbose:
-            report_row("Progress", "~ marks estimates from compile counts or partial LTO links.")
+            report_row("Progress", "~ marks an estimate from the previous stage or partial links.")
         self._mark_build("building", stage=current_stage(self.build))
         try:
             # Only count LTO partitions from this build.
@@ -4820,6 +4949,7 @@ class Session:
                     stage_file=self.build / "stage_current",
                     milestones=BUILD_MILESTONES,
                     watch=OOM_RE,
+                    label="Build",
                 )
                 return
             except InstallerError:
@@ -4843,6 +4973,7 @@ class Session:
                 cwd=self.build,
                 milestones=CHECK_MILESTONES,
                 check=False,
+                label="Tests",
             )
         self.tests = parse_test_summaries(self.build)
         _report_tests(self.tests)
@@ -4857,7 +4988,11 @@ class Session:
                 self.manifest["tests"]["report"] = str(report)
         self.save_manifest()
         bad = self.tests.counts.get("unexpected failures", 0)
-        if not (self.tests.ran and bad):
+        if not self.tests.ran:
+            # --run-tests asks for results before installing, and there are none to judge by.
+            question = "The test suite produced no results. Install anyway?"
+            return confirm(question, default=False, assume_yes=self.args.yes)
+        if not bad:
             return True
         info(
             "GCC releases normally show some unexpected failures; compare the report with the "
@@ -4907,6 +5042,7 @@ class Session:
                 env=env,
                 cwd=self.build,
                 umask=0o022,
+                label="Staging",
             )
             if "objc" in self.languages:
                 # libobjc's install-strip rule is empty, so it is installed with its plain install
@@ -4917,6 +5053,7 @@ class Session:
                     env=env,
                     cwd=self.build,
                     umask=0o022,
+                    label="libobjc",
                 )
             staged = self.stage / self.prefix.relative_to("/")
             if not (staged / "bin" / "gcc").is_file():
@@ -4928,6 +5065,7 @@ class Session:
                 "install",
                 ["cp", "-av", "--no-preserve=ownership", "--", f"{staged}/.", str(self.prefix)],
                 privileged_cmd=True,
+                label="Copying",
             )
             remove_owned_tree(self.stage, self.installer, STAGE_MARKER)
             specs, libdir, libdir32 = install_specs(self.prefix, self.installer, self.args.multilib)
@@ -4957,7 +5095,7 @@ class Session:
         count = sum(c.passed for c in checks)
         skipped = sum(c.detail.startswith("not run") for c in checks)
         if count == len(checks):
-            ok(f"Compiler checks passed: {count - skipped}.")
+            ok(f"All {count - skipped} compiler checks passed.")
         else:
             fail(f"{len(checks) - count} of {len(checks)} compiler checks failed.")
         for check in checks:
@@ -5028,6 +5166,12 @@ def _preflight_space(installer: Path, prefix: Path, res: Resources, assume_yes: 
         short.append(f"only {fmt_bytes(res.mem_available)} of memory available")
     for line in short:
         warn(line)
+    if short:
+        report_row(
+            "About",
+            "The build may stop partway when disk or memory runs out. It can be resumed after "
+            "space is freed.",
+        )
     if short and not confirm(
         "Resources look tight. Continue anyway?", default=False, assume_yes=assume_yes
     ):
@@ -5049,6 +5193,7 @@ def _report_tests(tests: TestSummary) -> None:
 
 
 def _summary(
+    phases: Phases,
     ver: str,
     prefix: Path,
     timings: dict[str, float],
@@ -5057,7 +5202,7 @@ def _summary(
     *,
     verbose: bool = False,
 ) -> None:
-    heading(f"GCC {ver} installed and verified", "bgreen")
+    phases.start(f"GCC {ver} installed and verified")
     report_row("Compiler", str(prefix / "bin" / "gcc"))
     report_row("Time", fmt_duration(sum(timings.values())))
     if tests.ran:
@@ -5106,9 +5251,15 @@ def _offer_cleanup(args: argparse.Namespace, installed: Sequence[Outcome]) -> No
     if not trees:
         return
     size = sum(_du(t) for t in trees)
-    question = f"Delete source and build trees ({fmt_bytes(size)})? Logs stay."
-    if not confirm(question, default=True):
-        report_row("Build files", dirs)
+    heading("Build files")
+    report_row("Folder", dirs)
+    report_row("Size", f"{fmt_bytes(size)} of unpacked source and compiled objects")
+    report_row(
+        "About",
+        "GCC is installed and runs without them. They only save time if you reinstall this "
+        "exact release. The downloaded tarball and the logs are kept.",
+    )
+    if not confirm("Delete the build files?", default=True):
         return
     for o in installed:
         _delete_trees(o)
@@ -5200,6 +5351,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             check_os(read_os_release())
             if not interactive():
                 raise InstallerError("--switch-only needs an interactive terminal.")
+            Phases().start("Default compiler")
             switch_menu([args.prefix_root])
             return 0
         return run_install(args)
