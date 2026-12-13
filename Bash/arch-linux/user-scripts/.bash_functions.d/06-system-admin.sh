@@ -128,6 +128,8 @@ wtemp() (
     local cpu gpu board board_other drives seen dimm index name fan power load whole tenth extra
     local bold dim red yellow green cyan reset eol rule cell
     local cpu_whole cpu_id threads shared core group speed tty_state
+    local logfile log_interval interval_us log_us micro stamp next_draw next_log pause
+    local body entry day code fault
     local -a filled=() hollow=() cpu_core=() core_group=() group_first=() group_span=()
     local -a core_khz=() speeds=() placed=()
     local -A peak=() core_of=() group_of=()
@@ -143,26 +145,51 @@ wtemp() (
         fi
     fi
 
+    # micros SECONDS leaves that many microseconds in $micro, and fails unless SECONDS is
+    # a whole or decimal number above zero.
+    micros() {
+        local whole part
+        [[ $1 =~ ^([0-9]+\.?[0-9]*|\.[0-9]+)$ ]] || return 1
+        whole=${1%%.*} part=''
+        if [[ $1 == *.* ]]; then
+            part=${1#*.}
+        fi
+        part=${part}000000
+        micro=$(( 10#${whole:-0} * 1000000 + 10#${part:0:6} ))
+        (( micro > 0 ))
+    }
+
+    # logfile and log_interval stay unset until their option is given, so an option with
+    # an empty value is told apart from an option that was never used.
     interval=2
-    case ${1:-} in
-        -h|--help)
-            cat <<HELP
+    while (( $# )); do
+        case $1 in
+            -h|--help)
+                cat <<HELP
 ${bold}wtemp${reset}  Live temperatures and CPU core speeds for this PC
 
 ${cyan}USAGE${reset}
-  ${green}wtemp${reset} [${green}-u${reset} ${yellow}SECONDS${reset}]
+  ${green}wtemp${reset} [${green}-u${reset} ${yellow}SECONDS${reset}] [${green}-l${reset} ${yellow}PATH${reset} [${green}-L${reset} ${yellow}SECONDS${reset}]]
 
 ${cyan}OPTIONS${reset}
-  ${green}-u${reset}, ${green}--update-interval${reset} ${yellow}SECONDS${reset}   Seconds between updates, as a whole or
-                                  decimal number above zero. Default 2.
-                                  Also written --update-interval=SECONDS.
+  ${green}-u${reset}, ${green}--update-interval${reset} ${yellow}SECONDS${reset}   Seconds between screen updates, as a whole
+                                  or decimal number above zero. Default 2.
+  ${green}-l${reset}, ${green}--logfile${reset} ${yellow}PATH${reset}              Add every update to this file as plain
+                                  text while the screen carries on as
+                                  usual. PATH is relative or full.
+  ${green}-L${reset}, ${green}--log-interval${reset} ${yellow}SECONDS${reset}      Seconds between log entries, on a clock of
+                                  their own. Needs -l. Without it the log
+                                  follows the screen updates.
   ${green}-h${reset}, ${green}--help${reset}                      Show this help.
 
+  ${dim}A long option is also written --name=VALUE.${reset}
+
 ${cyan}EXAMPLES${reset}
-  ${green}wtemp${reset}            Update every 2 seconds
-  ${green}wtemp -u${reset} ${yellow}0.5${reset}     Update twice a second
-  ${green}wtemp -u${reset} ${yellow}10${reset}      Update every 10 seconds
-  ${green}wtemp${reset} | cat      Print one snapshot as plain text, then exit
+  ${green}wtemp${reset}                         Update every 2 seconds
+  ${green}wtemp -u${reset} ${yellow}0.5${reset}                  Update twice a second
+  ${green}wtemp -l${reset} ${yellow}temps.log${reset}            Also log every update to ./temps.log
+  ${green}wtemp -u${reset} ${yellow}1${reset} ${green}-l${reset} ${yellow}~/t.log${reset} ${green}-L${reset} ${yellow}60${reset}   Update each second, log once a minute
+  ${green}wtemp${reset} | cat                   Print one snapshot as plain text, then exit
 
 ${cyan}KEYS${reset}
   ${bold}q${reset}  ${bold}Esc${reset}  ${bold}Ctrl+C${reset}   Quit and return to the prompt
@@ -192,20 +219,66 @@ ${cyan}COLORS${reset}
   Drives                 ${yellow}55°C${reset}        ${red}70°C${reset}
 
   NO_COLOR=1 turns the colors off.
+
+${cyan}LOG FILE${reset}
+  Each entry is the dashboard as plain text under a line with the date
+  and time. Entries go on the end of the file and nothing is erased.
+  The foot of the screen names the file while wtemp is logging.
 HELP
-            return ;;
-        '') ;;
-        -u|--update-interval)
-            interval=${2:-} ;;
-        --update-interval=*)
-            interval=${1#*=} ;;
-        *)
-            printf 'wtemp: unknown argument: %s. Try wtemp --help\n' "$1" >&2
-            return 2 ;;
-    esac
-    if [[ ! $interval =~ ^([0-9]+\.?[0-9]*|\.[0-9]+)$ || $interval =~ ^[0.]+$ ]]; then
+                return ;;
+            -u|--update-interval)
+                interval=${2:-}
+                shift ;;
+            --update-interval=*)
+                interval=${1#*=} ;;
+            -l|--logfile)
+                logfile=${2:-}
+                shift ;;
+            --logfile=*)
+                logfile=${1#*=} ;;
+            -L|--log-interval)
+                log_interval=${2:-}
+                shift ;;
+            --log-interval=*)
+                log_interval=${1#*=} ;;
+            *)
+                printf 'wtemp: unknown argument: %s. Try wtemp --help\n' "$1" >&2
+                return 2 ;;
+        esac
+        shift
+    done
+
+    if ! micros "$interval"; then
         printf 'wtemp: the update interval must be a number of seconds above zero. Try wtemp --help\n' >&2
         return 2
+    fi
+    interval_us=$micro log_us=$micro
+    if [[ -v logfile && -z $logfile ]]; then
+        printf 'wtemp: --logfile needs a file path. Try wtemp --help\n' >&2
+        return 2
+    fi
+    logfile=${logfile:-}
+    if [[ -v log_interval ]]; then
+        if ! micros "$log_interval"; then
+            printf 'wtemp: the log interval must be a number of seconds above zero. Try wtemp --help\n' >&2
+            return 2
+        fi
+        log_us=$micro
+        if [[ -z $logfile ]]; then
+            printf 'wtemp: --log-interval needs --logfile. Try wtemp --help\n' >&2
+            return 2
+        fi
+    else
+        log_interval=$interval
+    fi
+    if [[ -n $logfile ]]; then
+        if [[ $logfile != /* ]]; then
+            logfile=$PWD/$logfile
+        fi
+        if ! { : >> "$logfile"; } 2>/dev/null; then
+            printf 'wtemp: cannot write to the log file %s\n' "$logfile" >&2
+            return 1
+        fi
     fi
 
     # Built by appending so the bars stay correct in a non-UTF-8 locale, where slicing a
@@ -271,14 +344,21 @@ HELP
         cpu_core[cpu_id]=${core_of[$threads]}
     done
 
+    # A failed log write is reported from here, after the dashboard screen has been left.
+    fault='' tty_state=''
+    trap '
+        if (( live )); then printf "\e[?25h\e[?1049l"; fi
+        if [[ -n $tty_state ]]; then stty "$tty_state"; fi
+        if [[ -n $fault ]]; then printf "wtemp: %s\n" "$fault" >&2; fi
+    ' EXIT
     if (( live )); then
         # Ctrl+C ends the key read below before it can turn echo and line editing back on,
         # so the EXIT trap puts back the terminal settings saved here.
         tty_state=$(stty -g 2>/dev/null)
-        trap 'printf "\e[?25h\e[?1049l"; if [[ -n $tty_state ]]; then stty "$tty_state"; fi' EXIT
         trap 'exit 130' INT TERM
         printf '\e[?1049h\e[?25l'
     fi
+    next_draw=0 next_log=0
 
     while true; do
         cpu='' cpu_whole='' gpu='' board='' board_other='' drives='' seen=' ' dimm=0
@@ -418,10 +498,7 @@ HELP
             drives+=$line
         fi
 
-        printf -v now '%(%H:%M:%S)T' -1
-        printf -v frame ' %s%-38s%s %s%37s%s%s\n %s%s%s%s\n' \
-            "$bold$cyan" "TEMPERATURES  ${HOSTNAME:-}" "$reset" "$dim" "$now   every ${interval}s" "$reset" "$eol" \
-            "$dim" "$rule" "$reset" "$eol"
+        body=''
         for name in CPU GPU MOTHERBOARD DRIVES; do
             case $name in
                 CPU) line=$cpu$cpu_whole ;;
@@ -432,21 +509,64 @@ HELP
             if [[ -z $line ]]; then
                 printf -v line '   %sno sensor found%s%s\n' "$dim" "$reset" "$eol"
             fi
-            frame+="$eol"$'\n'" $bold$name$reset$eol"$'\n'"$line"
+            body+="$eol"$'\n'" $bold$name$reset$eol"$'\n'"$line"
         done
 
+        # The screen and the log each have their own due time, in microseconds.
+        stamp=${EPOCHREALTIME//[^0-9]/}
+        if [[ -n $logfile ]] && (( stamp >= next_log )); then
+            printf -v day '%(%Y-%m-%d %H:%M:%S)T' -1
+            printf -v entry ' %-38s %37s\n %s\n%s' "TEMPERATURES  ${HOSTNAME:-}" "$day" "$rule" "$body"
+            for code in "$bold" "$dim" "$red" "$yellow" "$green" "$cyan" "$reset" "$eol"; do
+                if [[ -n $code ]]; then
+                    entry=${entry//"$code"/}
+                fi
+            done
+            if ! { printf '%s\n' "$entry" >> "$logfile"; } 2>/dev/null; then
+                fault="cannot write to the log file $logfile"
+                exit 1
+            fi
+            next_log=$(( next_log + log_us ))
+            if (( next_log <= stamp )); then
+                next_log=$(( stamp + log_us ))
+            fi
+        fi
+
+        printf -v now '%(%H:%M:%S)T' -1
+        printf -v frame ' %s%-38s%s %s%37s%s%s\n %s%s%s%s\n%s' \
+            "$bold$cyan" "TEMPERATURES  ${HOSTNAME:-}" "$reset" "$dim" "$now   every ${interval}s" "$reset" "$eol" \
+            "$dim" "$rule" "$reset" "$eol" "$body"
         if (( ! live )); then
             printf '%s' "$frame"
             return
         fi
-        frame+="$eol"$'\n'" $dim$rule$reset$eol"$'\n'
-        frame+=" ${green}█${reset} normal   ${yellow}█${reset} warm   ${red}█${reset} hot"
-        frame+="   ${dim}q, Esc or Ctrl+C quits${reset}$eol"
-        printf '\e[H%s\e[J' "$frame"
+        if (( stamp >= next_draw )); then
+            frame+="$eol"$'\n'" $dim$rule$reset$eol"$'\n'
+            frame+=" ${green}█${reset} normal   ${yellow}█${reset} warm   ${red}█${reset} hot"
+            frame+="   ${dim}q, Esc or Ctrl+C quits${reset}$eol"
+            if [[ -n $logfile ]]; then
+                frame+=$'\n'" ${dim}log every ${log_interval}s  $logfile${reset}$eol"
+            fi
+            printf '\e[H%s\e[J' "$frame"
+            next_draw=$(( next_draw + interval_us ))
+            if (( next_draw <= stamp )); then
+                next_draw=$(( stamp + interval_us ))
+            fi
+        fi
+
+        pause=$(( next_draw - stamp ))
+        if [[ -n $logfile ]] && (( next_log - stamp < pause )); then
+            pause=$(( next_log - stamp ))
+        fi
+        # A wait of zero would make read return at once without taking a key.
+        if (( pause < 10000 )); then
+            pause=10000
+        fi
+        printf -v pause '%d.%06d' "$(( pause / 1000000 ))" "$(( pause % 1000000 ))"
 
         if [[ -t 0 ]]; then
             key=''
-            IFS= read -rsn1 -t "$interval" key
+            IFS= read -rsn1 -t "$pause" key
             if [[ $key == $'\e' ]]; then
                 # Arrow keys and the scroll wheel send Esc with more bytes behind it, and
                 # only an Esc on its own may quit.
@@ -460,7 +580,7 @@ HELP
                 return
             fi
         else
-            sleep "$interval"
+            sleep "$pause"
         fi
     done
 )
