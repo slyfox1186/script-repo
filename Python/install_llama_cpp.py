@@ -1404,7 +1404,7 @@ def check_managed_cmake_args(extra_args: Sequence[str]) -> None:
 
 def online_command(args: argparse.Namespace) -> str:
     """The online run that fills the caches this offline run needs."""
-    command = [sys.argv[0] or "llama_cpp_installer.py"]
+    command = [sys.argv[0] or "install_llama_cpp.py"]
     if args.beta is not None:
         command += ["--beta", str(args.beta)]
     elif args.ref_tag is not None:
