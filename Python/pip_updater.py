@@ -9026,7 +9026,7 @@ def parse_args():
         "-y",
         "--yes",
         action="store_true",
-        help="Skip the final confirmation (with --all or --packages)",
+        help="Skip update and repair prompts. Selected updates in qwen already skip the install prompt",
     )
     how.add_argument(
         "--refresh",
@@ -9347,9 +9347,8 @@ def print_dry_run_result(env_name, args, selected, plan, baseline=None):
         )
         announce(
             "INFO",
-            f"A real run lets Conda move {names} first (confirmed like any other "
-            "change), then plans the pip updates again and shows them before "
-            "applying.",
+            f"A real run lets Conda move {names} first, then plans the pip "
+            "updates again and shows them before applying.",
         )
     if repair_pending:
         announce(
@@ -9429,7 +9428,10 @@ def print_dry_run_result(env_name, args, selected, plan, baseline=None):
             "\n    " + paint(build_apply_command(env_name, args, selected), "command")
         )
         print("\n  Afterward, start the application or run its tests.")
-    print("\nThe updater will recheck everything and ask before installing.")
+    if env_name == "qwen" and selected:
+        print("\nThe updater will recheck and install these updates without asking.")
+    else:
+        print("\nThe updater will recheck everything and ask before installing.")
     print(
         "\n"
         + paint(
@@ -9905,13 +9907,12 @@ def _conda_only(plan):
 
 
 def _plan_and_apply(target, selected, live_packages, baseline):
-    """Resolve, confirm, and apply; return True to choose another environment.
+    """
+    Resolve and apply updates. Return True to choose another environment.
 
     ``live_packages`` is the outdated list when it is fresh from this run,
-    otherwise None and it is rescanned first.  A plan that is only a Conda
-    move is confirmed and applied first, then pip is planned again from the
-    environment Conda left; a move that repeats without clearing the
-    conflict stops the run.
+    otherwise None and it is rescanned first. After a Conda move, pip updates
+    are planned again. A repeated move stops the run.
     """
     args = target.args
     print_step("3/3", "Building and checking the exact update plan...")
@@ -9929,7 +9930,13 @@ def _plan_and_apply(target, selected, live_packages, baseline):
     while True:
         if not plan:
             return _nothing_to_update(target, waiting, all_held=bool(selected or hold))
-        if _conda_only(plan):
+        conda_only = _conda_only(plan)
+        # The selector already confirms a choice. Standalone repairs have no selection.
+        confirm = not selected or (
+            target.env_name != "qwen"
+            and (conda_only or args.all or bool(args.packages))
+        )
+        if conda_only:
             announce("OK", "Conda can move the package pip packages cap.")
             print_resolved_plan(plan, show_details=args.details)
             if args.dry_run:
@@ -9940,10 +9947,10 @@ def _plan_and_apply(target, selected, live_packages, baseline):
                     "Conda made this move already and the conflict is still "
                     "reported; no further change was made."
                 )
-            if not args.yes and not _confirmed(target.env_name):
+            if confirm and not args.yes and not _confirmed(target.env_name):
                 print(paint("Cancelled. No packages were changed.", "warn"))
                 return _another_environment_wanted(target)
-            if _apply_with_holds(target, selected, plan, hold, confirm=True) is None:
+            if _apply_with_holds(target, selected, plan, hold, confirm=confirm) is None:
                 return _another_environment_wanted(target)
             moved.add(signature)
             _report_success(target, plan, baseline)
@@ -9992,15 +9999,12 @@ def _plan_and_apply(target, selected, live_packages, baseline):
     if args.dry_run:
         print_dry_run_result(target.env_name, args, selected, plan, baseline)
         return _another_environment_wanted(target)
-    # Choosing GO in the selector is the confirmation; --all/--packages and a
-    # repair-only pass with nothing selected reach this point without one.
-    unconfirmed = args.all or args.packages or not selected
-    if unconfirmed and not args.yes and not _confirmed(target.env_name):
+    if confirm and not args.yes and not _confirmed(target.env_name):
         print(paint("Cancelled. No packages were changed.", "warn"))
         return _another_environment_wanted(target)
 
     applied = _apply_with_holds(
-        target, selected, plan, hold, confirm=unconfirmed, offers=live_packages
+        target, selected, plan, hold, confirm=confirm, offers=live_packages
     )
     if applied is None:
         return _another_environment_wanted(target)
