@@ -400,13 +400,34 @@ STATUS_ROLES = {
 }
 
 
-def announce(tag, *parts):
-    """
-    Print a message led by its colored ``[TAG]``.
+BODY = " " * (max(map(len, STATUS_ROLES)) + 3)
+DETAIL = BODY + "  "
 
-    Flushed at once, since it interleaves with child output and live rows.
-    """
-    print(paint(f"[{tag}]", STATUS_ROLES[tag]), *parts, flush=True)
+
+def _text_width():
+    return max(40, min(100, shutil.get_terminal_size((100, 24)).columns - 1))
+
+
+def _wrap(text, indent=BODY, continuation=None):
+    """Wrap plain text before adding color, keeping package names and paths intact."""
+    wrap = functools.partial(
+        textwrap.fill,
+        width=_text_width(),
+        initial_indent=indent,
+        subsequent_indent=continuation or indent,
+        break_on_hyphens=False,
+        break_long_words=False,
+    )
+    return "\n".join(wrap(line) for line in text.split("\n"))
+
+
+def _tag(tag, role=None):
+    return paint(f"[{tag}]".ljust(len(BODY)), role or STATUS_ROLES[tag])
+
+
+def announce(tag, *parts):
+    """Flush messages immediately between live progress rows."""
+    print(_tag(tag) + _wrap(" ".join(map(str, parts))).removeprefix(BODY), flush=True)
 
 
 def print_banner(title, role="heading"):
@@ -438,31 +459,15 @@ def print_section(title):
     print("\n" + paint(title, "heading"))
 
 
-def print_labeled(label, text, *, role="note"):
-    """
-    Print ``label text`` indented, wrapped to the terminal width.
-
-    Wrapping runs on the plain text, so the label's styling cannot distort the
-    measured line lengths.
-    """
-    width = max(40, min(100, shutil.get_terminal_size((100, 24)).columns - 1))
-    lines = textwrap.wrap(
-        f"{label} {text}".rstrip(),
-        width=width,
-        initial_indent="        ",
-        subsequent_indent=" "
-        * (len(label) + 11 if label.startswith("  With ") and len(label) + 30 <= width else 12),
-        break_on_hyphens=False,
-        break_long_words=False,
-    )
-    if label:
-        lines[0] = lines[0].replace(label, paint(label, role), 1)
-    print("\n".join(lines))
+def print_labeled(label, text, *, role="note", indent=BODY):
+    """Keep wrapped values under the label's first line."""
+    lines = _wrap(f"{label} {text}".rstrip(), indent, indent + "  ")
+    print(lines.replace(label, paint(label, role), 1) if label else lines)
 
 
 def print_step(position, text):
     """Print a numbered stage of the run, such as ``[2/3]``."""
-    print("  " + paint(f"[{position}]", "step"), paint(text, "strong"), flush=True)
+    print(_tag(position, "step") + paint(_wrap(text).removeprefix(BODY), "strong"), flush=True)
 
 
 _PROGRESS_BAR = re.compile(r"\[([#>!-]{8,})\]")
@@ -722,7 +727,8 @@ class LiveDisplay:
         self._painted = [len(line) for line in lines]
         self.last_rows = lines
         if isinstance(self.stream, _LoggedStream) and time.monotonic() - self.last_snapshot >= 10:
-            self.stream.record(" | ".join(line.strip() for line in lines))
+            for line in lines:
+                self.stream.record(line)
             self.last_snapshot = time.monotonic()
 
     def log(self, text):
@@ -737,7 +743,8 @@ class LiveDisplay:
         """Move below drawn rows so later output starts on a clean line."""
         if self._painted:
             if isinstance(self.stream, _LoggedStream):
-                self.stream.record(" | ".join(line.strip() for line in self.last_rows))
+                for line in self.last_rows:
+                    self.stream.record(line)
             self.terminal.write("\n")
             self.terminal.flush()
 
@@ -862,8 +869,8 @@ class _Dashboard:
         raise NotImplementedError
 
     def _log_line(self):
-        """Return the dashboard as one line, for output that is not a terminal."""
-        return "  " + " | ".join(row.strip() for row in self.terminal_lines(10_000))
+        """Keep dashboard rows separate in redirected output."""
+        return "\n".join(_wrap(line.strip()) for line in self.terminal_lines(10_000))
 
     def _paint(self):
         self.display.draw(self.terminal_lines(self.display.width()))
@@ -885,6 +892,16 @@ class _Dashboard:
             self.display.log(self._log_line())
 
 
+def _timed_result(title, result, seconds):
+    role = {"done": "ok", "solved": "ok", "stopped": "warn", "no solution": "warn"}.get(result, "info")
+    space = _text_width() - len(BODY) - len(seconds) - 4
+    if len(title) + len(result) > space:
+        return _wrap(title) + "\n" + paint(_wrap(f"{result} | {seconds}", DETAIL), role)
+    status = result.ljust(min(7, space - len(title)))
+    title_width = min(51, space - len(status))
+    return f"{BODY}{title:<{title_width}} " + paint(status, role) + paint(f" | {seconds}", "muted")
+
+
 class _FileProgress(_Dashboard):
     """Keep the elapsed time visible even while one large wheel is being read."""
 
@@ -892,13 +909,14 @@ class _FileProgress(_Dashboard):
 
     def terminal_lines(self, max_width):
         elapsed = format_elapsed(self.pacer.elapsed())
-        line = f"  {truncate_label(self.title, max_width - 10)}: {elapsed}"
-        if self.current:
-            line += " | " + self.current
-        figures = self.sampler.figures()
-        if figures:
-            line += " | " + " | ".join(figures)
-        return [truncate_label(line, max_width)]
+        room = max_width - len(BODY) - len(elapsed) - 3
+        label = truncate_label(self.title, room)
+        if self.current and len(label) + 7 < room:
+            label += " | " + truncate_label(self.current, room - len(label) - 3)
+        for figure in self.sampler.figures():
+            if len(label) + len(figure) + 3 <= room:
+                label += " | " + figure
+        return [f"{BODY}{label} | {elapsed}"]
 
     @contextlib.contextmanager
     def track(self, title):
@@ -922,15 +940,14 @@ class _FileProgress(_Dashboard):
             stop.set()
             if worker.ident is not None:
                 worker.join()
-            if self.display.interactive:
-                result = paint("done", "ok") if finished else paint("stopped", "warn")
-                self.display.log(f"  {title}: {result}  {format_elapsed(self.pacer.elapsed())}")
+            result = "done" if finished else "stopped"
+            self.display.log(_timed_result(title, result, format_elapsed(self.pacer.elapsed())))
 
 
 class ResolverProgress(_Dashboard):
     """Track metadata loads separately from the open-ended dependency search."""
 
-    WIDTH = 16
+    WIDTH = 20
     SILENCE_SHOWN = 10
 
     def __init__(self, selected, stream=None):
@@ -955,7 +972,7 @@ class ResolverProgress(_Dashboard):
     def end_step(self, result):
         """Log the completed step once, then clear it from the live dashboard."""
         seconds = format_elapsed(time.monotonic() - self._step[1])
-        self.display.log(f"  {self.step}: {result} ({seconds})")
+        self.display.log(_timed_result(self.step, result, seconds))
         self._step = ("", time.monotonic())
         if self.display.interactive:
             self._paint()
@@ -977,12 +994,12 @@ class ResolverProgress(_Dashboard):
         return "#" * filled + "-" * (self.WIDTH - filled)
 
     def _log_line(self):
-        rows = [row.strip() for row in self.terminal_lines(10_000)]
+        rows = self.terminal_lines(10_000)
         if self.graph.backtracking and self.phase in RESOLVER_PHASE_ACTIVITY:
             # These phases' activity text hides the count the log must keep.
             count = count_label(len(self.graph.backtracking), "package")
-            rows.insert(-1, f"backtracking {count}")
-        return "  " + " | ".join(rows)
+            rows.insert(-1, f"{BODY}Backtracking {count}")
+        return "\n".join(_wrap(row.strip()) for row in rows)
 
     def _resolver_activity(self):
         activity = RESOLVER_PHASE_ACTIVITY.get(self.phase)
@@ -998,23 +1015,23 @@ class ResolverProgress(_Dashboard):
         """Build a compact dashboard whose three rows fit the terminal."""
         graph = self.graph
         loaded = len(graph.loaded)
-        line1 = f"  Selected metadata [{self._selected_bar()}] {loaded}/{self.total} loaded"
+        line1 = f"{BODY}Selected metadata [{self._selected_bar()}] {loaded}/{self.total} loaded"
         if len(line1) > max_width:
-            line1 = f"  Selected [{self._selected_bar()}] {loaded}/{self.total}"
+            line1 = f"{BODY}Selected metadata: {loaded}/{self.total} loaded"
 
         graph_prefix = (
-            f"  Dependency graph: {count_label(len(graph.packages), 'package')}, "
+            f"{BODY}Dependency graph: {count_label(len(graph.packages), 'package')}, "
             f"{count_label(len(graph.candidates), 'candidate')} | current: "
         )
         if len(graph_prefix) + 1 > max_width:
-            graph_prefix = f"  Graph {len(graph.packages)}/{len(graph.candidates)} | current: "
+            graph_prefix = f"{BODY}Graph {len(graph.packages)}/{len(graph.candidates)} | current: "
         current = graph.current or "waiting for pip"
         line2 = graph_prefix + truncate_label(current, max_width - len(graph_prefix))
 
         activity = self._resolver_activity()
         if self.step:
             activity = f"{self.step} · {activity}"
-        head = f"  Resolver: {activity}"
+        head = f"{BODY}Resolver: {activity}"
         tail = [*self.sampler.figures(), format_elapsed(self.pacer.elapsed())]
         silent = time.monotonic() - self.graph.last_line_at
         if silent >= self.SILENCE_SHOWN:
@@ -1076,10 +1093,24 @@ class CountedProgress:
         raise NotImplementedError
 
     def _meter_line(self):
-        """Return the counted prefix; zero-total fill follows the subclass."""
-        filled = round(20 * self.done / self.total) if self.total else self.EMPTY_METER_FILL
-        meter = "#" * filled + "-" * (20 - filled)
-        return f"  {self.title} [{meter}] {self.done}/{self.total}"
+        """Shrink the bar before dropping transfer details or elapsed time."""
+        counts = f"{self.done}/{self.total}"
+        elapsed = format_elapsed(self.pacer.elapsed())
+        tail = f"{counts}  {self._meter_details()} | {elapsed}"
+        label = f"{BODY}{self.title:<17} "
+        width = self.display.width()
+        cells = min(20, width - len(label) - len(tail) - 3)
+        if cells < 8:
+            if len(BODY) + len(self.title) + 2 + len(tail) > width:
+                tail = f"{counts} | {elapsed}"
+            title = truncate_label(self.title, width - len(BODY) - len(tail) - 2)
+            return f"{BODY}{title}: {tail}"
+        filled = round(cells * self.done / self.total) if self.total else min(cells, self.EMPTY_METER_FILL)
+        meter = "#" * filled + "-" * (cells - filled)
+        return f"{label}[{meter}] {tail}"
+
+    def _meter_details(self):
+        return ""
 
     def _summary(self):
         """Return the logged sentence for the current completed count."""
@@ -1090,7 +1121,7 @@ class CountedProgress:
         return []
 
     def _report(self):
-        self.display.log(f"  {self.title.rstrip()}: {self._summary()}")
+        self.display.log(_wrap(f"{self.title}: {self._summary()}"))
         self.pacer.logged_count = self.done
         self.pacer.log_due(force=True)
 
@@ -1101,15 +1132,16 @@ class CountedProgress:
         current = f" | {self.current}" if self.current else ""
         fields = [f"{self.done}/{self.total} complete", *facts]
         fields.append(format_elapsed(self.pacer.elapsed()) + current)
-        self.display.log(f"  {self.title.rstrip()}: " + " | ".join(fields))
+        self.display.log(_wrap(f"{self.title}: " + " | ".join(fields)))
 
     def _paint(self):
         line = self._meter_line()
+        width = self.display.width()
         if self.current:
-            available = self.display.width() - len(line) - 2
+            available = width - len(line) - 2
             if available > 3:
                 line += "  " + truncate_label(self.current, available)
-        self.display.draw([line])
+        self.display.draw([truncate_label(line, width)])
 
     def tick(self):
         """Repaint the progress line, or report each completion when piped."""
@@ -1323,12 +1355,12 @@ class DownloadProgress(CountedProgress):
             return None
         return [format_bytes(self.downloaded), self.rate.status()]
 
-    def _meter_line(self):
-        line = super()._meter_line() + f"  {format_bytes(self.downloaded)}"
+    def _meter_details(self):
+        line = format_bytes(self.downloaded)
         status = self.rate.status()
         if status:
             line += f"  {status}"
-        return line + f"  {format_elapsed(self.pacer.elapsed())}"
+        return line
 
 
 class InstallProgress(CountedProgress):
@@ -1360,8 +1392,8 @@ class InstallProgress(CountedProgress):
     def _summary(self):
         return f"{self.done} of {count_label(self.total, 'package')} in place."
 
-    def _meter_line(self):
-        return super()._meter_line() + " in place  " + format_elapsed(self.pacer.elapsed())
+    def _meter_details(self):
+        return "in place"
 
 
 class PackageScanProgress(_Dashboard):
@@ -1431,11 +1463,13 @@ class PackageScanProgress(_Dashboard):
         elapsed_seconds = self.pacer.elapsed()
         state = {True: "complete", False: "failed"}.get(snap["success"], "running")
         line1 = (
-            "    Scan "
+            f"{BODY}{'Scan':<17} "
             f"[{self._activity_bar(elapsed_seconds, snap['success'])}] "
             f"{state} | {format_elapsed(elapsed_seconds)}"
         )
-        line2 = f"    Stage: {snap['phase']}"
+        if len(line1) > max_width:
+            line1 = f"{BODY}Scan: {state} | {format_elapsed(elapsed_seconds)}"
+        line2 = f"{BODY}Stage: {snap['phase']}"
         facts = []
         if snap["scope"] is not None:
             facts.append(count_label(snap["scope"], "installed package"))
@@ -1444,12 +1478,12 @@ class PackageScanProgress(_Dashboard):
         if snap["found"] is not None:
             facts.append(count_label(snap["found"], "eligible update"))
         facts.extend(process_figures(snap["cpu_percent"], snap["rss_bytes"]))
-        line3 = "    " + (" | ".join(facts) or "Starting scan process...")
+        line3 = BODY + (" | ".join(facts) or "Starting scan process...")
         return [truncate_label(line, max_width) for line in (line1, line2, line3)]
 
     def _log_line(self):
         """Keep periodic scan updates readable in redirected logs."""
-        return f"        {self.snapshot()['phase']} | {format_elapsed(self.pacer.elapsed())}"
+        return _wrap(f"{self.snapshot()['phase']} | {format_elapsed(self.pacer.elapsed())}")
 
     def compact_status(self, max_width):
         """Return a one-line scan summary for the selector header."""
@@ -1482,7 +1516,7 @@ class PackageScanProgress(_Dashboard):
         """Replace the live rows with the scan result and measured resource use."""
         snap = self.snapshot()
         if not snap["success"]:
-            self.display.log("        " + paint("Package scan failed.", "error"))
+            self.display.log(BODY + paint("Package scan failed.", "error"))
             return
         facts = []
         if snap["scope"] is not None:
@@ -1493,11 +1527,11 @@ class PackageScanProgress(_Dashboard):
         resources.append(format_elapsed(self.pacer.elapsed()))
         divider = paint(" | ", "muted")
         gap = divider
-        if self.display.interactive and len(" | ".join(facts + resources)) + 8 > self.display.width():
-            gap = "\n        "
+        if len(" | ".join(facts + resources)) + len(BODY) > self.display.width():
+            gap = "\n" + BODY
         if snap["found"] is not None:
             facts[-1] = paint(facts[-1], "info")
-        self.display.log("        " + divider.join(facts) + gap + divider.join(resources))
+        self.display.log(BODY + divider.join(facts) + gap + divider.join(resources))
 
 
 def parse_json_output(raw, context):
@@ -2802,11 +2836,17 @@ def print_excluded_packages(excluded):
         pad = min(22, max(map(len, by_owner)))
         for owner, names in sorted(by_owner.items()):
             if key == "shares files with ":
-                print_labeled("  " + ", ".join(names), f"({owner})", role="strong")
+                print_labeled(", ".join(names), f"({owner})", role="strong", indent=DETAIL)
             elif owner:
-                print_labeled(f"  With {owner:<{pad}}", "  " + ", ".join(names), role="strong")
+                label = f"With {owner:<{pad}}  "
+                indent = DETAIL + " " * len(label)
+                if len(indent) + max(24, max(map(len, names))) > _text_width():
+                    print(DETAIL + paint(label.rstrip(), "strong"))
+                    print(_wrap(", ".join(names), DETAIL + "  "))
+                else:
+                    print(_wrap(", ".join(names), indent).replace(indent, DETAIL + paint(label, "strong"), 1))
             else:
-                print_labeled("", " " + ", ".join(names))
+                print(_wrap(", ".join(names), DETAIL))
     for name, reason in sorted(other):
         if "is a different build than the installed" in reason:
             print_labeled(f"Kept {name}:", reason, role="info")
@@ -2875,7 +2915,7 @@ def wait_for_background_scan(thread, progress, stream=None):
 
 def _init_curses_colors():
     """
-    Hide the cursor; return the hint and success color attributes.
+    Hide the cursor and return the hint and selection color attributes.
 
     Both are 0 when the terminal has no colors.
     """
@@ -3052,15 +3092,12 @@ class _PackageSelector:
         return state, visible
 
     def _draw_header(self, package_count, status, safe_w):
-        _screen_text(
-            self.stdscr,
-            0,
-            0,
-            f" {count_label(package_count, 'package')} eligible for update",
-            safe_w,
-            curses.A_BOLD,
-        )
-        help_line = " [SPACE] Toggle  [a] All  [n] None  [ENTER] Continue"
+        environment = self.package_state.get("environment", "")
+        title = f" {count_label(package_count, 'package')} eligible for update"
+        if environment:
+            title = f" {environment} |{title}"
+        _screen_text(self.stdscr, 0, 0, title, safe_w, curses.A_BOLD)
+        help_line = " [SPACE] Select  [a] All  [n] None  [ENTER] Continue"
         if self.allow_back:
             help_line += "  [b] Back"
         help_line += "  [q] Quit"
@@ -3093,38 +3130,46 @@ def interactive_select(stdscr, package_state, allow_back=False):
 
 
 def interactive_select_env(stdscr, env_names, up_to_date=frozenset()):
-    """
-    Curses-based selector for conda environment names.
-
-    Environments in ``up_to_date`` were left with no offered update waiting
-    earlier in this run, and are shown in green with an [ok] label.
-    """
-    colors = _init_curses_colors()
+    """Return checked environments in display order, or None on quit."""
+    hint, green = _init_curses_colors()
+    selected = set()
     nav = ListCursor()
     list_top = 3
     while True:
         stdscr.erase()
         height, safe_w = stdscr.getmaxyx()
         safe_w = max(1, safe_w - 1)
-        _screen_text(stdscr, 0, 0, " Select a conda environment", safe_w, curses.A_BOLD)
-        _screen_text(stdscr, 1, 0, " [UP/DOWN] Move  [ENTER] Select  [q] Quit", safe_w, colors[0])
+        title = f" Conda environments ({len(selected)} selected)"
+        _screen_text(stdscr, 0, 0, title, safe_w, curses.A_BOLD)
+        help_line = " [SPACE] Select  [ENTER] Open checked  [q] Quit"
+        movement = " [UP/DOWN] Move "
+        if safe_w >= len(movement) + len(help_line):
+            help_line = movement + help_line
+        elif safe_w < len(help_line):
+            help_line = " Space: select  Enter: open  q: quit"
+        _screen_text(stdscr, 1, 0, help_line, safe_w, hint)
         _screen_text(stdscr, 2, 0, "-" * safe_w, safe_w)
         visible = max(height - list_top, 1)
         nav.follow(visible)
         for offset, name in enumerate(env_names[nav.scroll : nav.scroll + visible]):
-            attr = curses.A_REVERSE if nav.scroll + offset == nav.cursor else 0
-            line = f"  {name}"
+            checked = name in selected
+            attr = green if checked else 0
+            if nav.scroll + offset == nav.cursor:
+                attr |= curses.A_REVERSE
+            line = f"  {'[x]' if checked else '[ ]'}  {name}"
             if name in up_to_date:
                 line += " [ok]"
-                attr |= colors[1]
             _screen_text(stdscr, list_top + offset, 0, line.ljust(safe_w), safe_w, attr)
         stdscr.refresh()
         key = stdscr.getch()
         if key in (ord("q"), 27):
             return None
-        if key in (10, 13, curses.KEY_ENTER):
-            return env_names[nav.cursor]
-        nav.navigate(key, len(env_names), visible)
+        if key == ord(" "):
+            selected ^= {env_names[nav.cursor]}
+        elif key in (10, 13, curses.KEY_ENTER) and selected:
+            return [name for name in env_names if name in selected]
+        else:
+            nav.navigate(key, len(env_names), visible)
 
 
 def environment_labels(env_paths, root_prefix):
@@ -3320,7 +3365,7 @@ def print_existing_conflicts(conflicts):
     for holder, names in missing.items():
         print_labeled(f"{holder} needs", ", ".join(names), role="strong")
     for sentence in other:
-        print("      " + sentence)
+        print(_wrap(sentence))
     if other:
         announce(
             "INFO",
@@ -3332,7 +3377,7 @@ def print_package_locations(prefix, inventory, *, details=False):
     """Report overlapping installations without importing the packages."""
     user_rows = get_user_site_inventory(prefix)
     matching = []
-    mismatches = []
+    mismatches = {}
     for row in user_rows:
         current = inventory.get(canonicalize_name(row["name"]))
         if not current or row["metadata_path"] == current["metadata_path"]:
@@ -3340,30 +3385,39 @@ def print_package_locations(prefix, inventory, *, details=False):
         if row["version"] == current["version"]:
             matching.append(row["name"])
         else:
-            mismatches.append((row, current))
+            locations = row["location"], current["location"]
+            mismatches.setdefault(locations, []).append((row["name"], row["version"], current["version"]))
     if mismatches:
         announce("!", "Python can load these user-site packages before the environment copies.")
-        for row, current in mismatches:
-            print_labeled(
-                row["name"],
-                f"{row['version']} in {row['location']} vs {current['version']} in {current['location']}",
-                role="strong",
-            )
+        for (user_path, env_path), packages in mismatches.items():
+            print_labeled("User site  ", user_path, role="info")
+            print_labeled("Environment", env_path, role="info")
+            pad = min(32, max(len(name) for name, _, _ in packages))
+            user_pad = max(len(version) for _, version, _ in packages)
+            for name, user_version, env_version in sorted(packages):
+                print_labeled(
+                    f"{name:<{pad}}",
+                    f" user {user_version:<{user_pad}} | env {env_version}",
+                    role="strong",
+                    indent=DETAIL,
+                )
         announce(
             "INFO", "The updater ignores the user site. PYTHONNOUSERSITE=1 does the same for applications."
         )
     if matching:
-        announce(
-            "INFO",
-            f"User-site copies match the environment versions of {', '.join(sorted(matching))}.",
-        )
+        announce("INFO", f"Matching user-site versions ({len(matching)})")
+        print(_wrap(", ".join(sorted(matching)), DETAIL))
     if details:
         for label, rows in (
             ("Environment", inventory.values()),
             ("User site", user_rows),
         ):
             for row in _by_name(rows):
-                print(f"    {label}  {row['name']} {row['version']}  {row['metadata_path']}")
+                print(
+                    _wrap(
+                        f"{label:<11}  {row['name']} {row['version']}  {row['metadata_path']}", BODY, DETAIL
+                    )
+                )
         announce("INFO", "Updates and repairs target only the selected environment.")
 
 
@@ -3393,21 +3447,14 @@ def print_conda_inconsistencies(issues, inventory, *, details=False):
             for package, reports in sorted(issues.items()):
                 for issue in reports:
                     if issue.get("provided_by"):
-                        print(f"      {package} needs {issue['spec']}")
+                        print(_wrap(f"{package} needs {issue['spec']}", DETAIL))
     if warnings:
         announce(
             "!",
             f"Conda reported {count_label(len(warnings), 'unresolved requirement')}.",
         )
         for sentence in warnings:
-            print(
-                textwrap.fill(
-                    sentence,
-                    width=90,
-                    initial_indent="      ",
-                    subsequent_indent="        ",
-                )
-            )
+            print(_wrap(sentence))
 
 
 # Every check `conda doctor` runs prints one headline containing its own
@@ -4337,8 +4384,8 @@ def print_held_back(held, inventory, reasons):
     )
     for normalized, (name, latest) in sorted(held.items()):
         installed = str((inventory.get(normalized) or {}).get("version") or "")
-        line = f"  {paint(name, 'strong')} stays at {installed or 'its current version'} instead of {latest}"
-        print(line + _cause_suffix(reasons.get(normalized, ())), flush=True)
+        text = f"stays at {installed or 'its current version'} instead of {latest}"
+        print_labeled(name, text + _cause_suffix(reasons.get(normalized, ())), role="strong", indent=DETAIL)
 
 
 def print_capped(capped, plan, reasons):
@@ -4355,16 +4402,13 @@ def print_capped(capped, plan, reasons):
         "as far as compatibility checks allow:",
     )
     for normalized, (name, latest) in sorted(capped.items()):
-        line = (
-            f"  {paint(name, 'strong')} goes to "
-            f"{paint(str(versions.get(normalized)), 'new')} instead of {latest}"
-        )
-        print(line + _cause_suffix(reasons.get(normalized, ())), flush=True)
+        text = f"goes to {versions.get(normalized)} instead of {latest}"
+        print_labeled(name, text + _cause_suffix(reasons.get(normalized, ())), role="strong", indent=DETAIL)
 
 
 def _cause_suffix(causes):
     texts = list(dict.fromkeys(cause["text"] for cause in causes))[:3]
-    return " " + paint("(" + "; ".join(texts) + ")", "muted") if texts else ""
+    return " (" + "; ".join(texts) + ")" if texts else ""
 
 
 def _ownership_refusal(name, inventory, ownership, prefix):
@@ -5978,7 +6022,7 @@ def _announce_unrepairable(outcome):
             "These conflicts already existed, and no update of the packages involved repairs them:",
         )
         for reason in sorted(set(outcome.unrepairable)):
-            print(f"      {reason}", flush=True)
+            print(_wrap(reason), flush=True)
 
 
 def _announce_removals(plan):
@@ -7374,13 +7418,8 @@ def download_with_aria2(artifacts, destination, progress):
             for partial in (target, Path(str(target) + ".aria2")):
                 with contextlib.suppress(OSError):
                     partial.unlink()
-        print(
-            " ",
-            paint("[INFO]", "info"),
-            "Parallel transfer was unavailable; retrying these files with pip.",
-            file=progress.display.stream,
-            flush=True,
-        )
+        message = "Parallel transfer was unavailable. Retrying with pip."
+        progress.display.log(_tag("INFO") + _wrap(message).removeprefix(BODY))
         return False
     progress.parallel_finished()
     return True
@@ -8156,7 +8195,7 @@ def recover_incomplete_transactions(prefix, *, dry_run=False):
                 )
             continue
         if pending:
-            print(f"Recovering interrupted transaction {transaction_dir.name}...")
+            announce("INFO", f"Recovering interrupted transaction {transaction_dir.name}...")
             try:
                 rollback_transaction(transaction_dir, manifest)
             except Exception as exc:
@@ -8208,16 +8247,14 @@ def _download_new_wheels(prefix, plan, transaction_dir, inventory, ownership, re
     priority = {}
     if early and remaining:
         announce("INFO", "Checking shared files, new dependencies and replacements first.")
-        download_exact_wheels(
-            prefix, _exact_specs(early), preflight_dir, "Preflight wheels ", artifacts=early
-        )
+        download_exact_wheels(prefix, _exact_specs(early), preflight_dir, "Preflight wheels", artifacts=early)
         priority = inspect_wheelhouse(preflight_dir, prefix, stage="Inspecting priority wheels")
         _check_downloaded_artifacts(early, priority, require_complete=True)
         validate_wheels(prefix, plan, priority, inventory, ownership, complete=False)
     else:
         remaining = plan
 
-    download_exact_wheels(prefix, _exact_specs(remaining), new_dir, "New packages     ", artifacts=remaining)
+    download_exact_wheels(prefix, _exact_specs(remaining), new_dir, "New packages", artifacts=remaining)
     wheels = inspect_wheelhouse(new_dir, prefix)
     if priority:
         _check_downloaded_artifacts(remaining, wheels, require_complete=True)
@@ -8367,7 +8404,7 @@ def _install_local_wheels(prefix, wheel_dir, artifacts):
         # transaction, so the bar only loses its per-package counter, and any
         # real environment problem will surface from pip itself just below.
         expected = []
-    progress = InstallProgress("Installing       ", expected)
+    progress = InstallProgress("Installing", expected)
     progress.tick()
     try:
         requirements = Path(wheel_dir).parent / "install-requirements.txt"
@@ -8578,7 +8615,6 @@ def update_packages(prefix, env_label, names, expected_plan, *, refused=None):
 
 def _install_plan(prefix, env_label, plan, baseline, refused, *, planned_inputs=None):
     """Prepare and apply the exact plan while its environment lock is held."""
-    print(f"\nPreparing the safe update of {count_label(len(plan), 'package')}...", flush=True)
     transaction_dir, manifest = prepare_transaction(
         prefix, plan, baseline, recheck={name for name, _ in refused or ()}, planned_inputs=planned_inputs
     )
@@ -8780,7 +8816,7 @@ class HelpParser(argparse.ArgumentParser):
 
 # (what it does, arguments after the program name)
 HELP_EXAMPLES = [
-    ("Pick an environment, then packages, from menus", ""),
+    ("Use Space to check environments, then Enter to choose packages for each", ""),
     ("Update every environment, with base last", "--all"),
     ("Preview all environments without installing anything", "--all --dry-run"),
     ("Pick packages in the 'myenv' environment", "myenv"),
@@ -8937,33 +8973,52 @@ def format_plan_change(item, name_width=0, version_width=0):
     arrows line up.
     """
     current = item.get("current_version") or "not installed"
-    name = paint(f"{item['name'] + ':':<{name_width}}", "strong")
-    arrow = paint("->", "muted")
-    line = (
-        f"  {name} {paint(f'{current:<{version_width}}', 'muted')} {arrow} "
-        f"{paint(item['version'] or 'removed', 'new')}"
-    )
+    name = item["name"] + ":"
+    proposed = item["version"] or "removed"
+    width = _text_width()
+    size = len(DETAIL) + max(len(name), name_width) + max(len(current), version_width) + len(proposed) + 5
+    if size > width:
+        line = DETAIL + paint(name, "strong") + "\n" + _wrap(f"{current} -> {proposed}", DETAIL + "  ")
+    else:
+        line = (
+            DETAIL
+            + paint(name.ljust(name_width), "strong")
+            + " "
+            + paint(current.ljust(version_width) + " -> ", "muted")
+            + paint(proposed, "new")
+        )
+    notes = []
     if item.get("newest"):
-        note = f"(newest is {item['newest']}; limited by compatibility checks)"
-        line += " " + paint(note, "note")
+        notes.append(f"(newest is {item['newest']}, limited by compatibility checks)")
     if item.get("conda"):
-        line += " " + paint(f"({item['repair']})", "note")
+        notes.append(f"({item['repair']})")
     elif item.get("remove"):
-        line += " " + paint(f"(unsatisfiable: {item['remove']})", "note")
+        notes.append(f"(unsatisfiable: {item['remove']})")
     elif item.get("repair"):
-        line += " " + paint(f"(repairs: {item['repair']})", "note")
+        notes.append(f"(repairs: {item['repair']})")
+    if notes:
+        note = " ".join(notes)
+        line += paint(
+            " " + note if size + 1 + len(note) <= width else "\n" + _wrap(note, DETAIL + "  "), "note"
+        )
     return line
 
 
-def print_plan_group(title, items):
+def print_plan_group(title, items, *, columns=None):
     if not items:
         return
-    print_section(f"{title} ({len(items)}):")
-    # A single very long name should not push every other row far right.
-    name_width = min(40, max(len(item["name"]) + 1 for item in items))
-    version_width = min(20, max(len(item.get("current_version") or "not installed") for item in items))
+    print(paint(_wrap(f"{title} ({len(items)})"), "heading"))
+    name_width, version_width = columns or _plan_columns(items)
     for item in _by_name(items):
         print(format_plan_change(item, name_width, version_width))
+
+
+def _plan_columns(plan):
+    """Align arrows across groups without letting one long name stretch every row."""
+    return (
+        min(40, max(len(item["name"]) + 1 for item in plan)),
+        min(20, max(len(item.get("current_version") or "not installed") for item in plan)),
+    )
 
 
 def _plan_groups(plan):
@@ -9006,19 +9061,11 @@ def _plan_groups(plan):
 def print_resolved_plan(plan, *, show_details=False, revised=False):
     """Explain direct, dependency, and major-version changes in plain language."""
     groups = _plan_groups(plan)
-    repaired = len(groups["repairs"]) + len(groups["downgrades"])
-    print_section("CHANGES SINCE THE PREVIOUS PLAN" if revised else "PACKAGE CHANGES")
-    counts = [count_label(sum(bool(item["requested"]) for item in plan), "selected package")]
-    if repaired:
-        counts.append(
-            count_label(repaired, "repair of an existing conflict", "repairs of existing conflicts")
-        )
-    if groups["removals"]:
-        counts.append(count_label(len(groups["removals"]), "removal"))
-    counts.append(count_label(len(groups["dependencies"]), "required dependency change"))
-    if groups["conda"]:
-        counts.append(count_label(len(groups["conda"]), "Conda update"))
-    print("  " + ", ".join(counts) + ".")
+    title = "Changes since the previous plan" if revised else "Package changes"
+    print("\n" + paint(_wrap(f"{title} ({len(plan)})"), "strong"))
+    if not plan:
+        return
+    columns = _plan_columns(plan)
     for title, key in (
         ("Conda updates", "conda"),
         ("Review major-version updates for behavior changes", "major"),
@@ -9026,21 +9073,21 @@ def print_resolved_plan(plan, *, show_details=False, revised=False):
             "Other selected updates" if groups["major"] else "Selected updates",
             "routine",
         ),
-        ("Repairs of conflicts that already existed", "repairs"),
+        ("Existing conflict repairs", "repairs"),
         (
             "Downgrades that repair existing conflicts (only an older release fits)",
             "downgrades",
         ),
         ("Removed because no version choice satisfies their requirements", "removals"),
-        ("Extra dependencies required automatically", "dependencies"),
+        ("Required dependencies", "dependencies"),
     ):
-        print_plan_group(title, groups[key])
+        print_plan_group(title, groups[key], columns=columns)
 
     pip_items = [item for item in plan if item.get("sha256")]
     if show_details and pip_items:
-        print_section("Technical artifact checksums:")
+        print(BODY + paint("SHA-256 checksums", "heading"))
         for item in _by_name(pip_items):
-            print(f"  {item['name']}=={item['version']}: sha256:{item['sha256']}")
+            print(_wrap(f"{item['name']}=={item['version']}: sha256:{item['sha256']}", DETAIL))
 
 
 def display_script_command():
@@ -9133,7 +9180,8 @@ def print_dry_run_result(env_name, args, selected, plan, baseline=None):
     major_changes = groups["major"]
     major_repairs = [item for item in plan if not item["requested"] and is_major_version_change(item)]
     conda_moves = groups["conda"]
-    print("\n  " + paint("Preview complete. No changes made.", "preview"))
+    print()
+    announce("PREVIEW", "Preview complete. No changes made.")
     if conda_moves:
         names = ", ".join(f"{item['name']} to {item['version']}" for item in _by_name(conda_moves))
         announce(
@@ -9213,18 +9261,14 @@ def print_no_updates_result(env_name, *, all_held=False, waiting=()):
     ``waiting`` lists offered updates left unselected, so the result must not
     claim the whole environment is current.
     """
-    name = paint(env_name, "env")
     if all_held:
-        print(
-            "  " + paint("[INFO]", "info"),
-            "Keeping the current versions for compatibility.",
-        )
+        announce("INFO", "Keeping the current versions for compatibility.")
     elif not waiting:
         message = "has no eligible updates."
-        if len(env_name) + len(message) + 8 > LiveDisplay.width():
-            print("  " + paint("[OK]", "ok"), "No eligible updates.")
+        if len(env_name) + len(message) + len(BODY) + 1 > LiveDisplay.width():
+            announce("OK", "No eligible updates.")
         else:
-            print("  " + paint("[OK]", "ok"), name, message)
+            print(_tag("OK") + paint(env_name, "env"), message, flush=True)
     if waiting:
         print_labeled(f"Unselected ({len(waiting)}):", ", ".join(p["name"] for p in waiting))
 
@@ -9250,8 +9294,8 @@ def print_update_success(env_name, plan, before_conflicts=(), after_conflicts=()
         if repair_count
         else "and "
     )
-    phase = "[Conda changes verified]" if conda_moves else "[pip changes verified]"
-    print("\n  " + paint(phase, "ok"), paint(env_name, "env"))
+    phase = "Conda changes verified" if conda_moves else "pip changes verified"
+    print("\n" + BODY + paint(phase, "ok"), paint(env_name, "env"))
     for item in conda_moves:
         announce(
             "OK",
@@ -9280,7 +9324,7 @@ def print_update_success(env_name, plan, before_conflicts=(), after_conflicts=()
             f"{count_label(len(capped), 'package')} went only as far as "
             f"compatibility checks allow: {', '.join(capped)}.",
         )
-        print("       Future scans will check for newer compatible releases.")
+        print(_wrap("Future scans will check for newer compatible releases."))
     if after:
         if before - after:
             announce(
@@ -9293,10 +9337,12 @@ def print_update_success(env_name, plan, before_conflicts=(), after_conflicts=()
             f"{count_label(len(after), 'conflict')} still {'needs' if one else 'need'} attention:",
         )
         for line in sorted(after):
-            print(f"      {describe_pip_conflict(line)}")
+            print(_wrap(describe_pip_conflict(line), DETAIL))
         print(
-            f"    This update did not cause {'it' if one else 'them'} "
-            f"and did not make {'it' if one else 'them'} worse."
+            _wrap(
+                f"This update did not cause {'it' if one else 'them'} "
+                f"and did not make {'it' if one else 'them'} worse."
+            )
         )
     else:
         announce("OK", "pip reports no broken requirements.")
@@ -9325,31 +9371,27 @@ class _UpdateTarget:
     result: str = "No changes"
     env_key: str = dataclasses.field(init=False)
     # Set when this pass leaves no offered update waiting: everything was
-    # installed or held back, or nothing was outdated.  The picker then shows
-    # the environment in green with an [ok] label.
+    # installed or held back, or nothing was outdated. The picker shows [ok].
     up_to_date: bool = dataclasses.field(default=False, init=False)
 
     def __post_init__(self):
         self.env_key = str(Path(self.prefix).resolve())
 
 
-def _choose_environment(selectable, environments, up_to_date):
-    """Let the user pick an environment; None when they quit."""
+def _choose_environments(selectable, up_to_date):
+    """Let the user check environments, or quit without starting a run."""
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise UpdaterError(
             "env_name is required in non-interactive mode. Available named "
             "environments: " + ", ".join(selectable)
         )
     try:
-        env_name = curses.wrapper(interactive_select_env, selectable, up_to_date)
+        return curses.wrapper(interactive_select_env, selectable, up_to_date)
     except curses.error as exc:
         raise UpdaterError(
             f"Failed to initialize environment selector ({exc}). "
             "Run the script directly in a local terminal session."
         ) from exc
-    if not env_name:
-        return None
-    return env_name, environments[env_name]
 
 
 def _install_missing_pip(target):
@@ -9549,6 +9591,7 @@ def _choose_interactive(target, packages, from_cache, live):
         )
 
     package_state = {
+        "environment": f"[{target.position}] {target.env_name}" if target.position else target.env_name,
         "lock": threading.Lock(),
         "packages": packages,
         "scan_in_progress": False,
@@ -9562,7 +9605,7 @@ def _choose_interactive(target, packages, from_cache, live):
     if from_cache and not live and not target.args.refresh:
         refresh_thread, refresh_progress = _start_background_refresh(target, package_state)
 
-    print(f"Opening the selector with {count_label(len(packages), 'available update')}...")
+    announce("INFO", f"Opening the selector with {count_label(len(packages), 'available update')}...")
     try:
         selected = curses.wrapper(interactive_select, package_state, not target.fixed)
     except curses.error as exc:
@@ -9583,8 +9626,7 @@ def _choose_interactive(target, packages, from_cache, live):
         if had_mismatch:
             selected, dropped = reconcile_selected(selected, packages)
             if dropped:
-                print_section("Removed stale selections no longer outdated:")
-                print("  " + ", ".join(dropped))
+                print_labeled("Removed stale selections", ", ".join(dropped))
         live = live or scan_ok
     return selected, packages, live
 
@@ -9620,16 +9662,13 @@ def _clear_screen():
         sys.stdout.flush()
 
 
-def _another_environment_wanted(target):
+def _another_environment_wanted():
     """
     After a result, wait for a key before the environment picker returns.
 
     The picker takes over the whole terminal, so reopening it at once would
-    wipe the result off the screen before it could be read. Named and batch
-    targets have no picker to return to.
+    wipe the result off the screen before it could be read.
     """
-    if target.fixed:
-        return False
     print(
         f"\nPress {paint('Enter', 'strong')} to choose another environment, "
         f"or {paint('q', 'strong')} to quit: ",
@@ -9657,7 +9696,6 @@ def _nothing_to_update(target, waiting=(), *, all_held=False):
     if all_held and target.result == "No changes":
         target.result = "Kept"
     target.up_to_date = not waiting
-    return _another_environment_wanted(target)
 
 
 def _unselected(packages, selected):
@@ -9724,7 +9762,7 @@ def _pip_pass(target, selected, refused, *, repair_round=None):
 
 def _plan_and_apply(target, selected, live_packages, baseline):
     """
-    Resolve and apply updates. Return True to choose another environment.
+    Resolve and apply updates for the current environment.
 
     ``live_packages`` is the outdated list when it is fresh from this run,
     otherwise None and it is rescanned first. After a Conda move, pip updates
@@ -9766,18 +9804,18 @@ def _plan_and_apply(target, selected, live_packages, baseline):
             print_resolved_plan(preview, show_details=args.details)
             target.result = "Planned"
             print_dry_run_result(target.env_name, args, requested, preview, baseline)
-            return _another_environment_wanted(target)
+            return
     refused = {}
     plan = conda_plan or _pip_pass(target, selected, refused)
     while True:
         if plan is None:
-            return _another_environment_wanted(target)
+            return
         if not plan:
             if selected:
                 remove_cached_packages(target.env_key, selected)
             if moved and not selected and not waiting:
                 target.up_to_date = True
-                return _another_environment_wanted(target)
+                return
             return _nothing_to_update(target, waiting, all_held=bool(selected))
         if _conda_only(plan):
             print_resolved_plan(plan, show_details=args.details)
@@ -9790,7 +9828,7 @@ def _plan_and_apply(target, selected, live_packages, baseline):
                     "reported; no further change was made."
                 )
             if _apply_with_holds(target, selected, plan) is None:
-                return _another_environment_wanted(target)
+                return
             moved.add(signature)
             _report_success(target, plan, baseline)
             announce("INFO", "Checking pip packages against the updated Conda environment.")
@@ -9809,7 +9847,7 @@ def _plan_and_apply(target, selected, live_packages, baseline):
     if args.dry_run:
         target.result = "Planned"
         print_dry_run_result(target.env_name, args, selected, plan, baseline)
-        return _another_environment_wanted(target)
+        return
     # The plan can also update unselected offered packages (conflict repairs,
     # dependencies); one now at its offered version is no longer waiting.
     # pip reports raw METADATA text but normalized latest_version, so a
@@ -9825,7 +9863,6 @@ def _plan_and_apply(target, selected, live_packages, baseline):
     _report_success(target, plan, baseline)
     _repair_until_settled(target, refused)
     target.up_to_date = not waiting
-    return _another_environment_wanted(target)
 
 
 def _unheld(selected, hold):
@@ -9868,9 +9905,12 @@ def _apply_with_holds(target, selected, plan, refused=None, *, planned_inputs=No
     while True:
         if not _confirmed(target):
             target.result = "Partial" if target.result in {"Updated", "Repaired"} else "Declined"
-            print(paint("Cancelled. This plan was not applied.", "warn"))
+            announce("!", "Cancelled. This plan was not applied.")
             return None
         try:
+            if not _conda_only(plan):
+                title = f"Preparing {count_label(len(plan), 'package')} for installation"
+                print("\n" + paint(_wrap(title), "heading"), flush=True)
             if planned_inputs is None:
                 update_packages(target.prefix, target.env_name, selected, plan, refused=refused)
             else:
@@ -9909,7 +9949,7 @@ def _apply_with_holds(target, selected, plan, refused=None, *, planned_inputs=No
                 else:
                     held.update(holds[name])
             announce("INFO", str(refusal))
-            print_labeled(f"Checked in {elapsed}", ", ".join(attempts))
+            print_labeled("Checked", ", ".join(attempts) + f" | {elapsed}")
             if held:
                 print_labeled("Keeping", ", ".join(f"{key} {current[key]}" for key in sorted(held)))
             if retry:
@@ -9971,14 +10011,14 @@ def _repair_until_settled(target, refused=None):
 
 
 def _update_environment(target, root_prefix):
-    """One full pass over an environment; True means choose another one."""
+    """Run one environment, returning a navigation command if the user leaves its menu."""
     args = target.args
     print_environment_header(target.env_name, target.position)
     if args.dry_run:
-        print("  " + paint("Preview only. No packages will change.", "preview"))
+        announce("PREVIEW", "No packages will change.")
     checked = _check_environment(target, root_prefix)
     if checked is None:
-        return _another_environment_wanted(target)
+        return
     baseline, inventory = checked
 
     found = _find_outdated(target, inventory)
@@ -9993,42 +10033,54 @@ def _update_environment(target, root_prefix):
         (selected, packages), live = chosen, True
     else:
         chosen = _choose_interactive(target, packages, from_cache, live)
-        if chosen == BACK_TO_ENV:
-            return True
-        if chosen == QUIT:
-            print("\nQuit. Exiting.")
-            return False
+        if chosen in (BACK_TO_ENV, QUIT):
+            return chosen
         selected, packages, live = chosen
 
     # Reuse a completed scan. The solver reads fresh metadata before applying changes.
     return _plan_and_apply(target, selected, packages if live else None, baseline)
 
 
-def _update_all_environments(args, selectable, environments, root_prefix):
-    """Process each target once and report failures after the last one."""
+def _update_all_environments(args, selectable, environments, root_prefix, *, up_to_date=None):
+    """Run the checked environments or the unattended --all list in order."""
+    batch = args.all or len(selectable) > 1
     started = time.monotonic()
     results = []
     failed = []
-    print_section("CONDA ENVIRONMENT UPDATE PREVIEW" if args.dry_run else "CONDA ENVIRONMENT UPDATE")
+    if batch:
+        print_section("CONDA ENVIRONMENT UPDATE PREVIEW" if args.dry_run else "CONDA ENVIRONMENT UPDATE")
     digits = len(str(len(selectable)))
     for index, name in enumerate(selectable, 1):
         target = _UpdateTarget(
             args,
             name,
             environments[name],
-            fixed=True,
-            position=f"{index:0{digits}d}/{len(selectable)}",
+            fixed=up_to_date is None,
+            position=f"{index:0{digits}d}/{len(selectable)}" if batch else "",
         )
         before = time.monotonic()
         try:
-            _update_environment(target, root_prefix)
+            action = _update_environment(target, root_prefix)
+            if action in (BACK_TO_ENV, QUIT):
+                if failed:
+                    break
+                return action
         except (UpdaterError, OSError) as exc:
+            if not batch:
+                raise
             target.result = "Failed"
             failed.append(name)
             sys.stdout.flush()
             report_fatal(f"Failed in {name}:", exc, lead="\n")
+        if up_to_date is not None:
+            if target.up_to_date:
+                up_to_date.add(name)
+            else:
+                up_to_date.discard(name)
         results.append((name, target.result, format_elapsed(time.monotonic() - before)))
 
+    if not batch:
+        return
     roles = {
         "Updated": "ok",
         "Repaired": "ok",
@@ -10060,7 +10112,7 @@ def _update_all_environments(args, selectable, environments, root_prefix):
 
 
 def main():
-    """Select an environment, choose updates, and apply them transactionally."""
+    """Choose environments, then choose and apply updates separately in each."""
     args = parse_args()
     paint.configure(sys.stdout)
     install_termination_handlers()
@@ -10070,27 +10122,28 @@ def main():
     environments, root_prefix = get_known_environments()
     # Process the environment that runs Conda only after the others finish.
     selectable = sorted(environments, key=lambda name: (name == "base", name))
-    fixed_environment = (
-        resolve_environment(args.env_name, environments) if args.env_name is not None else None
-    )
-    if args.all and fixed_environment is None:
+    if args.env_name is not None:
+        name, prefix = resolve_environment(args.env_name, environments)
+        target = _UpdateTarget(args, name, prefix, fixed=True)
+        if _update_environment(target, root_prefix) == QUIT:
+            print("\nQuit. Exiting.")
+        return
+    if args.all:
         return _update_all_environments(args, selectable, environments, root_prefix)
 
     # Remembered for this run only; the next run scans every environment anew.
     up_to_date = set()
     while True:
-        chosen = fixed_environment or _choose_environment(selectable, environments, up_to_date)
-        if chosen is None:
+        chosen = _choose_environments(selectable, up_to_date)
+        if not chosen:
             print("No environment selected. Exiting.")
-            return None
-        env_name, prefix = chosen
-        target = _UpdateTarget(args, env_name, prefix, fixed=bool(fixed_environment))
-        if not _update_environment(target, root_prefix):
-            return None
-        if target.up_to_date:
-            up_to_date.add(env_name)
-        else:
-            up_to_date.discard(env_name)
+            return
+        action = _update_all_environments(args, chosen, environments, root_prefix, up_to_date=up_to_date)
+        if action == QUIT:
+            print("\nQuit. Exiting.")
+            return
+        if action != BACK_TO_ENV and not _another_environment_wanted():
+            return
         _clear_screen()
 
 
