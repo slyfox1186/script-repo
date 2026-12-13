@@ -3815,21 +3815,22 @@ def _compiler_choices(
         "is never changed.",
     )
     out()
-    # The choice and its version fill the label column, so the table shares the grid's columns.
+    # Choices sit in the label column and every other column starts at the value column, so
+    # the table, the R and K rows and the rows around them share the same left edges.
     if rows:
-        status_w = max(6, max(visible_len(m) for _, m in rows)) + 2
-        wide = GRID_VALUE + status_w + max(len(c.gcc) for c, _ in rows) <= width
-        header = "   GCC".ljust(GRID_LABEL) + "Status".ljust(status_w) + "Location" * wide
-        out(" " * GRID_INDENT + S(header.rstrip(), "bold"))
+        version_w = max(3, max(len(c.version) for c, _ in rows)) + 3
+        status_w = max(6, max(visible_len(m) for _, m in rows)) + 3
+        wide = GRID_VALUE + version_w + status_w + max(len(c.gcc) for c, _ in rows) <= width
+        header = "GCC".ljust(version_w) + "Status".ljust(status_w) + "Location" * wide
+        out(_cell("Choice", "bold") + S(header.rstrip(), "bold"))
         for idx, (cand, status) in enumerate(rows, 1):
-            gap = " " * max(1, GRID_LABEL - 3 - len(cand.version))
-            line = " " * GRID_INDENT + S(f"{idx:<3}", "bold", "bcyan") + S(cand.version, "bold")
+            line = _cell(str(idx), "bold", "bcyan") + S(cand.version.ljust(version_w), "bold")
             if wide:
-                out(line + gap + status + " " * (status_w - visible_len(status)) + cand.gcc)
+                out(line + status + " " * (status_w - visible_len(status)) + cand.gcc)
                 continue
-            if visible_len(line + gap + status) > width:
-                status = ("\n" + " " * GRID_VALUE).join(status.split(" / "))
-            out(line + gap + status)
+            if visible_len(line + status) > width:
+                status = ("\n" + " " * (GRID_VALUE + version_w)).join(status.split(" / "))
+            out(line + status)
             path = cand.gcc
             alone = sum(c.version == cand.version for c, _ in rows) == 1
             if len(path) > width - GRID_VALUE and alone:
@@ -5348,7 +5349,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             check_os(read_os_release())
             if not interactive():
                 raise InstallerError("--switch-only needs an interactive terminal.")
-            Phases().start("Default compiler")
+            # No phase number here: a lone "1" beside the numbered choices reads as one of them.
+            heading("Default compiler")
             switch_menu([args.prefix_root])
             return 0
         return run_install(args)
