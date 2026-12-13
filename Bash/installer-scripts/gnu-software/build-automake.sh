@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+script_ver="1.2"
+
 TMPDIR=/tmp
 TMP=/tmp
 TEMP=/tmp
@@ -59,7 +61,7 @@ usage() {
     fi
 
     cat <<EOF
-${heading}GNU AUTOMAKE INSTALLER${reset}
+${heading}GNU AUTOMAKE INSTALLER${reset} v${script_ver}
   ${heading}Usage${reset}  ${command}./build-automake.sh${reset} [OPTIONS]
 
 ${heading}OPTIONS${reset}
@@ -154,7 +156,7 @@ esac
 gnu_jobs="${JOBS:-$(nproc)}"
 [[ "$gnu_jobs" =~ ^[1-9][0-9]*$ ]] || { printf 'JOBS must be a positive integer.\n' >&2; exit 1; }
 
-# Build GNU Automake - v1.1 - 03.08.24
+# Build GNU Automake - v1.2 - 12.13.26
 # GitHub: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-automake.sh
 
 set -Ee -o pipefail

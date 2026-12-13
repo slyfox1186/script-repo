@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+script_ver="2.1"
+
 TMPDIR=/tmp
 TMP=/tmp
 TEMP=/tmp
@@ -59,7 +61,7 @@ usage() {
     fi
 
     cat <<EOF
-${heading}GNU EMACS INSTALLER${reset}
+${heading}GNU EMACS INSTALLER${reset} v${script_ver}
   ${heading}Usage${reset}  ${command}./build-emacs.sh${reset} [OPTIONS]
 
 ${heading}OPTIONS${reset}
@@ -202,8 +204,8 @@ done
 
 ##  GitHub Script: https://github.com/slyfox1186/script-repo/edit/main/Bash/installer-scripts/gnu-software/build-emacs
 ##  Purpose: Build GNU Emacs from source
-##  Updated: 03.18.2024 09:20:00 PM
-##  Script version: 2.0
+##  Updated: 12.13.26
+##  Script version: 2.1
 
 # Color Codes
 RED='\033[0;31m'

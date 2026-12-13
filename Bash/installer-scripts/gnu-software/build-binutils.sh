@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+script_ver="2.2"
+
 TMPDIR=/tmp
 TMP=/tmp
 TEMP=/tmp
@@ -59,7 +61,7 @@ usage() {
     fi
 
     cat <<EOF
-${heading}GNU BINUTILS INSTALLER${reset}
+${heading}GNU BINUTILS INSTALLER${reset} v${script_ver}
   ${heading}Usage${reset}  ${command}./build-binutils.sh${reset} [--remove]
 
 ${heading}OPTIONS${reset}
@@ -192,8 +194,8 @@ gnu_jobs="${JOBS:-$(nproc)}"
 
 # GitHub Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-binutils.sh
 # Purpose: build gnu binutils with GOLD enabled
-# Updated: 05.12.24
-# Script version: 2.1
+# Updated: 12.13.26
+# Script version: 2.2
 
 if [[ "$EUID" -eq 0 ]]; then
     echo "You must run this script without root or sudo."
@@ -207,7 +209,6 @@ YELLOW='\033[0;33m'
 NC='\033[0m'
 
 # Set the variables
-script_ver=2.1
 prog_name="binutils"
 
 # Enhanced logging and error handling

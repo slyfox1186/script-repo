@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+script_ver="2.1"
+
 TMPDIR=/tmp
 TMP=/tmp
 TEMP=/tmp
@@ -59,7 +61,7 @@ show_usage() {
     fi
 
     cat <<EOF
-${heading}GNU M4 INSTALLER${reset}
+${heading}GNU M4 INSTALLER${reset} v${script_ver}
   ${heading}Usage${reset}  ${command}./build-m4.sh${reset} [OPTIONS]
 
 ${heading}OPTIONS${reset}
@@ -169,8 +171,8 @@ gnu_jobs="${JOBS:-$(nproc)}"
 
 ##  Github Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-m4.sh
 ##  Purpose: build gnu m4
-##  Updated: 02.20.24
-##  Script version: 2.0
+##  Updated: 12.13.26
+##  Script version: 2.1
 
 # Colors
 RED='\033[0;31m'
@@ -181,7 +183,6 @@ NC='\033[0m'
 # Variables
 verbose=false
 silent=false
-script_ver="2.0"
 archive_dir="m4-latest"
 archive_url="https://ftp.gnu.org/gnu/m4/m4-latest.tar.xz"
 archive_ext="${archive_url##*.}"

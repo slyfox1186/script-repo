@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+script_ver="1.2"
+
 TMPDIR=/tmp
 TMP=/tmp
 TEMP=/tmp
@@ -59,7 +61,7 @@ usage() {
     fi
 
     cat <<EOF
-${heading}GNU AUTOCONF ARCHIVE INSTALLER${reset}
+${heading}GNU AUTOCONF ARCHIVE INSTALLER${reset} v${script_ver}
   ${heading}Usage${reset}  ${command}./build-autoconf-archive.sh${reset} [--remove]
 
 ${heading}OPTIONS${reset}
@@ -139,8 +141,8 @@ gnu_jobs="${JOBS:-$(nproc)}"
 
 ##  GitHub Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-autoconf-archive.sh
 ##  Purpose: build gnu autoconf-archive
-##  Updated: 03.16.24
-##  Script version: 1.1
+##  Updated: 12.13.26
+##  Script version: 1.2
 
 if [[ "$EUID" -eq 0 ]]; then
     echo "You must run this script without root or sudo."

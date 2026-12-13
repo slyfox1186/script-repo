@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+script_ver="1.4"
+
 TMPDIR=/tmp
 TMP=/tmp
 TEMP=/tmp
@@ -59,7 +61,7 @@ usage() {
     fi
 
     cat <<EOF
-${heading}PKG-CONFIG FOR ARM INSTALLER${reset}
+${heading}PKG-CONFIG FOR ARM INSTALLER${reset} v${script_ver}
   ${heading}Usage${reset}  ${command}./build-pkg-config-arm.sh${reset} [--remove]
 
 ${heading}OPTIONS${reset}
@@ -170,8 +172,8 @@ gnu_jobs="${JOBS:-$(nproc)}"
 
 ##  Github Script: https://github.com/slyfox1186/script-repo/edit/main/Bash/installer-scripts/gnu-software/build-pkg-config-arm.sh
 ##  Purpose: build gnu pkg-config
-##  Updated: 09.19.24
-##  Script version: 1.3
+##  Updated: 12.13.26
+##  Script version: 1.4
 
 # Set color variables
 RED='\033[0;31m'
@@ -179,7 +181,6 @@ GREEN='\033[0;32m'
 NC='\033[0m'
 
 # Set variables
-script_ver=1.3
 archive_dir="pkg-config-0.29.2"
 archive_url="https://pkgconfig.freedesktop.org/releases/$archive_dir.tar.gz"
 archive_name="${archive_dir}.tar.${archive_url##*.}"

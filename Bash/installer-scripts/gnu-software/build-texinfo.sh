@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+script_ver="1.4"
+
 TMPDIR=/tmp
 TMP=/tmp
 TEMP=/tmp
@@ -59,7 +61,7 @@ usage() {
     fi
 
     cat <<EOF
-${heading}GNU TEXINFO INSTALLER${reset}
+${heading}GNU TEXINFO INSTALLER${reset} v${script_ver}
   ${heading}Usage${reset}  ${command}./build-texinfo.sh${reset} [OPTIONS]
 
 ${heading}OPTIONS${reset}
@@ -159,8 +161,8 @@ done
 
 ##  Github Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-texinfo.sh
 ##  Purpose: build gnu texinfo
-##  Updated: 03.19.24
-##  Script version: 1.3
+##  Updated: 12.13.26
+##  Script version: 1.4
 
 # Set color variables
 RED='\033[0;31m'
@@ -168,7 +170,6 @@ GREEN='\033[0;32m'
 NC='\033[0m'
 
 # Set variables
-script_ver="1.3"
 archive_dir="texinfo-7.3"
 archive_url="https://ftp.gnu.org/gnu/texinfo/$archive_dir.tar.xz"
 archive_name="$archive_dir.tar.${archive_url##*.}"

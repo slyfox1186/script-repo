@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+script_ver="1.5"
+
 TMPDIR=/tmp
 TMP=/tmp
 TEMP=/tmp
@@ -54,8 +56,8 @@ gnu_wget() {
 
 # GitHub: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-all-gnu.sh
 # Purpose: Build various GNU programs from source code
-# Updated: 06.22.24
-# Version: 1.4
+# Updated: 12.13.26
+# Version: 1.5
 
 if [[ -t 1 && -z "${NO_COLOR:-}" && ${TERM:-} != dumb ]]; then
     CYAN=$'\033[1;36m'
@@ -225,7 +227,7 @@ print_program_grid() {
 
 show_usage() {
     cat <<EOF
-${CYAN}${BOLD}GNU SOFTWARE BUILD MANAGER${NC}
+${CYAN}${BOLD}GNU SOFTWARE BUILD MANAGER${NC} v${script_ver}
   ${CYAN}${BOLD}Usage${NC}  ${GREEN}./build-all-gnu.sh${NC} [--programs ${YELLOW}LIST${NC}] [--remove]
   Run without arguments to choose programs interactively.
   With --remove, use -p to limit removal to specific programs.

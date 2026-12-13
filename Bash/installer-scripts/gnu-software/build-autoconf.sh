@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+script_ver="1.2"
+
 TMPDIR=/tmp
 TMP=/tmp
 TEMP=/tmp
@@ -59,7 +61,7 @@ usage() {
     fi
 
     cat <<EOF
-${heading}GNU AUTOCONF INSTALLER${reset}
+${heading}GNU AUTOCONF INSTALLER${reset} v${script_ver}
   ${heading}Usage${reset}  ${command}./build-autoconf.sh${reset} [OPTIONS]
 
 ${heading}OPTIONS${reset}
@@ -174,6 +176,8 @@ gnu_jobs="${JOBS:-$(nproc)}"
 [[ "$gnu_jobs" =~ ^[1-9][0-9]*$ ]] || { printf 'JOBS must be a positive integer.\n' >&2; exit 1; }
 
 # Build GNU Autoconf from source
+# Updated: 12.13.26
+# Script version: 1.2
 # You can set the version of autoconf by executing the
 # script like this: ./build-autoconf.sh --version 2.71
 

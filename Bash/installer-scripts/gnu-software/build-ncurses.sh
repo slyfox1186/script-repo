@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+script_ver="2.2"
+
 TMPDIR=/tmp
 TMP=/tmp
 TEMP=/tmp
@@ -59,7 +61,7 @@ show_usage() {
     fi
 
     cat <<EOF
-${heading}NCURSES INSTALLER${reset}
+${heading}NCURSES INSTALLER${reset} v${script_ver}
   ${heading}Usage${reset}  ${command}./build-ncurses.sh${reset} [OPTIONS]
 
 ${heading}OPTIONS${reset}
@@ -170,8 +172,8 @@ gnu_jobs="${JOBS:-$(nproc)}"
 
 ##  Github Script: https://github.com/slyfox1186/script-repo/edit/main/Bash/installer-scripts/gnu-software/build-ncurses
 ##  Purpose: build gnu ncurses
-##  Updated: 03.19.24
-##  Script version: 2.1
+##  Updated: 12.13.26
+##  Script version: 2.2
 
 # Colors
 RED='\033[0;31m'
@@ -183,7 +185,6 @@ NC='\033[0m'
 verbose=false
 silent=false
 cleanup_files=false
-script_ver="2.1"
 archive_dir="ncurses-6.4"
 archive_url="https://ftp.gnu.org/gnu/ncurses/${archive_dir}.tar.gz"
 archive_ext="${archive_url##*.}"

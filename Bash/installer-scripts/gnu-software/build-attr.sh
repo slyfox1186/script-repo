@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+script_ver="1.2"
+
 TMPDIR=/tmp
 TMP=/tmp
 TEMP=/tmp
@@ -59,7 +61,7 @@ usage() {
     fi
 
     cat <<EOF
-${heading}ATTR INSTALLER${reset}
+${heading}ATTR INSTALLER${reset} v${script_ver}
   ${heading}Usage${reset}  ${command}./build-attr.sh${reset} [--remove]
 
 ${heading}OPTIONS${reset}
@@ -139,8 +141,8 @@ gnu_jobs="${JOBS:-$(nproc)}"
 
 ##  GitHub Script: https://github.com/slyfox1186/script-repo/edit/main/Bash/installer-scripts/gnu-software/build-attr.sh
 ##  Purpose: build gnu attr
-##  Updated: 03.18.24
-##  Script version: 1.1
+##  Updated: 12.13.26
+##  Script version: 1.2
 
 if [[ "$EUID" -eq 0 ]]; then
     echo "You must run this script without root or sudo."
@@ -148,7 +150,6 @@ if [[ "$EUID" -eq 0 ]]; then
 fi
 
 # Set the variables
-script_ver=1.1
 archive_dir=attr-2.5.1
 archive_url="https://download.savannah.gnu.org/releases/attr/$archive_dir.tar.gz"
 archive_ext="${archive_url##*.}"

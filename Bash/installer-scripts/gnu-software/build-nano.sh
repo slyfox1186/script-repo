@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+script_ver="2.4"
+
 TMPDIR=/tmp
 TMP=/tmp
 TEMP=/tmp
@@ -59,7 +61,7 @@ print_usage() {
     fi
 
     cat <<EOF
-${heading}GNU NANO INSTALLER${reset}
+${heading}GNU NANO INSTALLER${reset} v${script_ver}
   ${heading}Usage${reset}  ${command}./build-nano.sh${reset} [OPTIONS]
 
 ${heading}OPTIONS${reset}
@@ -201,8 +203,8 @@ gnu_jobs="${JOBS:-$(nproc)}"
 
 # Github Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-nano.sh
 # Purpose: build gnu nano
-# Updated: 05.13.24
-# Script version: 2.3
+# Updated: 12.13.26
+# Script version: 2.4
 
 CYAN='\033[0;36m'
 GREEN='\033[0;32m'
