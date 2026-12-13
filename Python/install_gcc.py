@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """
-Build and install a signed GNU GCC release tuned for this computer (Debian/Ubuntu).
+Build and install a signed GNU GCC release tuned for this computer.
 
-Run ``install_gcc.py --help`` for usage.  Standard library only; Python 3.9 or newer.
+Runs on Debian, Ubuntu, Fedora, RHEL-compatible systems, openSUSE, Arch Linux and their derivatives.
+See ``install_gcc.py --help``. Standard library only; needs Python 3.9 or newer (RHEL 8 and openSUSE
+Leap 15 default to 3.6: run it with a newer one, e.g. ``python3.11 install_gcc.py``).
 """
 
 from __future__ import annotations
@@ -46,10 +48,9 @@ GNU_INDEX_URL = "https://ftp.gnu.org/gnu/gcc/"
 TARBALL_URL_BASES = ("https://ftpmirror.gnu.org/gcc/", "https://ftp.gnu.org/gnu/gcc/")
 SIGNATURE_URL_BASE = "https://ftp.gnu.org/gnu/gcc/"
 KEYRING_URL = "https://ftp.gnu.org/gnu/gnu-keyring.gpg"
-# The GNU keyring holds hundreds of maintainers' keys, so a good signature alone is not enough.
-# gcc.gnu.org/mirrors.html: "The archives there will be signed by one of the following GnuPG
-# keys". Fingerprints as listed there; Richard Guenther's entry is his RSA signing subkey. Every
-# release from 11.1.0 to 16.2.0 is signed by 7F74…A641 or D3A9…FA62.
+# The GNU keyring holds hundreds of maintainers' keys, so the signer must also be one of the release
+# keys listed on gcc.gnu.org/mirrors.html (Richard Guenther's entry is his RSA signing subkey).
+# Releases 11.1.0 to 16.2.0 are all signed by 7F74…A641 or D3A9…FA62.
 RELEASE_KEYS_PAGE = "https://gcc.gnu.org/mirrors.html"
 GCC_RELEASE_KEYS = {
     "B215C1633BCA0477615F1B35A5B3A004745C015A": "Gerald Pfeifer",
@@ -66,8 +67,8 @@ HTTP_ATTEMPTS = 3
 USER_AGENT = f"{SCRIPT_NAME} (+https://gcc.gnu.org/install/)"
 
 DEFAULT_PREFIX_ROOT = "/usr/local"
-# Debian's default PATH; /usr/local is excluded from the *build* PATH so locally installed tools
-# (make, as, ld wrappers, ccache) cannot leak into the bootstrap.
+# Login PATH. The build PATH leaves out /usr/local so locally installed make, as, ld or ccache
+# cannot leak into the bootstrap.
 DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 BUILD_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 HOST_CC = "/usr/bin/gcc"
@@ -75,28 +76,150 @@ HOST_CXX = "/usr/bin/g++"
 HOST_MAKE = "/usr/bin/make"
 CONFIG_SHELL = "/bin/bash"  # INSTALL/prerequisites.html: "use bash to be sure"
 
-BUILD_PACKAGES = (
-    "build-essential",
-    "dpkg-dev",
-    "libgmp-dev",
-    "libmpfr-dev",
-    "libmpc-dev",
-    "libisl-dev",
-    "libzstd-dev",
-    "zlib1g-dev",
-    "flex",
-    "bison",
-    "m4",
-    "gawk",
-    "xz-utils",
-    "gpgv",
-    "file",
+# os-release ID / ID_LIKE values for each family; derivatives (Mint, Rocky, Manjaro, …) match
+# through ID_LIKE.
+FAMILY_IDS: tuple[tuple[str, frozenset[str]], ...] = (
+    ("debian", frozenset({"debian", "ubuntu"})),
+    ("fedora", frozenset({"fedora", "rhel", "centos", "rocky", "almalinux", "ol", "amzn"})),
+    ("suse", frozenset({"suse", "opensuse", "opensuse-leap", "opensuse-tumbleweed", "sles"})),
+    ("arch", frozenset({"arch", "archlinux"})),
 )
-# INSTALL/prerequisites.html: DejaGnu, Expect and Tcl run the test suite; autogen is "Necessary
-# to run 'make check' for fixinc".
-TEST_PACKAGES = ("dejagnu", "expect", "autogen")
-# --multilib: the 32-bit glibc headers, start files and libraries the -m32 runtimes link against.
-MULTILIB_PACKAGES = ("libc6-dev-i386",)
+NATIVE_IDS = frozenset(
+    {
+        "debian",
+        "ubuntu",
+        "fedora",
+        "rhel",
+        "centos",
+        "rocky",
+        "almalinux",
+        "opensuse-leap",
+        "opensuse-tumbleweed",
+        "arch",
+    }
+)
+
+
+@dataclass(frozen=True)
+class FamilyPackages:
+    """Package names for one distribution family; optional ones are installed if the repositories
+    have them.
+    """
+
+    manager: str
+    build: tuple[str, ...]
+    optional: tuple[str, ...] = ()
+    test: tuple[str, ...] = ("dejagnu", "expect")
+    # INSTALL/prerequisites.html: autogen is "Necessary to run 'make check' for fixinc".
+    optional_test: tuple[str, ...] = ("autogen",)
+    multilib: tuple[str, ...] = ()
+    hint: str = ""
+
+
+PACKAGES: dict[str, FamilyPackages] = {
+    "debian": FamilyPackages(
+        manager="apt",
+        build=(
+            "build-essential",
+            "libgmp-dev",
+            "libmpfr-dev",
+            "libmpc-dev",
+            "libisl-dev",
+            "libzstd-dev",
+            "zlib1g-dev",
+            "flex",
+            "bison",
+            "m4",
+            "gawk",
+            "xz-utils",
+            "gpgv",
+            "file",
+        ),
+        # libc6-dev-i386 is the 32-bit glibc. gcc-multilib makes asm/errno.h reachable for -m32;
+        # without it a multilib bootstrap fails in libgcc.
+        multilib=("gcc-multilib", "libc6-dev-i386"),
+    ),
+    "fedora": FamilyPackages(
+        manager="dnf",
+        build=(
+            "gcc",
+            "gcc-c++",
+            "make",
+            "binutils",
+            "glibc-devel",
+            "gmp-devel",
+            "mpfr-devel",
+            "libmpc-devel",
+            "libzstd-devel",
+            "zlib-devel",
+            "flex",
+            "bison",
+            "m4",
+            "gawk",
+            "xz",
+            "gnupg2",
+            "file",
+            "diffutils",
+            "tar",
+        ),
+        # RHEL-compatible systems get isl-devel from EPEL.
+        optional=("isl-devel",),
+        multilib=("glibc-devel.i686", "libgcc.i686"),
+        hint="On RHEL, CentOS Stream, Rocky, Alma and Oracle Linux, enable the CodeReady "
+        "Builder (CRB) and EPEL repositories, then run again.",
+    ),
+    "suse": FamilyPackages(
+        manager="zypper",
+        build=(
+            "gcc",
+            "gcc-c++",
+            "make",
+            "binutils",
+            "glibc-devel",
+            "gmp-devel",
+            "mpfr-devel",
+            "mpc-devel",
+            "isl-devel",
+            "libzstd-devel",
+            "zlib-devel",
+            "flex",
+            "bison",
+            "m4",
+            "gawk",
+            "xz",
+            "gpg2",
+            "file",
+            "diffutils",
+            "tar",
+        ),
+        multilib=("gcc-32bit", "glibc-devel-32bit"),
+    ),
+    "arch": FamilyPackages(
+        manager="pacman",
+        build=(
+            "base-devel",
+            "gmp",
+            "mpfr",
+            "libmpc",
+            "libisl",
+            "zstd",
+            "zlib",
+            "flex",
+            "bison",
+            "m4",
+            "gawk",
+            "xz",
+            "gnupg",
+            "file",
+            "diffutils",
+        ),
+        multilib=("lib32-glibc", "lib32-gcc-libs"),
+        hint="Run 'sudo pacman -Syu' first; --multilib also needs the [multilib] repository "
+        "enabled in /etc/pacman.conf.",
+    ),
+}
+MULTILIB_PROBE = "#include <errno.h>\n#include <gnu/stubs.h>\nint main(void){return EINTR==0;}\n"
+ISL_HEADER = "/usr/include/isl/version.h"
 # INSTALL/prerequisites.html: "Binutils 2.35 or newer is required for LTO to work correctly with
 # GNU libtool that includes doing a bootstrap with LTO enabled."
 MIN_LTO_BINUTILS = (2, 35)
@@ -120,7 +243,7 @@ LANGUAGE_DIRS = {
 # INSTALL/prerequisites.html: these front ends need an existing toolchain for their language.
 LANGUAGE_PREREQS = {"ada": "gnat", "d": "gdc", "rust": "cargo"}
 
-# Heuristics, reported as such in the plan output and replaced by measurements in the manifest.
+# Planning heuristics; the manifest records measured values.
 GIB = 1024**3
 MEM_GIB_PER_JOB = 2
 MEM_GIB_PER_LINK = 8
@@ -128,8 +251,8 @@ MAX_LINK_SERIALIZATION = 4
 MIN_BUILD_DISK_GIB = 40
 MIN_PREFIX_DISK_GIB = 3
 LOW_MEMORY_GIB = 8
-# A compiler or linker killed for lack of memory prints one of these; the build is then resumed
-# with half the jobs, at most this many times.
+# Output meaning a compiler or linker was killed for lack of memory. The build then resumes with
+# half the jobs, at most MAX_OOM_RETRIES times.
 OOM_RE = re.compile(
     r"Killed signal terminated program|terminated with signal 9|virtual memory exhausted"
     r"|out of memory allocating|[Cc]annot allocate memory|internal compiler error: Killed"
@@ -138,7 +261,7 @@ MAX_OOM_RETRIES = 2
 
 ALT_GROUP = "local-gcc"
 ALT_BIN_DIR = "/usr/local/bin"
-# Slave tool -> which tool of the candidate provides it (cc/c++ are the C and C++ drivers).
+# (slave link, tool that provides it); cc and c++ are the C and C++ drivers.
 ALT_SLAVES = (
     ("g++", "g++"),
     ("cc", "gcc"),
@@ -165,8 +288,7 @@ SAFE_PATH_RE = re.compile(r"^/[A-Za-z0-9._+/-]+$")
 VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 SERIES_RANGE_RE = re.compile(r"^(\d+)-(\d+)$")
 
-# Aliases exist only for the type checker, so importing on an old Python still reaches the
-# friendly version message in main() instead of failing on a subscripted builtin.
+# Type-checker-only aliases, so an old Python still reaches main()'s version message.
 if TYPE_CHECKING:
     Version = tuple[int, int, int]
     Milestone = tuple[re.Pattern[str], Callable[[re.Match[str]], str]]
@@ -197,7 +319,7 @@ def _raise_terminated(signum: int, _frame: object) -> None:
 
 
 def install_signal_handlers() -> None:
-    """Without this, SIGTERM/SIGHUP would kill Python but orphan the make tree in its session."""
+    """Turn SIGTERM and SIGHUP into Terminated, so the make tree stops too."""
     for signum in (signal.SIGTERM, signal.SIGHUP):
         if signal.getsignal(signum) is not signal.SIG_IGN:  # respect nohup
             signal.signal(signum, _raise_terminated)
@@ -335,31 +457,29 @@ OPTION_GROUPS: tuple[tuple[str, tuple[Opt, ...]], ...] = (
         (
             Opt(
                 ("--major",),
-                "GCC release series to build (11 up to the newest published): one (15), "
-                "several (13,15), a range (11-13) or all. Several series are built one after "
-                "another. Prompted for when omitted.",
+                "GCC series to build: one (15), several (13,15), a range (11-13) or all. Several "
+                "are built in turn. Asked for when omitted.",
                 "LIST",
                 "str",
                 "major",
             ),
             Opt(
                 ("--gcc-version",),
-                "Exact stable release(s), e.g. 16.2.0 or 14.3.0,16.2.0. Skips both prompts.",
+                "Exact release(s), e.g. 16.2.0 or 14.3.0,16.2.0. Skips both prompts.",
                 "X.Y.Z",
                 "str",
                 "gcc_version",
             ),
             Opt(
                 ("--latest",),
-                "Take the newest release of each --major series (or of the newest series) "
+                "Take the newest release of each --major series (default: the newest series) "
                 "without asking.",
                 dest="latest",
             ),
             Opt(
                 ("--trust-key",),
                 "Also accept signatures from this key (40-hex fingerprint; comma-separate "
-                f"several). Only for a new GCC release key: check it on {RELEASE_KEYS_PAGE} "
-                "first.",
+                f"several). Only for a new GCC release key listed on {RELEASE_KEYS_PAGE}.",
                 "FPR",
                 "str",
                 "trust_key",
@@ -371,9 +491,8 @@ OPTION_GROUPS: tuple[tuple[str, tuple[Opt, ...]], ...] = (
         (
             Opt(
                 ("--languages",),
-                "Comma-separated front ends. c and c++ are always built "
-                "(bootstrap needs them). Extra: obj-c++, go, d, ada, m2, rust, cobol, algol68 "
-                "where the release has them.",
+                "Comma-separated front ends; c and c++ are always built. Also available where the "
+                "release has them: obj-c++, go, d, ada, m2, rust, cobol, algol68.",
                 "LIST",
                 "str",
                 "languages",
@@ -381,52 +500,49 @@ OPTION_GROUPS: tuple[tuple[str, tuple[Opt, ...]], ...] = (
             ),
             Opt(
                 ("--jobs",),
-                "Parallel make jobs. Default: CPUs available to this process, capped "
-                f"at one job per {MEM_GIB_PER_JOB} GiB of available memory. If the compiler "
-                "or linker is killed for lack of memory, the build resumes with half the jobs "
-                f"(up to {MAX_OOM_RETRIES} times).",
+                f"Parallel make jobs. Default: available CPUs, at most one per {MEM_GIB_PER_JOB} "
+                "GiB of free memory. If the compiler runs out of memory, the build resumes "
+                f"with half the jobs (up to {MAX_OOM_RETRIES} times).",
                 "N",
                 "int",
                 "jobs",
             ),
             Opt(
                 ("--multilib",),
-                "x86_64 only: also build the 32-bit (-m32) runtime libraries, so the new "
-                "compiler can produce 32-bit programs. Installs libc6-dev-i386. Default: "
-                "64-bit only.",
+                "x86_64 only: also build the 32-bit (-m32) runtime libraries, so the compiler can "
+                "build 32-bit programs. Installs the distribution's 32-bit C library packages.",
                 dest="multilib",
             ),
             Opt(
                 ("--portable",),
-                "Build a compiler that runs on any CPU of this architecture and "
-                "emits generic code (no -march=native anywhere).",
+                "Build a compiler that runs on any CPU of this architecture and emits generic code"
+                " (no -march=native).",
                 dest="portable",
             ),
             Opt(
                 ("--no-pgo",),
-                "Use 'make bootstrap' (stage2/stage3 comparison) instead of the "
+                "Use 'make bootstrap' (with the stage 2/3 comparison) instead of the "
                 "profile-guided 'make profiledbootstrap'.",
                 dest="no_pgo",
             ),
             Opt(
                 ("--run-tests",),
-                "Run the GCC test suite (make -k check) before installing and "
-                "report its summary. Installs dejagnu, expect and autogen. Adds hours.",
+                "Run the test suite (make -k check) before installing and report the results. "
+                "Installs DejaGnu and Expect. Adds hours.",
                 dest="run_tests",
             ),
             Opt(
                 ("--resume",),
-                "Continue an interrupted or failed build of the same release with the same "
-                "settings instead of asking (runs without a terminal or with --yes otherwise "
-                "start over).",
+                "Continue an interrupted or failed build of the same release and settings without "
+                "asking. Otherwise you are asked; with --yes or no terminal, the build starts "
+                "over.",
                 dest="resume",
             ),
             Opt(
                 ("--clean",),
-                "Delete every gcc_X.Y.Z_installer/ folder earlier runs left beside this script "
-                "(build and source trees, logs, manifests), report success or failure, and "
-                "exit. Downloaded tarballs, other files beside the script and installed "
-                "compilers are kept. Runs on its own; with --dry-run it only lists.",
+                "Delete every gcc_X.Y.Z_installer/ folder beside this script (build trees, logs, "
+                "manifests) and exit. Tarballs and installed compilers are kept. With --dry-run, "
+                "only list them.",
                 dest="clean",
             ),
         ),
@@ -444,15 +560,14 @@ OPTION_GROUPS: tuple[tuple[str, tuple[Opt, ...]], ...] = (
             ),
             Opt(
                 ("--keep-cache",),
-                "Answer the 'delete the leftover build files?' prompt with no: keep the "
-                "source and build trees after a verified install.",
+                "Keep the source and build trees after a verified install (answers no to the "
+                "cleanup prompt).",
                 dest="keep_cache",
             ),
             Opt(
                 ("--versioned-commands",),
-                f"Add version-suffixed commands (gcc-X.Y.Z, g++-X.Y.Z, …) to {ALT_BIN_DIR} "
-                "without asking, so each installed release can be run by name without "
-                "changing the default. Asked for otherwise (in a terminal).",
+                f"Add gcc-X.Y.Z, g++-X.Y.Z, … to {ALT_BIN_DIR} without asking, so each "
+                "release can be run by name. The default compiler is unchanged.",
                 dest="versioned_commands",
             ),
         ),
@@ -462,8 +577,8 @@ OPTION_GROUPS: tuple[tuple[str, tuple[Opt, ...]], ...] = (
         (
             Opt(
                 ("--switch-only",),
-                "Skip building: show every GCC on this computer and choose "
-                "which one 'gcc', 'cc', 'g++' … run by default.",
+                "Skip building: list every GCC on this computer and choose which one gcc, cc, g++ "
+                "… run by default.",
                 dest="switch_only",
             ),
         ),
@@ -473,29 +588,27 @@ OPTION_GROUPS: tuple[tuple[str, tuple[Opt, ...]], ...] = (
         (
             Opt(
                 ("-y", "--yes"),
-                "Answer yes to download/dependency/build confirmations, and to installing "
-                "despite unexpected test-suite failures (GCC releases normally have some; "
-                "they are reported). Never deletes an installed compiler and never changes "
-                "the default compiler.",
+                "Answer yes to the download, package, build and test-failure prompts (releases "
+                "normally have some test failures; they are reported). Never deletes an installed "
+                "compiler or changes the default.",
                 dest="yes",
             ),
             Opt(
                 ("-v", "--verbose"),
-                "Stream the complete, unfiltered output of configure, make, the test suite and "
-                "apt to the terminal while it runs. Without it you see one line per key step "
-                "(each bootstrap stage and component) under a live status line. Everything is "
-                "always saved in logs/.",
+                "Stream the full output of configure, make, the tests and the package manager. "
+                "Without it, one line per key step appears under a live status line. Full logs are"
+                " always kept in logs/.",
                 dest="verbose",
             ),
             Opt(
                 ("--dry-run",),
-                "Select, download, verify and extract, then print the exact "
-                "configure/make plan. No sudo, no apt, no build, no install.",
+                "Select, download, verify and extract, then print the configure and make plan. No "
+                "sudo, packages, build or install.",
                 dest="dry_run",
             ),
             Opt(
                 ("--no-color",),
-                "Disable colors (also honoured: NO_COLOR, FORCE_COLOR).",
+                "Disable colors (NO_COLOR and FORCE_COLOR are also honored).",
                 dest="no_color",
             ),
             Opt(("-h", "--help"), "Show this help and exit.", dest="help"),
@@ -504,40 +617,37 @@ OPTION_GROUPS: tuple[tuple[str, tuple[Opt, ...]], ...] = (
 )
 
 EXAMPLES = (
-    ("", "Interactive: pick a series, press Enter for its newest release"),
-    ("--major 15", "Choose among the GCC 15 releases (Enter = newest)"),
-    ("--gcc-version 16.2.0 --yes", "Unattended build of an exact release"),
-    ("--major 14-16 --latest", "Newest release of GCC 14, 15 and 16, one after another"),
-    ("--latest --multilib", "Newest release, able to build 32-bit programs too"),
+    ("", "Interactive: pick a series; Enter takes its newest release"),
+    ("--major 15", "Pick a GCC 15 release (Enter = newest)"),
+    ("--gcc-version 16.2.0 --yes", "Unattended build of one exact release"),
+    ("--major 14-16 --latest", "Newest GCC 14, 15 and 16, built in turn"),
+    ("--latest --multilib", "Newest release, with 32-bit support"),
     ("--latest --run-tests", "Newest release, with the full test suite"),
-    ("--latest --verbose", "Newest release; show the full compiler output"),
-    ("--dry-run --major 13 --latest", "Show exactly what would be configured"),
-    ("--switch-only", "Just change which GCC is the default"),
-    ("--clean", "Delete all leftover build folders, then exit"),
+    ("--latest --verbose", "Newest release, showing the full build output"),
+    ("--dry-run --major 13 --latest", "Show what would be configured"),
+    ("--switch-only", "Only change the default GCC"),
+    ("--clean", "Delete leftover build folders and exit"),
 )
 
 WORKFLOW = (
-    "Finds stable releases on ftp.gnu.org (no git, no snapshots) and asks which one(s) you "
-    "want. Several releases are built one after another, with one summary at the end.",
-    "Downloads gcc-X.Y.Z.tar.xz next to this script, checks its GnuPG signature and requires "
-    "the signer to be one of GCC's published release keys.",
-    "Installs missing build packages with apt (after asking).",
-    "Extracts into gcc_X.Y.Z_installer/ beside the script; builds out of tree in its build/ "
-    "directory; logs go to its logs/ directory.",
-    "Configures for this machine: native CPU for GCC itself and for the code it generates, "
-    "LTO + profile-guided bootstrap, shared runtime libraries, release checking. Stage 1 is "
-    "compiled by the OS gcc; GCC then rebuilds itself.",
-    "Runs 'make install-strip' as you into a staging directory, copies the result into "
-    "<prefix-root>/gcc-X.Y.Z with sudo, and adds a RUNPATH rule so programs find its newer "
-    "libstdc++ without touching the system loader.",
-    "Verifies the installed compiler with real compile-and-run tests.",
-    "Offers to make it (or any other GCC here) the default via update-alternatives in "
-    "/usr/local/bin, and to add version-suffixed commands such as gcc-16.2.0 there; the OS "
-    "compiler in /usr/bin is never modified.",
-    "Finally asks whether to delete the leftover source and build trees (logs are kept); "
-    "--keep-cache answers no.",
-    "If a build was interrupted or failed, the next run with the same settings offers to "
-    "resume it: make continues where it stopped and keeps the finished work.",
+    "Lists the stable releases on ftp.gnu.org and asks which to build. Several releases are "
+    "built in turn, with one summary at the end.",
+    "Downloads gcc-X.Y.Z.tar.xz beside this script and checks that its GnuPG signature comes "
+    "from one of GCC's published release keys.",
+    "Installs missing build packages with apt, dnf, zypper or pacman (after asking).",
+    "Extracts into gcc_X.Y.Z_installer/ beside the script, builds in its build/ folder and logs "
+    "to its logs/ folder.",
+    "Configures for this machine: native CPU tuning for GCC and the code it emits, an LTO and "
+    "profile-guided bootstrap, shared runtime libraries, release checking. The OS gcc builds "
+    "stage 1; GCC then rebuilds itself.",
+    "Installs into a staging folder as you, copies that into <prefix-root>/gcc-X.Y.Z with sudo, "
+    "and adds a RUNPATH rule so programs find its libstdc++ without changing the system loader.",
+    "Checks the installed compiler by building and running test programs.",
+    "Offers to make it (or another GCC here) the default in /usr/local/bin and to add commands "
+    "such as gcc-16.2.0 there. /usr/bin is never touched.",
+    "Asks whether to delete the source and build trees (logs are kept); --keep-cache answers no.",
+    "After an interrupted or failed build, the next run with the same settings offers to resume "
+    "where make stopped.",
 )
 
 
@@ -561,12 +671,14 @@ def render_help() -> str:
     lines.append("")
     lines.extend(
         textwrap.wrap(
-            "Downloads a signed stable GCC release, builds it optimized for the CPU it runs on, "
-            "installs it under /usr/local/gcc-X.Y.Z (shared runtime libraries) and lets you "
-            "choose the system's default gcc. For Debian and Ubuntu.",
+            "Downloads a signed stable GCC release, builds it optimized for this CPU, installs "
+            "it under /usr/local/gcc-X.Y.Z and lets you choose the system's default gcc. Runs on "
+            "Debian, Ubuntu, Fedora, RHEL-compatible systems, openSUSE, Arch Linux and their "
+            "derivatives.",
             width=width - 2,
             initial_indent="  ",
             subsequent_indent="  ",
+            break_on_hyphens=False,
         )
     )
     lines.append("")
@@ -595,10 +707,10 @@ def render_help() -> str:
                 text += f" [default: {opt.default}]"
             if narrow:
                 lines.append(f"  {colored}")
-                for w in textwrap.wrap(text, width=width - 8):
+                for w in textwrap.wrap(text, width=width - 8, break_on_hyphens=False):
                     lines.append(f"      {_color_default(w)}")
                 continue
-            wrapped = textwrap.wrap(text, width=desc_width) or [""]
+            wrapped = textwrap.wrap(text, width=desc_width, break_on_hyphens=False) or [""]
             if len(plain) + 2 > col:
                 lines.append(f"  {colored}")
                 lines.extend(" " * (col + 2) + _color_default(w) for w in wrapped)
@@ -619,50 +731,50 @@ def render_help() -> str:
         )
         if stacked:
             lines.append(f"  {colored_cmd}")
-            lines.extend(f"      {S(w, 'dim')}" for w in textwrap.wrap(what, width=width - 8))
+            lines.extend(
+                f"      {S(w, 'dim')}"
+                for w in textwrap.wrap(what, width=width - 8, break_on_hyphens=False)
+            )
             continue
-        wrapped = textwrap.wrap(what, width=width - ex_col - 3) or [""]
+        wrapped = textwrap.wrap(what, width=width - ex_col - 3, break_on_hyphens=False) or [""]
         lines.append(f"  {colored_cmd}{' ' * (ex_col - len(cmd))}{S(wrapped[0], 'dim')}")
         lines.extend(" " * (ex_col + 2) + S(w, "dim") for w in wrapped[1:])
 
     lines.append("")
     lines.append(S("WHAT IT DOES", "bold", "bmagenta"))
     for i, step in enumerate(WORKFLOW, 1):
-        bullet = S(f"{i}", "bold", "bcyan") + " " + S(S.sym("▸", ">"), "cyan")
-        wrapped = textwrap.wrap(step, width=width - 8) or [""]
+        bullet = S(f"{i:>2}", "bold", "bcyan") + " " + S(S.sym("▸", ">"), "cyan")
+        wrapped = textwrap.wrap(step, width=width - 9, break_on_hyphens=False) or [""]
         lines.append(f"  {bullet} {wrapped[0]}")
-        lines.extend(f"      {w}" for w in wrapped[1:])
+        lines.extend(f"       {w}" for w in wrapped[1:])
 
     lines.append("")
     lines.append(S("GOOD TO KNOW", "bold", "bmagenta"))
     notes = (
-        "Run as your normal user; sudo is requested only for apt, copying the finished "
-        "installation into place, the RUNPATH specs file, update-alternatives and the "
-        "version-suffixed command links. make never runs as root.",
-        "An existing installation directory is never overwritten. An incomplete one an earlier "
-        "run left behind is deleted only after you confirm.",
-        "GCC is built against glibc's iconv even when GNU libiconv's iconv.h is in "
-        "/usr/local/include: the build alone gets an include directory that puts glibc's header "
-        "first, so the compiler and libstdc++ never depend on /usr/local/lib/libiconv.so.2. "
-        "Nothing on the system is moved or changed.",
-        "Resuming relies on make deleting half-written files when it is stopped. After Ctrl-C, "
-        "SIGTERM or a closed terminal that is safe; after kill -9, a crash or a power loss the "
-        "script suggests starting over instead.",
-        "Default PIE and -fstack-protector-strong match the distro compiler. Ubuntu's gcc also "
-        "defaults to -D_FORTIFY_SOURCE (when optimizing), -Wformat -Wformat-security, "
-        "-fstack-clash-protection, -fcf-protection and -z relro -z now through distribution "
-        "patches that upstream GCC has no configure switch for: pass them explicitly, or use "
-        "-fhardened (GCC 14+), which enables most of them.",
-        "Programs you compile default to this computer's CPU (-march=native) and find this "
-        "GCC's runtime libraries through a RUNPATH into its prefix. For binaries that run "
-        "elsewhere, pass an explicit -march (e.g. x86-64-v2) and -static-libstdc++ "
-        "-static-libgcc.",
-        "The build takes a long time (hours with --run-tests) and tens of GiB of disk. When "
-        "several releases are built in one run, you are asked once at the start whether to "
-        "delete each release's build trees as soon as it is installed and verified.",
+        "Run as your normal user. sudo is used only for the package manager, copying the "
+        "installation into place, the RUNPATH specs file and the links in /usr/local/bin; make "
+        "never runs as root.",
+        "An existing installation directory is never overwritten. An incomplete one from an "
+        "earlier run is deleted only after you confirm.",
+        "If GNU libiconv's iconv.h is in /usr/local/include, the build is pointed at glibc's "
+        "instead, so GCC never depends on libiconv.so.2. Nothing on the system changes.",
+        "Resuming relies on make deleting half-written files when stopped. That holds after "
+        "Ctrl-C, SIGTERM or a closed terminal; after kill -9, a crash or a power cut the script "
+        "suggests starting over.",
+        "PIE is on by default, and -fstack-protector-strong when the distro compiler has it. Some "
+        "distro compilers (Ubuntu's, for one) also default to -D_FORTIFY_SOURCE, -Wformat "
+        "-Wformat-security, -fstack-clash-protection, -fcf-protection and -z relro -z now through "
+        "patches upstream GCC lacks. Pass them yourself, or use -fhardened (GCC 14+), which "
+        "covers most of them.",
+        "Programs you compile target this computer's CPU (-march=native) and find this GCC's "
+        "runtime libraries through a RUNPATH. For binaries meant for other machines, pass an "
+        "explicit -march (e.g. x86-64-v2) plus -static-libstdc++ -static-libgcc.",
+        "A build takes a long time (hours with --run-tests) and tens of GiB of disk. For several "
+        "releases, you are asked once at the start whether to delete each one's build trees "
+        "after it installs.",
     )
     for note in notes:
-        wrapped = textwrap.wrap(note, width=width - 6)
+        wrapped = textwrap.wrap(note, width=width - 6, break_on_hyphens=False)
         lines.append(f"  {S(S.sym('•', '*'), 'cyan')} {wrapped[0]}")
         lines.extend(f"    {w}" for w in wrapped[1:])
     lines.append("")
@@ -767,7 +879,7 @@ def privileged(cmd: Sequence[str]) -> list[str]:
 
 
 class SudoKeeper:
-    """Refreshes the sudo timestamp while a long build runs so the final install does not stall."""
+    """Keeps the sudo timestamp fresh during a long build so the final install does not stall."""
 
     def __init__(self) -> None:
         self._stop = threading.Event()
@@ -804,7 +916,7 @@ class SudoKeeper:
 
 
 class MemorySampler:
-    """Records the lowest MemAvailable seen while a step runs (reported as measured headroom)."""
+    """Records the lowest MemAvailable seen while a step runs."""
 
     def __init__(self) -> None:
         self.minimum: int | None = None
@@ -838,7 +950,7 @@ def _component(path: str) -> str:
     return f"{parts[-1]} (runtime library)"
 
 
-# Progress lines printed by GCC's own top-level Makefile.in and DejaGnu summaries.
+# Progress lines from GCC's top-level Makefile and DejaGnu summaries.
 BUILD_MILESTONES: tuple[Milestone, ...] = (
     (
         re.compile(r"^Configuring stage (\S+) in (\S+)"),
@@ -868,17 +980,17 @@ STAGE_NAMES = {
 
 
 class Runner:
-    """Runs long commands; output always goes to a log file.
+    """Runs long commands, always logging their output.
 
-    Quiet mode shows one line per key step (stages, components, test suites) under a live status
-    line; verbose mode streams the complete, unfiltered output to the terminal as well.
+    Quiet mode shows one line per key step under a live status line; verbose mode also streams the
+    full output.
     """
 
     def __init__(self, log_dir: Path, verbose: bool) -> None:
         self.log_dir = log_dir
         self.verbose = verbose
         self.counter = 0
-        # True once stopping a command needed SIGKILL, which gives make no chance to delete
+        # Set when stopping a command took SIGKILL, which leaves make no chance to delete
         # half-written targets.
         self.forced_stop = False
         # Whether the last command's output matched its `watch` pattern.
@@ -949,8 +1061,8 @@ class Runner:
             finally:
                 reader.join(timeout=30)
                 pump.close()
-                # A leftover process that still holds the pipe keeps the reader blocked; closing
-                # the pipe under it would block too, so it is left to the daemon thread.
+                # A leftover process holding the pipe keeps the reader blocked, and closing the pipe
+                # would block too, so it is left to the daemon thread.
                 if not reader.is_alive():
                     proc.stdout.close()
                 self.watch_hit = pump.watch_hit
@@ -971,7 +1083,7 @@ class Runner:
 
 
 class _Pump:
-    """Copies child output to the log (and terminal in verbose mode); queues milestones."""
+    """Copies child output to the log (and the terminal in verbose mode) and queues milestones."""
 
     def __init__(
         self,
@@ -1022,11 +1134,11 @@ class _Pump:
 
 
 def _terminate(proc: subprocess.Popen[bytes], own_group: bool) -> bool:
-    """Stop a child after Ctrl-C, SIGTERM or SIGHUP; True if its group had to be SIGKILLed.
+    """Stop a child after Ctrl-C, SIGTERM or SIGHUP; True if its group needed SIGKILL.
 
-    An unprivileged child leads its own session, so its whole process group gets TERM, then KILL.
-    sudo shares the terminal's process group, so Ctrl-C already reached it. It relays SIGTERM to
-    its command, but a SIGKILL would orphan that root process, so sudo is never killed.
+    An unprivileged child leads its own session, so its process group gets TERM, then KILL. sudo
+    shares the terminal's process group, so Ctrl-C already reached it; it relays SIGTERM, and is
+    never SIGKILLed because that would orphan its root child.
     """
     if proc.poll() is not None:
         return False
@@ -1210,19 +1322,33 @@ def read_os_release(path: Path = Path("/etc/os-release")) -> dict[str, str]:
     return data
 
 
-def check_os(os_release: dict[str, str]) -> str:
-    """Return a description of the distribution; raise unless it is Debian-family."""
+@dataclass(frozen=True)
+class Distro:
+    family: str  # a key of PACKAGES
+    pretty: str
+    native: bool  # the family's own distribution, not a derivative
+
+    @property
+    def packages(self) -> FamilyPackages:
+        return PACKAGES[self.family]
+
+
+def check_os(os_release: dict[str, str]) -> Distro:
+    """The distribution family from os-release; raises for an unknown system."""
     distro_id = os_release.get("ID", "").lower()
     like = os_release.get("ID_LIKE", "").lower().split()
     pretty = os_release.get("PRETTY_NAME") or distro_id or "unknown"
-    if distro_id in ("debian", "ubuntu"):
-        return pretty
-    if "debian" in like or "ubuntu" in like:
-        warn(f"{pretty} is a Debian/Ubuntu derivative: supported on a best-effort basis.")
-        return pretty
+    for candidate in [distro_id, *like]:
+        for family, ids in FAMILY_IDS:
+            if candidate in ids:
+                distro = Distro(family, pretty, distro_id in NATIVE_IDS)
+                if not distro.native:
+                    warn(f"{pretty}: using the {family} family's packages (best effort).")
+                return distro
     raise InstallerError(
         f"Unsupported operating system: {pretty}.",
-        "This installer supports Debian and Ubuntu (it relies on apt, dpkg and multiarch paths).",
+        "Supported: Debian, Ubuntu, Fedora, RHEL-compatible systems, openSUSE, Arch Linux and "
+        "their derivatives (glibc-based, with apt, dnf, zypper or pacman).",
     )
 
 
@@ -1241,7 +1367,7 @@ def read_meminfo() -> dict[str, int]:
 
 
 def cgroup_memory_limit() -> int | None:
-    """Tightest cgroup v2 memory headroom (max - current) along this process's cgroup path."""
+    """Tightest cgroup v2 memory headroom (max - current) on this process's cgroup path."""
     try:
         text = Path("/proc/self/cgroup").read_text(encoding="ascii")
     except OSError:
@@ -1312,23 +1438,72 @@ def dpkg_installed(packages: Sequence[str]) -> set[str]:
     return installed
 
 
+RPM_ARCH_RE = re.compile(r"\.(?:i686|x86_64|aarch64|noarch)$")
+
+
+def installed_packages(family: str, packages: Sequence[str]) -> set[str]:
+    """Which of the packages (or capabilities they name) are installed."""
+    if not packages:
+        return set()
+    if family == "debian":
+        return dpkg_installed(packages)
+    if family in ("fedora", "suse"):
+        found: set[str] = set()
+        for name in packages:
+            # name.arch is queried by name; other names may come from another package (Fedora's
+            # zlib-devel is provided by zlib-ng-compat-devel).
+            how = [] if RPM_ARCH_RE.search(name) else ["--whatprovides"]
+            if capture(["rpm", "-q", "--quiet", *how, name]).returncode == 0:
+                found.add(name)
+        return found
+    if family == "arch":
+        # pacman -T prints the dependencies that are not satisfied, provides included.
+        result = capture(["pacman", "-T", *packages])
+        if result.returncode not in (0, 127):
+            return set()
+        missing = set(result.stdout.split())
+        return {name for name in packages if name not in missing}
+    raise InstallerError(f"No package query for the {family} family.")
+
+
+def package_install_commands(family: str, packages: Sequence[str]) -> list[tuple[str, list[str]]]:
+    """(log name, command) steps that install packages non-interactively; run them with sudo."""
+    if family == "debian":
+        # Output goes to a log, so apt would warn that its CLI is unstable; it has honored this
+        # option since at least 2.0.2.
+        apt = ["env", "DEBIAN_FRONTEND=noninteractive", "apt", "-o"]
+        apt.append("Apt::Cmd::Disable-Script-Warning=true")
+        return [("apt-install", [*apt, "install", "-y", "--no-install-recommends", *packages])]
+    if family == "fedora":
+        dnf = "dnf" if shutil.which("dnf", path=DEFAULT_PATH) else "yum"
+        return [(f"{dnf}-install", [dnf, "install", "-y", *packages])]
+    if family == "suse":
+        zypper = ["zypper", "--non-interactive", "install", "--no-recommends", *packages]
+        return [("zypper-install", zypper)]
+    if family == "arch":
+        # No -y: refreshing the databases without upgrading is a partial upgrade on Arch.
+        return [("pacman-install", ["pacman", "-S", "--needed", "--noconfirm", *packages])]
+    raise InstallerError(f"No package manager for the {family} family.")
+
+
 def native_triplet() -> str:
-    """Debian multiarch triplet of this host, cross-checked against the distro compiler."""
+    """The host triplet the system gcc reports (x86_64-linux-gnu, x86_64-redhat-linux,
+    x86_64-pc-linux-gnu, …), checked against dpkg where it exists.
+    """
     env = clean_env()  # built from scratch, so DEB_HOST_* overrides cannot leak in
-    arch = capture(["dpkg-architecture", "-qDEB_HOST_GNU_TYPE"], env=env)
-    if arch.returncode != 0 or not arch.stdout.strip():
-        raise InstallerError(
-            "dpkg-architecture failed: " + (arch.stderr.strip() or "no output"),
-            "Install dpkg-dev.",
-        )
-    triplet = arch.stdout.strip()
     machine = capture([HOST_CC, "-dumpmachine"], env=env).stdout.strip()
-    if machine != triplet:
+    if not machine:
         raise InstallerError(
-            f"Host compiler {HOST_CC} targets '{machine}' but dpkg reports '{triplet}'.",
-            "Only native builds are supported; check the build-essential installation.",
+            f"{HOST_CC} -dumpmachine printed nothing.", "Install the C and C++ compilers."
         )
-    return triplet
+    if shutil.which("dpkg-architecture", path=BUILD_PATH):
+        arch = capture(["dpkg-architecture", "-qDEB_HOST_GNU_TYPE"], env=env).stdout.strip()
+        if arch and arch != machine:
+            raise InstallerError(
+                f"Host compiler {HOST_CC} targets '{machine}' but dpkg reports '{arch}'.",
+                "Only native builds are supported; check the compiler installation.",
+            )
+    return machine
 
 
 @dataclass
@@ -1347,27 +1522,31 @@ class HostToolchain:
 
 
 def binutils_version(ld_version: str) -> tuple[int, int] | None:
-    """Binutils release from the first line of 'ld --version'.
+    """Binutils release from the first line of 'ld --version', e.g.
 
-    'GNU ld (GNU Binutils for Ubuntu) 2.42' -> (2, 42); gold prints the binutils release inside
-    the parentheses: 'GNU gold (GNU Binutils for Ubuntu 2.42) 1.16' -> (2, 42).
+    'GNU ld (GNU Binutils for Ubuntu) 2.42'                          -> (2, 42)
+    'GNU ld version 2.41-37.fc40'                                    -> (2, 41)
+    'GNU ld (GNU Binutils; openSUSE Tumbleweed) 2.43.1.20241009-1.1' -> (2, 43)
+    'GNU gold (GNU Binutils for Ubuntu 2.42) 1.16'                   -> (2, 42)
     """
-    match = re.search(r"\(GNU Binutils[^)]*?(\d+)\.(\d+)[^)]*\)", ld_version) or re.search(
-        r"(\d+)\.(\d+)(?:\.\d+)*\s*$", ld_version
+    match = (
+        re.search(r"\(GNU Binutils[^)]*?\b(\d+)\.(\d+)", ld_version)
+        or re.search(r"(?:\)|\bversion)\s+v?(\d+)\.(\d+)", ld_version)
+        or re.search(r"\b(\d+)\.(\d+)", ld_version)
     )
     return (int(match.group(1)), int(match.group(2))) if match else None
 
 
 def host_toolchain(target_major: int, iconv_shim_dir: Path) -> HostToolchain:
-    """The OS gcc/g++ pair that builds stage 1; later stages are built by the new GCC itself.
+    """The OS gcc/g++ that build stage 1; later stages use the new GCC.
 
-    INSTALL/build.html recommends only GCC for building stage 1 of 'make profiledbootstrap'.
+    INSTALL/build.html recommends GCC for stage 1 of 'make profiledbootstrap'.
     """
     env = clean_env()
     cc, cxx = HOST_CC, HOST_CXX
     for tool in (cc, cxx, HOST_MAKE):
         if not os.access(tool, os.X_OK):
-            raise InstallerError(f"{tool} is missing.", "Install build-essential.")
+            raise InstallerError(f"{tool} is missing.", "Install the C and C++ compilers and make.")
     cc_ver = capture([cc, "-dumpfullversion"], env=env).stdout.strip()
     cxx_ver = capture([cxx, "-dumpfullversion"], env=env).stdout.strip()
     if not cc_ver or cc_ver != cxx_ver:
@@ -1404,10 +1583,34 @@ def host_toolchain(target_major: int, iconv_shim_dir: Path) -> HostToolchain:
     )
 
 
+def check_multilib_headers(packages: Sequence[str], *, dry_run: bool) -> None:
+    """Fail early if the OS gcc cannot build a 32-bit program.
+
+    The -m32 runtimes need the same 32-bit headers and libraries, so a missing package shows up in
+    seconds instead of hours into the bootstrap.
+    """
+    with tempfile.TemporaryDirectory(prefix="install_gcc-m32.") as tmp:
+        res = capture(
+            [HOST_CC, "-m32", "-x", "c", "-", "-o", os.path.join(tmp, "a.out")],
+            env=clean_env(),
+            input_text=MULTILIB_PROBE,
+        )
+    if res.returncode == 0:
+        ok("32-bit (-m32) headers and libraries are usable.")
+        return
+    detail = (res.stderr.strip().splitlines() or ["no output"])[0]
+    message = f"{HOST_CC} -m32 cannot build a test program: {detail}"
+    hint = "Install " + " ".join(packages) + ", or drop --multilib."
+    if dry_run:
+        warn(f"{message} ({hint})")
+        return
+    raise InstallerError(message, hint)
+
+
 ICONV_PROBE = "#include <iconv.h>\n#ifdef _LIBICONV_VERSION\ninstall_gcc_gnu_libiconv\n#endif\n"
 GLIBC_ICONV_H = "/usr/include/iconv.h"
-# Searched like -isystem, so before the standard directories such as /usr/local/include
-# (GCC manual, "Environment Variables Affecting GCC"); read by the OS gcc and by every stage.
+# Searched like -isystem, ahead of /usr/local/include (GCC manual, "Environment Variables Affecting
+# GCC"); the OS gcc and every stage read them.
 INCLUDE_PATH_VARS = ("C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH")
 
 
@@ -1417,7 +1620,10 @@ def _probe_iconv(cc: str, env: dict[str, str]) -> tuple[str, bool]:
     # -H prints each header on stderr; ". " marks one included directly by the input.
     header = next((ln[2:].strip() for ln in probe.stderr.splitlines() if ln.startswith(". ")), "")
     if probe.returncode != 0 or not header:
-        raise InstallerError(f"{cc} cannot find <iconv.h>.", "Install libc6-dev.")
+        raise InstallerError(
+            f"{cc} cannot find <iconv.h>.",
+            "Install the C library headers (libc6-dev, glibc-devel).",
+        )
     return header, "install_gcc_gnu_libiconv" in probe.stdout
 
 
@@ -1426,14 +1632,12 @@ def iconv_include_env(shim: str) -> dict[str, str]:
 
 
 def glibc_iconv(cc: str, env: dict[str, str], shim_dir: Path) -> tuple[str, str]:
-    """(the <iconv.h> every stage compiles against, include directory that selects it or '').
+    """(the <iconv.h> every stage compiles against, include directory selecting it or '').
 
-    Both the OS gcc and the new GCC search /usr/local/include before /usr/include, so a GNU
-    libiconv installed there replaces glibc's iconv for the whole build. The libstdc++ manual
-    (Prerequisites, PR libstdc++/93602) says libstdc++.so.6 then needs libiconv.so.2 at run
-    time; the compiler binaries do too, and -static-libstdc++ links fail. A directory holding
-    only a link to glibc's header, passed to the build alone, puts glibc's first again without
-    touching the system.
+    GCC searches /usr/local/include before /usr/include, so a GNU libiconv installed there would
+    replace glibc's iconv for the whole build, and libstdc++.so.6 and the compiler would then need
+    libiconv.so.2 at run time (libstdc++ manual, PR libstdc++/93602). A directory holding only a
+    link to glibc's header, given to the build alone, puts glibc's first again.
     """
     header, gnu = _probe_iconv(cc, env)
     if not gnu:
@@ -1450,8 +1654,8 @@ def glibc_iconv(cc: str, env: dict[str, str], shim_dir: Path) -> tuple[str, str]
         raise InstallerError(
             f"{cc} finds GNU libiconv's {header}, and glibc's {GLIBC_ICONV_H} could not be "
             "used in its place.",
-            "A GCC built now would need libiconv.so.2 at run time. Check that libc6-dev "
-            f"provides {GLIBC_ICONV_H}.",
+            "A GCC built now would need libiconv.so.2 at run time. Check that the C library "
+            f"headers provide {GLIBC_ICONV_H}.",
         )
     info(
         f"{header} is GNU libiconv's; the build uses glibc's {GLIBC_ICONV_H} instead, so GCC "
@@ -1535,9 +1739,8 @@ def by_major(releases: Sequence[Version]) -> dict[int, list[Version]]:
 def parse_series(text: str, available: Sequence[int] | None = None) -> list[int]:
     """'15', '13,15', '11-13' or 'all' -> sorted series numbers.
 
-    With `available` (the published series) every number must be published and 'all' expands
-    to all of them; a range keeps the published series inside it. Without it only the syntax
-    and the minimum are checked ('all' then yields nothing).
+    With `available`, each number must be published, 'all' means all of them and a range keeps the
+    published ones. Without it, only the syntax and the minimum are checked.
     """
     chosen: set[int] = set()
     items = [t.strip().lower() for t in text.split(",") if t.strip()]
@@ -1678,7 +1881,7 @@ def download(urls: Sequence[str], dest: Path, label: str) -> None:
                 last = exc
                 tmp.unlink(missing_ok=True)
                 if _permanent(exc):
-                    # Retrying cannot help: a downgrade redirect or a 4xx answer is deterministic.
+                    # Retrying cannot help after a downgrade redirect or a 4xx answer.
                     info(
                         f"{label}: {urllib.parse.urlsplit(url).netloc} unusable ({exc}); "
                         "trying the next source."
@@ -1781,17 +1984,28 @@ def parse_validsig(status: str) -> list[tuple[str, str]]:
     return found
 
 
-def gpgv_verify(tarball: Path, sig: Path, keyring: Path, trusted: dict[str, str]) -> Signature:
-    """Verify with gpgv against a real keyring file (a pipe/fd keyring is rejected by gpgv).
+def find_gpgv() -> str | None:
+    """gpgv, or gpgv2 where only that name is installed (openSUSE Leap)."""
+    for name in ("gpgv", "gpgv2"):
+        found = shutil.which(name, path=BUILD_PATH)
+        if found:
+            return found
+    return None
 
-    gpgv trusts every key in the keyring, so the signer must also be in `trusted`, matched on
-    the signing (sub)key or its primary key.
+
+def gpgv_verify(
+    tarball: Path, sig: Path, keyring: Path, trusted: dict[str, str], gpgv: str = "gpgv"
+) -> Signature:
+    """Verify against a keyring file (gpgv rejects a pipe or fd keyring).
+
+    gpgv trusts every key in the keyring, so the signer (signing subkey or its primary key) must
+    also be in `trusted`.
     """
     with tempfile.TemporaryDirectory(prefix="install_gcc-gnupg.") as home:
         os.chmod(home, 0o700)
         result = capture(
             [
-                "gpgv",
+                gpgv,
                 "--homedir",
                 home,
                 "--status-fd",
@@ -1801,7 +2015,7 @@ def gpgv_verify(tarball: Path, sig: Path, keyring: Path, trusted: dict[str, str]
                 str(sig),
                 str(tarball),
             ],
-            # The PATH that Session.verify() checked: a gpgv in /usr/local/bin is not used.
+            # The PATH Session.verify() checked, so a gpgv in /usr/local/bin is never used.
             env=clean_env(),
             timeout=300,
         )
@@ -1854,7 +2068,7 @@ def ensure_plain_dir(path: Path) -> None:
 
 
 def remove_owned_tree(path: Path, container: Path, marker: str) -> None:
-    """Delete a directory this installer created (directly inside container, carrying marker)."""
+    """Delete a directory this installer created (directly inside container and carrying marker)."""
     if path.is_symlink() or not path.is_dir():
         raise InstallerError(f"{path} is not a plain directory; refusing to delete it.")
     if path.resolve().parent != container.resolve():
@@ -2050,6 +2264,8 @@ def build_plan(
     portable: bool,
     pgo: bool,
     multilib: bool = False,
+    multiarch: bool = True,
+    isl: bool = True,
 ) -> BuildPlan:
     gcc_opts = ac_user_opts(src / "gcc" / "configure")
     lib_opts = ac_user_opts(src / "libstdc++-v3" / "configure")
@@ -2078,8 +2294,15 @@ def build_plan(
         "--enable-linker-build-id",
         "--with-linker-hash-style=gnu",
         "--with-system-zlib",
-        "--enable-multiarch",
     ]
+    # Debian's library layout (/usr/lib/x86_64-linux-gnu); other distributions use lib64/lib.
+    if multiarch:
+        args.append("--enable-multiarch")
+    if not isl:
+        args.append("--without-isl")
+        notes.append(
+            f"No ISL ({ISL_HEADER} is missing): the Graphite loop optimizations are left out."
+        )
     if "enable_default_pie" in gcc_opts:
         args.append("--enable-default-pie")
     if "enable_default_ssp" in gcc_opts and toolchain.ssp_strong_default:
@@ -2162,7 +2385,7 @@ def privileged_write(path: Path, content: str, scratch: Path) -> None:
 
 
 def claim_prefix(prefix: Path) -> None:
-    """Create the prefix; fails if it already exists, so two runs can never share one."""
+    """Create the prefix; fails if it exists, so two runs never share one."""
     parent = prefix.parent
     mkdir_parent = privileged(["mkdir", "-p", "--", str(parent)])
     if not parent.is_dir() and subprocess.run(mkdir_parent, check=False).returncode:
@@ -2173,17 +2396,16 @@ def claim_prefix(prefix: Path) -> None:
 
 
 def runpath_specs(builtin: str, libdir: str, libdir32: str = "") -> str:
-    """The compiler's own specs plus a RUNPATH on every dynamic link (not -static/-static-pie).
+    """The built-in specs plus a RUNPATH on every dynamic link (not -static/-static-pie).
 
-    A specs file in the compiler's install directory replaces the built-in specs rather than
-    adding to them: set_up_specs() in gcc/gcc.cc then skips init_spec(), which registers the
-    target's EXTRA_SPECS such as the x86 cc1_cpu spec that resolves -march=native. So the file
-    starts from 'gcc -dumpspecs', as the GCC FAQ (#rpath) describes, and a later "*link:" body
-    starting with "+ " is appended to the dumped link spec (set_spec() in gcc/gcc.cc).
+    A specs file in the install directory replaces the built-in specs: set_up_specs() in gcc/gcc.cc
+    then skips init_spec(), losing EXTRA_SPECS such as x86's cc1_cpu, which resolves -march=native.
+    So the file starts from 'gcc -dumpspecs' (GCC FAQ, #rpath) and ends with a "*link:" entry whose
+    leading '+' appends to the dumped link spec (set_spec()).
 
-    With multilib, -m32 links get the 32-bit library directory instead: the loader skips
-    libraries of the wrong ELF class, so a 64-bit RUNPATH alone would let a 32-bit program
-    fall through to an older system libstdc++.
+    With multilib, -m32 links get the 32-bit library directory. The loader skips libraries of the
+    wrong ELF class, so a 64-bit RUNPATH alone would let 32-bit programs fall back to an older
+    system libstdc++.
     """
     if libdir32:
         dirs = f"%{{m32:-rpath={libdir32}}}%{{!m32:-rpath={libdir}}}"
@@ -2194,7 +2416,7 @@ def runpath_specs(builtin: str, libdir: str, libdir32: str = "") -> str:
 
 
 def runtime_libdir(gcc: str, prefix: Path, flags: Sequence[str] = ()) -> str:
-    """The directory holding libgcc_s.so.1 for this multilib, checked to be inside prefix."""
+    """The directory holding libgcc_s.so.1 for this multilib; must be inside prefix."""
     found = capture([gcc, *flags, "-print-file-name=libgcc_s.so.1"], env=clean_env())
     libgcc_s = found.stdout.strip()
     libdir = os.path.dirname(os.path.realpath(libgcc_s)) if os.path.isabs(libgcc_s) else ""
@@ -2289,8 +2511,9 @@ OS_LIBRARY_DIRS = ("/lib/", "/lib32/", "/lib64/", "/usr/lib/", "/usr/lib32/", "/
 
 
 def foreign_libraries(prefix: Path, libdirs: Sequence[str]) -> list[str]:
-    """Shared libraries that the installed programs and runtimes load from anywhere but the
-    OS library directories and this GCC, such as a hand-built library in /usr/local/lib."""
+    """Shared libraries the installed programs and runtimes load from outside the OS library
+    directories and this GCC (such as a hand-built one in /usr/local/lib).
+    """
     real = prefix.resolve()
     home = f"{real}/"
     found: list[str] = []
@@ -2309,7 +2532,13 @@ def foreign_libraries(prefix: Path, libdirs: Sequence[str]) -> list[str]:
 
 
 def smoke_test(
-    prefix: Path, libdir: str, languages: Sequence[str], work: Path, libdir32: str = ""
+    prefix: Path,
+    libdir: str,
+    languages: Sequence[str],
+    work: Path,
+    libdir32: str = "",
+    *,
+    graphite: bool = True,
 ) -> list[Check]:
     bindir = prefix / "bin"
     env = clean_env(path=f"{bindir}:{BUILD_PATH}")
@@ -2386,10 +2615,11 @@ def smoke_test(
         [[gcc, "-c", "lto_b.c", "-o", "r1.o"], [gcc, "-r", "r1.o", "-o", "r.o"]],
     )
     # Without ISL, gcc/toplev.cc rejects the Graphite options with a "sorry" error.
-    step(
-        "Graphite loop optimizer (ISL)",
-        [[gcc, "-O2", "-floop-nest-optimize", "-c", "lto_b.c", "-o", "graphite.o"]],
-    )
+    if graphite:
+        step(
+            "Graphite loop optimizer (ISL)",
+            [[gcc, "-O2", "-floop-nest-optimize", "-c", "lto_b.c", "-o", "graphite.o"]],
+        )
     if libdir32:
         step(
             "32-bit C and C++ build (-m32)",
@@ -2576,6 +2806,11 @@ def discover_candidates(extra_roots: Sequence[str] = ()) -> list[Candidate]:
             suffix = f"-{m.group(1)}"
             paths = {t: f"/usr/bin/{t}{suffix}" for t in tool_list}
             consider(gcc, paths, "distribution package")
+    # RHEL-family GCC Toolset (gcc-toolset-N) lives under /opt/rh.
+    for root in sorted(glob.glob("/opt/rh/gcc-toolset-[0-9]*/root/usr")):
+        bindir = os.path.join(root, "bin")
+        paths = {t: os.path.join(bindir, t) for t in tool_list}
+        consider(os.path.join(bindir, "gcc"), paths, root.split("/root/")[0])
     roots = list(dict.fromkeys([*extra_roots, *CANDIDATE_ROOTS]))
     for root in roots:
         for prefix in sorted(glob.glob(os.path.join(root, "gcc-[0-9]*"))):
@@ -2595,7 +2830,12 @@ class AltState:
 
 
 class Alternatives:
-    """update-alternatives group 'local-gcc' with its links in /usr/local/bin."""
+    """The update-alternatives group 'local-gcc', with its links in /usr/local/bin.
+
+    Handles dpkg's tool (Debian, Ubuntu, openSUSE) and the chkconfig rewrite that Fedora and RHEL
+    install under the same name. That one takes the same commands but has no --query, so its
+    --display output is parsed instead.
+    """
 
     def __init__(
         self,
@@ -2612,6 +2852,19 @@ class Alternatives:
             if value:
                 self.base += [opt, value]
         self.use_sudo = use_sudo
+        self._chkconfig: bool | None = None
+
+    @property
+    def chkconfig(self) -> bool:
+        """True for Fedora/RHEL's alternatives, whose --version prints 'alternatives version …'."""
+        if self._chkconfig is None:
+            version = self._run(["--version"], mutate=False).stdout
+            self._chkconfig = version.lstrip().lower().startswith("alternatives version")
+        return self._chkconfig
+
+    def current(self) -> str | None:
+        state = self.query()
+        return state.value if state and state.value else None
 
     def _run(self, args: Sequence[str], mutate: bool) -> subprocess.CompletedProcess[str]:
         cmd = self.base + list(args)
@@ -2626,6 +2879,8 @@ class Alternatives:
         return pairs
 
     def query(self, name: str = ALT_GROUP) -> AltState | None:
+        if self.chkconfig:
+            return self._display(name)
         res = self._run(["--query", name], mutate=False)
         if res.returncode != 0:
             return None
@@ -2636,6 +2891,22 @@ class Alternatives:
             status.group(1) if status else "",
             value.group(1).strip() if value else "",
             [a.strip() for a in alts],
+        )
+
+    def _display(self, name: str) -> AltState | None:
+        """Parse chkconfig alternatives' --display output (exit 2 and no output for an unknown
+        name).
+        """
+        res = self._run(["--display", name], mutate=False)
+        if res.returncode != 0 or not res.stdout.strip():
+            return None
+        status = re.search(r" - status is (\w+)\.", res.stdout)
+        value = re.search(r"^ link currently points to (.*)$", res.stdout, re.M)
+        alts = re.findall(r"^(/\S+) - (?:family \S+ )?priority -?\d+", res.stdout, re.M)
+        return AltState(
+            status.group(1) if status else "",
+            value.group(1).strip() if value else "",
+            alts,
         )
 
     def conflicts(self) -> list[str]:
@@ -2715,11 +2986,100 @@ class Alternatives:
         return True
 
 
+LINK_STATE_FILE = "/usr/local/share/install_gcc/default-compiler.json"
+
+
+class LinkSwitcher:
+    """The default compiler without update-alternatives (Arch Linux by default).
+
+    Plain links in ALT_BIN_DIR, recorded in a state file so only links this script made are ever
+    replaced or removed.
+    """
+
+    def __init__(
+        self, bin_dir: str = ALT_BIN_DIR, state: str = LINK_STATE_FILE, use_sudo: bool = True
+    ) -> None:
+        self.bin_dir, self.state, self.use_sudo = bin_dir, Path(state), use_sudo
+
+    def _sh(self, cmd: Sequence[str]) -> None:
+        full = privileged(cmd) if self.use_sudo else list(cmd)
+        if subprocess.run(full, check=False).returncode != 0:
+            raise InstallerError("Command failed: " + shlex.join(full))
+
+    def owned(self) -> dict[str, str]:
+        links = (read_json(self.state) or {}).get("links")
+        if not isinstance(links, dict):
+            return {}
+        return {str(k): str(v) for k, v in links.items()}
+
+    def wanted(self, cand: Candidate) -> dict[str, str]:
+        links = {os.path.join(self.bin_dir, "gcc"): cand.gcc}
+        for tool, source in ALT_SLAVES:
+            target = cand.gcc if source == "gcc" else cand.tools.get(source)
+            if target:
+                links[os.path.join(self.bin_dir, tool)] = target
+        return links
+
+    def current(self) -> str | None:
+        gcc = os.path.join(self.bin_dir, "gcc")
+        target = self.owned().get(gcc)
+        if target and os.path.islink(gcc) and os.readlink(gcc) == target:
+            return target
+        return None
+
+    def apply(self, cand: Candidate) -> None:
+        if not cand.complete:
+            raise InstallerError(f"GCC {cand.version} at {cand.gcc} has no g++; not selectable.")
+        owned, wanted = self.owned(), self.wanted(cand)
+        problems = [
+            f"{link} exists and was not created by {SCRIPT_NAME}"
+            for link in wanted
+            if os.path.lexists(link) and not (link in owned and os.path.islink(link))
+        ]
+        if problems:
+            raise InstallerError(
+                "Refusing to change the default compiler:\n    " + "\n    ".join(problems)
+            )
+        stale = [link for link in owned if link not in wanted and os.path.islink(link)]
+        if stale:
+            self._sh(["rm", "-f", "--", *stale])
+        for link, target in wanted.items():
+            self._sh(["ln", "-sfn", "--", target, link])
+        self._save(wanted)
+        for link, target in wanted.items():
+            if os.path.realpath(link) != os.path.realpath(target):
+                raise InstallerError(f"{link} resolves to {os.path.realpath(link)}, not {target}.")
+
+    def remove(self) -> bool:
+        owned = self.owned()
+        if not owned:
+            return False
+        ours = [k for k, t in owned.items() if os.path.islink(k) and os.readlink(k) == t]
+        if ours:
+            self._sh(["rm", "-f", "--", *ours])
+        self._sh(["rm", "-f", "--", str(self.state)])
+        return True
+
+    def _save(self, links: dict[str, str]) -> None:
+        content = json.dumps({"links": links}, indent=2, sort_keys=True) + "\n"
+        if self.use_sudo:
+            privileged_write(self.state, content, Path(tempfile.gettempdir()))
+        else:
+            self.state.parent.mkdir(parents=True, exist_ok=True)
+            self.state.write_text(content, encoding="utf-8")
+
+
+def default_switcher() -> Alternatives | LinkSwitcher:
+    if shutil.which("update-alternatives", path=DEFAULT_PATH):
+        return Alternatives()
+    return LinkSwitcher()
+
+
 def versioned_command_links(prefix: Path, version: str) -> list[tuple[str, str]]:
     """(link in ALT_BIN_DIR, program in prefix/bin) for each driver, named <tool>-X.Y.Z.
 
-    The full version keeps clear of Debian's gcc-N names, which DKMS and the kernel build use.
-    Target-prefixed names (x86_64-linux-gnu-gcc…) are left out.
+    The full version avoids the distributions' gcc-N names, which DKMS and kernel builds use.
+    Target-prefixed names (x86_64-linux-gnu-gcc, …) are skipped.
     """
     bindir = prefix / "bin"
     machine = capture([str(bindir / "gcc"), "-dumpmachine"], env=clean_env()).stdout.strip()
@@ -2734,7 +3094,7 @@ def versioned_command_links(prefix: Path, version: str) -> list[tuple[str, str]]
 
 
 def add_versioned_commands(prefix: Path, version: str) -> list[str]:
-    """Create the links that are missing; returns the links that now point into prefix."""
+    """Create the missing links; returns those that point into prefix."""
     made: list[str] = []
     for link, target in versioned_command_links(prefix, version):
         if os.path.lexists(link):
@@ -2762,9 +3122,9 @@ def kernel_compiler_major() -> int | None:
 
 
 def kernel_cc_name(config: Path | None = None) -> str | None:
-    """The compiler command named by the running kernel's CONFIG_CC_VERSION_TEXT, if installed.
+    """The compiler named by the running kernel's CONFIG_CC_VERSION_TEXT, if installed.
 
-    DKMS 3.x (/usr/sbin/dkms) builds modules with this command when it exists, not with 'gcc'.
+    DKMS 3.x (/usr/sbin/dkms) builds modules with it instead of 'gcc' when it exists.
     """
     if config is None:
         config = Path("/lib/modules") / os.uname().release / "build" / ".config"
@@ -2822,7 +3182,7 @@ def report_kernel_and_cuda(major: int) -> None:
 def report_resolution() -> None:
     clean = shutil.which("gcc", path=DEFAULT_PATH)
     info(
-        "System default (PATH used by sudo, cron and new logins): gcc → "
+        "System default (the standard login PATH): gcc → "
         + S(os.path.realpath(clean) if clean else "not found", "bold")
     )
     mine = shutil.which("gcc")
@@ -2836,10 +3196,10 @@ def report_resolution() -> None:
 
 
 def switch_menu(prefix_roots: Sequence[str], highlight: Sequence[str] = ()) -> None:
-    alts = Alternatives()
+    switcher = default_switcher()
     candidates = discover_candidates(prefix_roots)
-    state = alts.query()
-    current = os.path.realpath(state.value) if state and state.value else None
+    chosen = switcher.current()
+    current = os.path.realpath(chosen) if chosen else None
     fresh = {os.path.realpath(h) for h in highlight}
     out()
     out(f"  {S('Compilers found on this computer', 'bold')}")
@@ -2869,7 +3229,7 @@ def switch_menu(prefix_roots: Sequence[str], highlight: Sequence[str] = ()) -> N
             info("Default compiler unchanged.")
             return
         if answer == "R":
-            if alts.remove():
+            if switcher.remove():
                 ok("Removed the /usr/local/bin override; the OS default applies again.")
             else:
                 info("No override was active; the OS default already applies.")
@@ -2877,7 +3237,7 @@ def switch_menu(prefix_roots: Sequence[str], highlight: Sequence[str] = ()) -> N
             return
         if answer in selectable:
             cand = selectable[answer]
-            alts.apply(cand)
+            switcher.apply(cand)
             ok(f"gcc, g++, cc, c++ … in {ALT_BIN_DIR} now point to GCC {cand.version}.")
             missing = [t for t, s in ALT_SLAVES if s != "gcc" and s not in cand.tools]
             if missing:
@@ -2931,17 +3291,17 @@ BUILD_SETTING_LABELS = {
     "host_compiler": "stage-1 compiler",
     "iconv_header": "<iconv.h>",
 }
-# configure finished in these states, so make can continue in the tree.
+# States in which configure had finished, so make can continue in the tree.
 RESUMABLE_STATES = ("configured", "building", "stopped", "failed", "built")
 
 
 def build_settings(
     plan: BuildPlan, toolchain: HostToolchain, tarball_sha256: str
 ) -> dict[str, Any]:
-    """What a resumed build must share with the build it continues.
+    """What a resumed build must share with the one it continues.
 
-    Link serialization follows the memory free at planning time and only limits how many large
-    links run at once, so a different value does not make a configured tree stale.
+    Link serialization is left out: it follows free memory at planning time and only limits
+    concurrent large links, so a new value does not make a configured tree stale.
     """
     return {
         "tarball_sha256": tarball_sha256,
@@ -3062,6 +3422,10 @@ class Outcome:
         return self.status in ("installed", "dry run", "cancelled")
 
 
+def _os_error(exc: OSError) -> InstallerError:
+    return InstallerError(f"{exc.strerror or exc}: {exc.filename or ''}".rstrip(": "))
+
+
 def _report_error(exc: InstallerError) -> None:
     fail(str(exc))
     for line in exc.hint.splitlines():
@@ -3084,7 +3448,7 @@ def run_install(args: argparse.Namespace) -> int:
 
     phases.start("Checking this computer")
     distro = check_os(read_os_release())
-    ok(f"{distro}, Python {sys.version.split()[0]}")
+    ok(f"{distro.pretty} ({distro.packages.manager}), Python {sys.version.split()[0]}")
 
     phases.start("Choosing the GCC release")
     releases = parse_release_index(fetch_text(GNU_INDEX_URL))
@@ -3149,15 +3513,17 @@ def run_install(args: argparse.Namespace) -> int:
                         list(languages),
                         keeper=keeper,
                         confirmed=batch,
+                        distro=distro,
                     )
                     outcome.src, outcome.build = session.src, session.build
                     outcome.status = session.run()
                     outcome.src = session.src
-            except InstallerError as exc:
+            except (InstallerError, OSError) as exc:
                 if not batch:
                     raise
-                _report_error(exc)
-                outcome.detail = str(exc)
+                error = exc if isinstance(exc, InstallerError) else _os_error(exc)
+                _report_error(error)
+                outcome.detail = str(error)
             outcome.seconds = time.monotonic() - started
             outcomes.append(outcome)
             if clean_as_you_go and outcome.status == "installed":
@@ -3208,13 +3574,23 @@ def _after_install(
     for note in shell_environment_notes(installed[-1].prefix, dict(os.environ)):
         warn(note)
     phases.start("Default compiler")
-    if interactive():
-        switch_menu(
-            [str(prefix_root)], highlight=[str(o.prefix / "bin" / "gcc") for o in installed]
+    # The compilers are installed and verified; a failure here is reported and the remaining steps
+    # still run.
+    try:
+        if interactive():
+            highlight = [str(o.prefix / "bin" / "gcc") for o in installed]
+            switch_menu([str(prefix_root)], highlight=highlight)
+        else:
+            info(f"No terminal: default compiler unchanged. Later: {SCRIPT_NAME} --switch-only")
+    except InstallerError as exc:
+        _report_error(exc)
+        info(
+            f"The default compiler is unchanged; try again later with {SCRIPT_NAME} --switch-only."
         )
-    else:
-        info(f"No terminal: default compiler unchanged. Later: {SCRIPT_NAME} --switch-only")
-    _offer_versioned_commands(args, installed)
+    try:
+        _offer_versioned_commands(args, installed)
+    except InstallerError as exc:
+        _report_error(exc)
     if cleanup:
         _offer_cleanup(args, installed)
 
@@ -3257,9 +3633,14 @@ def _delete_trees(outcome: Outcome) -> int:
     if not trees:
         return 0
     freed = sum(_du(t) for t, _ in trees)
-    with DirLock(outcome.installer / LOCK_FILE):
-        for tree, marker in trees:
-            remove_owned_tree(tree, outcome.installer, marker)
+    try:
+        with DirLock(outcome.installer / LOCK_FILE):
+            for tree, marker in trees:
+                remove_owned_tree(tree, outcome.installer, marker)
+    except (InstallerError, OSError) as exc:
+        error = exc if isinstance(exc, InstallerError) else _os_error(exc)
+        warn(f"GCC {outcome.version}: build trees not deleted: {error}")
+        return 0
     ok(f"GCC {outcome.version}: freed {fmt_bytes(freed)} of source and build trees (logs kept).")
     return freed
 
@@ -3309,7 +3690,9 @@ def clean_build_files(script_dir: Path, *, dry_run: bool) -> int:
 
 
 def _delete_installer_dir(folder: Path) -> None:
-    """Delete folder, holding its lock so a build running there is never pulled out from under."""
+    """Delete folder while holding its lock, so a build running there is never removed underneath
+    it.
+    """
     try:
         with DirLock(folder / LOCK_FILE):
             for entry in folder.iterdir():
@@ -3356,7 +3739,7 @@ def _occupied_prefix(prefix: Path, state: dict[str, Any] | None) -> None:
 
 
 class Session:
-    """One locked installer run for one GCC release, split into its phases."""
+    """One locked run for one GCC release, split into phases."""
 
     def __init__(
         self,
@@ -3370,9 +3753,12 @@ class Session:
         *,
         keeper: SudoKeeper | None = None,
         confirmed: bool = False,
+        distro: Distro | None = None,
     ) -> None:
         self.args, self.phases = args, phases
-        # confirmed: the build was already approved for a whole batch of releases.
+        self.distro = distro or Distro("debian", "Debian", True)
+        self.has_isl = True
+        # confirmed: the build was already approved for the whole batch.
         self.confirmed = confirmed
         self.version, self.ver = version, vstr(version)
         self.installer, self.prefix, self.languages = installer, prefix, languages
@@ -3469,57 +3855,79 @@ class Session:
 
     def dependencies(self) -> None:
         self.phases.start("Build dependencies")
-        wanted = list(BUILD_PACKAGES)
-        wanted += list(TEST_PACKAGES) if self.args.run_tests else []
-        wanted += list(MULTILIB_PACKAGES) if self.args.multilib else []
-        installed = dpkg_installed(wanted)
+        pkgs = self.distro.packages
+        wanted = list(pkgs.build)
+        wanted += list(pkgs.test) if self.args.run_tests else []
+        wanted += list(pkgs.multilib) if self.args.multilib else []
+        optional = list(pkgs.optional)
+        optional += list(pkgs.optional_test) if self.args.run_tests else []
+        installed = installed_packages(self.distro.family, wanted + optional)
         missing = [p for p in wanted if p not in installed]
-        if not missing:
+        missing_optional = [p for p in optional if p not in installed]
+        if not missing and not missing_optional:
             ok("All build packages are installed.")
             return
-        info("Missing packages: " + S(" ".join(missing), "bold"))
+        if missing:
+            info("Missing packages: " + S(" ".join(missing), "bold"))
+        if missing_optional:
+            info("Optional, installed if available: " + " ".join(missing_optional))
         if self.args.dry_run:
             warn("--dry-run: not installing them.")
             return
-        if not confirm("Install them with apt now?", default=True, assume_yes=self.args.yes):
-            raise InstallerError("Cannot build without: " + " ".join(missing))
-        self.keeper.start("installing packages with apt")
-        # Its output goes to a log, not a terminal, so apt would print its "does not have a
-        # stable CLI interface" warning; apt reads this option since at least 2.0.2.
-        apt = [
-            "env",
-            "DEBIAN_FRONTEND=noninteractive",
-            "apt",
-            "-o",
-            "Apt::Cmd::Disable-Script-Warning=true",
-        ]
-        if self.runner.run("apt-update", [*apt, "update"], privileged_cmd=True, check=False):
-            warn("apt update reported errors (often an unrelated repository); continuing.")
-        self.runner.run(
-            "apt-install",
-            [*apt, "install", "-y", "--no-install-recommends", *missing],
-            privileged_cmd=True,
-        )
-        installed = dpkg_installed(missing)
-        still = [p for p in missing if p not in installed]
-        if still:
-            raise InstallerError("Still not installed: " + " ".join(still))
+        question = f"Install them with {pkgs.manager} now?"
+        if not confirm(question, default=True, assume_yes=self.args.yes):
+            if missing:
+                raise InstallerError("Cannot build without: " + " ".join(missing))
+            return
+        self.keeper.start(f"installing packages with {pkgs.manager}")
+        if self.distro.family == "debian":
+            apt_update = ["env", "DEBIAN_FRONTEND=noninteractive", "apt", "-o"]
+            apt_update += ["Apt::Cmd::Disable-Script-Warning=true", "update"]
+            if self.runner.run("apt-update", apt_update, privileged_cmd=True, check=False):
+                warn("apt update reported errors (often an unrelated repository); continuing.")
+        if missing:
+            self._install_packages(missing)
+            now = installed_packages(self.distro.family, missing)
+            still = [p for p in missing if p not in now]
+            if still:
+                hint = f"See the {pkgs.manager} log in {self.logs}."
+                raise InstallerError(
+                    "Still not installed: " + " ".join(still), f"{hint} {pkgs.hint}".strip()
+                )
+        for name in missing_optional:
+            # One at a time: a package these repositories lack must not block the others.
+            self._install_packages([name])
+            if name not in installed_packages(self.distro.family, [name]):
+                warn(f"Optional package {name} is not available; continuing without it.")
+
+    def _install_packages(self, packages: Sequence[str]) -> None:
+        # Success is checked by querying afterwards, since zypper and dnf can exit nonzero over
+        # unrelated repository trouble.
+        for name, cmd in package_install_commands(self.distro.family, packages):
+            self.runner.run(name, cmd, privileged_cmd=True, check=False)
 
     def verify(self) -> None:
         self.phases.start("Verifying the signature")
-        if shutil.which("gpgv", path=BUILD_PATH) is None:
+        gpgv = find_gpgv()
+        if gpgv is None:
+            package = {"debian": "gpgv", "fedora": "gnupg2", "suse": "gpg2", "arch": "gnupg"}
             raise InstallerError(
                 "gpgv is not installed, so the download cannot be verified.",
-                "Install the gpgv package (a dry run does not install packages).",
+                f"Install the {package.get(self.distro.family, 'gpgv')} package (a dry run does "
+                "not install packages).",
             )
         try:
-            signature = _verify_or_quarantine(self.tarball, self.sig, self.keyring, self.trusted)
+            signature = _verify_or_quarantine(
+                self.tarball, self.sig, self.keyring, self.trusted, gpgv
+            )
         except InstallerError:
             if not self.cached:
                 raise
             warn("The cached tarball failed verification; downloading a fresh copy.")
             download(self.tarball_urls, self.tarball, self.tarball.name)
-            signature = _verify_or_quarantine(self.tarball, self.sig, self.keyring, self.trusted)
+            signature = _verify_or_quarantine(
+                self.tarball, self.sig, self.keyring, self.trusted, gpgv
+            )
         digest = sha256_file(self.tarball)
         ok(f"Good signature from GCC release key {signature.primary_key} ({signature.signer})")
         info(f"sha256 {digest}")
@@ -3535,7 +3943,7 @@ class Session:
         self.phases.start("Extracting")
         t0 = time.monotonic()
         if shutil.which("xz", path=BUILD_PATH) is None:
-            raise InstallerError("xz is not installed.", "Install xz-utils.")
+            raise InstallerError("xz is not installed.", "Install xz (xz-utils on Debian).")
         digest = str(self.manifest["tarball_sha256"])
         self.src = extract_source(self.tarball, self.installer, self.ver, digest)
         self.timings["extract"] = time.monotonic() - t0
@@ -3552,6 +3960,9 @@ class Session:
                 f"{fmt_bytes(resources.mem_available)} of available memory allows at "
                 f"~{MEM_GIB_PER_JOB} GiB per job; the build may run out of memory."
             )
+        if self.args.multilib:
+            check_multilib_headers(self.distro.packages.multilib, dry_run=self.args.dry_run)
+        self.has_isl = os.path.isfile(ISL_HEADER)
         plan = build_plan(
             src=self.src,
             version=self.version,
@@ -3563,6 +3974,8 @@ class Session:
             portable=self.args.portable,
             pgo=not self.args.no_pgo,
             multilib=self.args.multilib,
+            multiarch=self.distro.family == "debian",
+            isl=self.has_isl,
         )
         show_plan(plan, self.src, self.build, resources, toolchain)
         self.manifest.update(
@@ -3578,7 +3991,8 @@ class Session:
             host_compiler=f"gcc {toolchain.version} ({toolchain.real_cc})",
             make=f"{toolchain.make} ({toolchain.make_version})",
             linker=toolchain.ld_version,
-            distro=read_os_release().get("PRETTY_NAME", ""),
+            distro=self.distro.pretty,
+            distro_family=self.distro.family,
         )
         self.save_manifest()
         return plan, toolchain, resources
@@ -3596,9 +4010,9 @@ class Session:
     def choose_resume(self, prior: PriorBuild | None) -> str:
         """'fresh', 'resume' (make continues), 'built' (skip make) or 'cancel'.
 
-        Continuing in the same build directory is how GCC's bootstrap is designed to recover
-        (gccint, "Makefile": each stage is reused if it had been built). Like Spack's
-        --dont-restage and crosstool-NG's RESTART, resuming is opt-in when nobody is asked.
+        Continuing in the same build directory is how GCC's bootstrap recovers (gccint, "Makefile":
+        finished stages are reused). As with Spack's --dont-restage and crosstool-NG's RESTART,
+        resuming is opt-in when nobody can be asked.
         """
         if prior is None:
             if self.args.resume:
@@ -3701,8 +4115,8 @@ class Session:
         if not self.args.verbose:
             info("Showing key steps only; add --verbose to watch the full compiler output.")
         t0 = time.monotonic()
-        # Until make returns, the marker says "building": a run that dies without reaching
-        # the handlers below (kill -9, crash, power loss) is recognised as an unclean stop.
+        # Until make returns the marker says "building", so a run that dies without reaching the
+        # handlers below (kill -9, crash, power loss) shows up as an unclean stop.
         self._mark_build("building", stage=current_stage(self.build))
         retries = 0
         try:
@@ -3724,9 +4138,8 @@ class Session:
                             self.runner.watch_hit and plan.jobs > 1 and retries < MAX_OOM_RETRIES
                         ):
                             raise
-                    # A compiler or linker was killed for lack of memory. The gcc driver deletes
-                    # the output of a failed compile or link, so make can continue (the same
-                    # reasoning that makes a failed build resumable) with fewer jobs.
+                    # A compiler or linker ran out of memory. The gcc driver deletes the output of a
+                    # failed compile or link, so make can safely continue with fewer jobs.
                     retries += 1
                     fewer = max(1, plan.jobs // 2)
                     warn(
@@ -3808,9 +4221,9 @@ class Session:
         return confirm(question, default=True, assume_yes=self.args.yes)
 
     def _test_report(self) -> Path | None:
-        """contrib/test_summary: the report format used on the gcc-testresults list.
+        """contrib/test_summary, in the gcc-testresults list's format.
 
-        -t keeps it from renaming the .sum files; its output is a mail script that is only saved.
+        -t keeps it from renaming the .sum files; its output (a mail script) is only saved.
         """
         report = self.logs / "test_summary.txt"
         result = capture(
@@ -3829,8 +4242,8 @@ class Session:
     def install(self, toolchain: HostToolchain, env: dict[str, str]) -> tuple[str, str]:
         """Stage 'make install-strip' as the user (DESTDIR), then copy it into place as root.
 
-        No make recipe runs as root, so the build tree never gets root-owned files, and the
-        prefix is created only once a complete staged tree exists.
+        No make recipe runs as root, so the build tree gets no root-owned files, and the prefix is
+        created only once a complete staged tree exists.
         """
         self.phases.start(f"Installing into {self.prefix}")
         t0 = time.monotonic()
@@ -3846,8 +4259,8 @@ class Session:
             umask=0o022,
         )
         if "objc" in self.languages:
-            # libobjc/Makefile.in declares install-strip as an empty rule, so install-strip
-            # skips libobjc entirely; its plain install target installs it (unstripped).
+            # libobjc's install-strip rule is empty, so it is installed with its plain install
+            # target (unstripped).
             self.runner.run(
                 "install-libobjc",
                 [toolchain.make, f"DESTDIR={self.stage}", "install-target-libobjc"],
@@ -3881,7 +4294,14 @@ class Session:
 
     def verify_install(self, libdir: str, libdir32: str = "") -> None:
         self.phases.start("Verifying the installed compiler")
-        checks = smoke_test(self.prefix, libdir, self.languages, self.installer / "smoke", libdir32)
+        checks = smoke_test(
+            self.prefix,
+            libdir,
+            self.languages,
+            self.installer / "smoke",
+            libdir32,
+            graphite=self.has_isl,
+        )
         for check in checks:
             detail = S(f": {check.detail}", "dim") if check.detail else ""
             (ok if check.passed else fail)(check.name + detail)
@@ -3906,11 +4326,11 @@ class Session:
 
 
 def _verify_or_quarantine(
-    tarball: Path, sig: Path, keyring: Path, trusted: dict[str, str]
+    tarball: Path, sig: Path, keyring: Path, trusted: dict[str, str], gpgv: str
 ) -> Signature:
-    """A tarball that fails verification is renamed aside (never deleted) before re-raising."""
+    """On a failed check, rename the tarball aside (never delete it) and re-raise."""
     try:
-        return gpgv_verify(tarball, sig, keyring, trusted)
+        return gpgv_verify(tarball, sig, keyring, trusted, gpgv)
     except InstallerError:
         quarantine = tarball.with_name(f"{tarball.name}.invalid-{int(time.time())}")
         os.replace(tarball, quarantine)
@@ -3995,7 +4415,7 @@ def _summary(
 def shell_environment_notes(prefix: Path, environ: dict[str, str]) -> list[str]:
     """Settings in the caller's shell that change how the new compiler and its programs behave.
 
-    The build and smoke tests run in a clean environment, so they cannot see these.
+    The build and smoke tests use a clean environment, so they cannot see these.
     """
     notes: list[str] = []
     if environ.get("LD_LIBRARY_PATH"):
@@ -4095,7 +4515,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         validate_args(args)
         if sys.platform != "linux":
-            raise InstallerError("This installer runs on Linux (Debian or Ubuntu) only.")
+            raise InstallerError("This installer runs on Linux only.")
         if args.clean:
             return clean_build_files(Path(__file__).resolve().parent, dry_run=args.dry_run)
         if args.switch_only:
