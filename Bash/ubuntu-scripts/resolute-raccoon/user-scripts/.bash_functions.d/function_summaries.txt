@@ -107,7 +107,7 @@ cuda_purge Purge CUDA packages and unused dependencies
 this_pc Show the OS version and CPU architecture
 sys_info Show system and hardware details
 sys_monitor Monitor system resources live
-wtemp Watch CPU, GPU, motherboard and drive temperatures live
+wtemp Watch CPU core speeds and CPU, GPU, motherboard and drive temperatures live
 row Format one temperature row
 nvme_temp Show NVMe drive temperatures
 wcache Disable write caching on a selected drive

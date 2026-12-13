@@ -127,14 +127,16 @@ wtemp() (
     local interval live key frame now hwmon chip input value label model block path line
     local cpu gpu board board_other drives seen dimm index name fan power load whole tenth extra
     local bold dim red yellow green cyan reset eol rule cell
-    local -a filled=() hollow=()
-    local -A peak=()
+    local cpu_whole cpu_id threads shared core group speed
+    local -a filled=() hollow=() cpu_core=() core_group=() group_first=() group_span=()
+    local -a core_khz=() speeds=() placed=()
+    local -A peak=() core_of=() group_of=()
 
     interval=2
     case ${1:-} in
         -h|--help)
             cat <<'HELP'
-wtemp  |  Live CPU, GPU, motherboard and drive temperatures
+wtemp  |  Live CPU, GPU, motherboard and drive temperatures and CPU core speeds
   wtemp [seconds]
 
 Examples
@@ -145,6 +147,10 @@ Examples
 Each row shows the reading, a 20 to 100 degree bar and the highest
 value seen since wtemp started. Green is normal, yellow is warm and
 red is hot for that kind of part. Press q or Ctrl+C to quit.
+
+Every CPU core shows its current speed in MHz under the temperature
+sensor of its chiplet. A Ryzen CPU has one sensor per chiplet and
+none per core. The whole CPU reading follows the cores.
 HELP
             return ;;
         '') ;;
@@ -207,6 +213,29 @@ HELP
             "$dim" "$(( top / 1000 ))" "$(( top % 1000 / 100 ))" "$reset" "$eol"
     }
 
+    # The threads of a core share one clock, and on a Ryzen each L3 cache group is a chiplet
+    # with a single Tccd sensor, so CPUs are mapped to cores and cores to groups once here.
+    for (( cpu_id = 0; ; cpu_id++ )); do
+        path=/sys/devices/system/cpu/cpu$cpu_id
+        [[ -d $path ]] || break
+        { read -r threads < "$path/topology/thread_siblings_list"; } 2>/dev/null || continue
+        shared=all
+        { read -r shared < "$path/cache/index3/shared_cpu_list"; } 2>/dev/null
+        if [[ -z ${core_of[$threads]:-} ]]; then
+            core=${#core_group[@]}
+            core_of[$threads]=$core
+            group=${group_of[$shared]:-}
+            if [[ -z $group ]]; then
+                group=$(( ${#group_of[@]} + 1 ))
+                group_of[$shared]=$group
+                group_first[group]=$core
+            fi
+            core_group[core]=$group
+            group_span[group]=${group_first[group]}-$core
+        fi
+        cpu_core[cpu_id]=${core_of[$threads]}
+    done
+
     if (( live )); then
         trap 'printf "\e[?25h\e[?1049l"' EXIT
         trap 'exit 130' INT TERM
@@ -214,7 +243,29 @@ HELP
     fi
 
     while true; do
-        cpu='' gpu='' board='' board_other='' drives='' seen=' ' dimm=0
+        cpu='' cpu_whole='' gpu='' board='' board_other='' drives='' seen=' ' dimm=0
+
+        # An idle thread reports a stale speed, so a core shows the faster of its threads.
+        core_khz=() speeds=() placed=()
+        for cpu_id in "${!cpu_core[@]}"; do
+            path=/sys/devices/system/cpu/cpu$cpu_id/cpufreq/scaling_cur_freq
+            { read -r value < "$path"; } 2>/dev/null || continue
+            [[ $value =~ ^[0-9]+$ ]] || continue
+            core=${cpu_core[cpu_id]}
+            if (( value > ${core_khz[core]:-0} )); then
+                core_khz[core]=$value
+            fi
+        done
+        for core in "${!core_khz[@]}"; do
+            group=${core_group[core]}
+            printf -v speed 'core %2d  %4d MHz' "$core" "$(( core_khz[core] / 1000 ))"
+            if (( ${placed[group]:-0} % 3 == 0 )); then
+                speeds[group]+=${speeds[group]:+$eol$'\n'}"     $speed"
+            else
+                speeds[group]+="    $speed"
+            fi
+            placed[group]=$(( ${placed[group]:-0} + 1 ))
+        done
 
         if command -v nvidia-smi >/dev/null; then
             while IFS=, read -r index name value fan power load; do
@@ -253,8 +304,22 @@ HELP
                 { read -r label < "${input%_input}_label"; } 2>/dev/null
                 case $chip in
                     k10temp|zenpower|coretemp)
-                        row "$input" "${label:-$chip}" "$value" 75 90
-                        cpu+=$line ;;
+                        group=0
+                        if [[ $label =~ ^Tccd([0-9]+)$ ]]; then
+                            group=${BASH_REMATCH[1]}
+                        fi
+                        if [[ -n ${speeds[group]:-} ]]; then
+                            name="Cores ${group_span[group]}, chiplet sensor $label"
+                            row "$input" "$name" "$value" 75 90
+                            cpu+=$line${speeds[group]}$eol$'\n'
+                            unset 'speeds[group]'
+                        else
+                            if [[ $label == Tctl ]]; then
+                                label='Whole CPU (Tctl)'
+                            fi
+                            row "$input" "${label:-$chip}" "$value" 75 90
+                            cpu_whole+=$line
+                        fi ;;
                     nvme|drivetemp)
                         [[ $input == */temp1_input ]] || continue
                         model='' block=''
@@ -281,7 +346,7 @@ HELP
                     *)
                         if [[ $label == CPU* ]]; then
                             row "$input" "$label ($chip)" "$value" 75 90
-                            cpu+=$line
+                            cpu_whole+=$line
                         elif [[ -n $label ]]; then
                             row "$input" "$label" "$value" 65 85
                             board+=$line
@@ -291,6 +356,11 @@ HELP
                         fi ;;
                 esac
             done
+        done
+
+        # A CPU without chiplet sensors still lists its core speeds.
+        for group in "${!speeds[@]}"; do
+            cpu+=${speeds[group]}$eol$'\n'
         done
 
         for path in /sys/block/sd*; do
@@ -313,7 +383,7 @@ HELP
             "$dim" "$rule" "$reset" "$eol"
         for name in CPU GPU MOTHERBOARD DRIVES; do
             case $name in
-                CPU) line=$cpu ;;
+                CPU) line=$cpu$cpu_whole ;;
                 GPU) line=$gpu ;;
                 MOTHERBOARD) line=$board$board_other ;;
                 DRIVES) line=$drives ;;
