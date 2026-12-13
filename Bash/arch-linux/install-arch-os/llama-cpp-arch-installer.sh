@@ -7,14 +7,14 @@ fi
 
 if ! type -P conda &>/dev/null; then
     printf "%s\n" "You must install conda to run this script."
-    read -p "Do you want to install conda (y/n): install-conda.sh ?" answer
-    if [[ -n "$answer" ]]; then
-		curl -fsSL 'https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh' > conda_install.sh
+    read -rp "Do you want to install conda? (y/n): " answer
+    if [[ "$answer" =~ ^[Yy] ]]; then
+		curl -fsSL 'https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh' > conda-install.sh
 	else
 		echo "You MUST install conda to continue."
 		exit 1
 	fi
-    [[ -f conda_install.sh ]] && bash conda_install.sh
+    [[ -f conda-install.sh ]] && bash conda-install.sh
 fi
 
 # Set CUDA environment variables — use system CUDA, not conda's

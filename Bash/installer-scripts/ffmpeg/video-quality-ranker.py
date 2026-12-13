@@ -133,7 +133,7 @@ echo "VLC playlist created at $output_playlist_file"
 rm "$0"
 """
 
-    bash_script_path = "create_vlc_playlist.sh"
+    bash_script_path = "create-vlc-playlist.sh"
     with open(bash_script_path, "w") as bash_script_file:
         bash_script_file.write(bash_script_content)
     

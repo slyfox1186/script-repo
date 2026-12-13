@@ -21,7 +21,6 @@ alias mlu='mainline uninstall'
 
 # GitHub scripts
 alias gus="bash <(curl -fsSL https://user-scripts.optimizethis.net)"
-alias gdl="bash <(curl -fsSL https://mirrors.optimizethis.net)"
 
 # GCC and compilation
 alias show_gcc='clear; gcc-12 -pipe -fno-plt -march=native -E -v - </dev/null 2>&1 | grep cc1'

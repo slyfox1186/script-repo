@@ -774,7 +774,7 @@ find_any() {
     ' {} +
 }
 
-# Recursive text search with filters, context and an optional fast mode. Source: docs/shell/greps_function.sh
+# Recursive text search with filters, context and an optional fast mode. Source: docs/shell/greps-function.sh
 greps() {
     # --------------------------------------------------------------------------
     # Terminal colors (help and error messages only; grep colors its own output)

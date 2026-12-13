@@ -260,4 +260,3 @@ alias dpsa='clear; docker ps -a'
 
 # GITHUB SCRIPTS
 alias gus="bash <(curl -fsSL https://user-scripts.optimizethis.net)"
-alias gdl="bash <(curl -fsSL https://mirrors.optimizethis.net)"

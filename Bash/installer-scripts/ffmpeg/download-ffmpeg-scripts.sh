@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 
 # Create an array
-scripts=(loop.sh loop_paths.sh wmv_to_mp4.sh)
+scripts=(loop.sh loop-paths.sh wmv-to-mp4.sh)
 
 # Prompt the user with choices
 echo "Please select the script(s) to download:"
 echo "1. All"
 echo "2. loop.sh"
-echo "3. loop_paths.sh"
-echo "4. wmv_to_mp4.sh"
+echo "3. loop-paths.sh"
+echo "4. wmv-to-mp4.sh"
 echo "5. Exit"
 
 read -p "Enter your choice (1-5): " choice
@@ -17,20 +17,20 @@ case "$choice" in
     1)  # Download all scripts
         selected_scripts=("${scripts[@]}")
         wget -cqO "loop.sh" "https://ffdl-loop.optimizethis.net"
-        wget -cqO "loop_paths.sh" "https://ffdl-loop-paths.optimizethis.net"
-        wget -cqO "wmv_to_mp4.sh" "https://ffdl-wmv.optimizethis.net"
+        wget -cqO "loop-paths.sh" "https://ffdl-loop-paths.optimizethis.net"
+        wget -cqO "wmv-to-mp4.sh" "https://ffdl-wmv.optimizethis.net"
         ;;
     2)  # Download only 'loop.sh' script
         selected_scripts=("loop.sh")
         wget -cqO "loop.sh" "https://ffdl-loop.optimizethis.net"
         ;;
-    3)  # Download only 'loop_paths.sh' script
-        selected_scripts=("loop_paths.sh")
-        wget -cqO "loop_paths.sh" "https://ffdl-loop-paths.optimizethis.net"
+    3)  # Download only 'loop-paths.sh' script
+        selected_scripts=("loop-paths.sh")
+        wget -cqO "loop-paths.sh" "https://ffdl-loop-paths.optimizethis.net"
         ;;
-    4)  # Download only 'wmv_to_mp4.sh' script
-        selected_scripts=("wmv_to_mp4.sh")
-        wget -cqO "wmv_to_mp4.sh" "https://ffdl-wmv.optimizethis.net"
+    4)  # Download only 'wmv-to-mp4.sh' script
+        selected_scripts=("wmv-to-mp4.sh")
+        wget -cqO "wmv-to-mp4.sh" "https://ffdl-wmv.optimizethis.net"
         ;;
     5)  # Exit the script
         echo "Exiting the script."
@@ -42,7 +42,7 @@ case "$choice" in
         ;;
 esac
 
-# Execute chmod 755 on each script
+# Execute chmod 644 on each script
 for script in "${selected_scripts[@]}"; do
     chmod 644 "$script"
 done

@@ -81,7 +81,7 @@ def create_and_execute_open_folders_bash_script(paths, viewer_choice):
             script_content += f'fsviewer.exe "{transformed_path}" &\n'
         else:
             script_content += f'start explorer "{transformed_path}"\n'
-    script_path = output_directory / "open_with_viewer.sh"
+    script_path = output_directory / "open-with-viewer.sh"
     with open(script_path, 'w') as script_file:
         script_file.write(script_content)
     os.chmod(script_path, 0o755)

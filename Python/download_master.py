@@ -94,19 +94,12 @@ wsl_url = "https://raw.githubusercontent.com/slyfox1186/wsl2-kernel-build-script
 # Define script URLs using base URLs and script names
 slyfox1186_scripts = [
     f"{sly_url}7zip-installer.sh",
-    f"{sly_url}build-dmd.sh",
     f"{sly_url}build-gparted.sh",
     f"{sly_url}build-grub-customizer.sh",
     f"{sly_url}build-menu.sh",
     f"{sly_url}build-players.sh",
-    f"{sly_url}create-and-copy-ssh-key-pairs-to-remote-host.sh",
-    f"{sly_url}create-desktop-file.sh",
     f"{sly_url}debian-package-downloader.sh",
-    f"{sly_url}download-your-github-repos.sh",
     f"{sly_url}enable-headless-mode.sh",
-    f"{sly_url}fix-dbus.sh",
-    f"{sly_url}mirrors-menu.sh",
-    f"{sly_url}personal-installer-scripts/squid-proxy.sh",
     f"{sly_url}user-scripts-menu.sh"
 ]
 
@@ -153,7 +146,6 @@ gnu_software_scripts = [
 github_projects_scripts = [
     f"{git_url}build-adobe-fonts.sh",
     f"{git_url}build-alive-progress.sh",
-    f"{git_url}build-all-git-safer.sh",
     f"{git_url}build-all-git.sh",
     f"{git_url}build-aria2.sh",
     f"{git_url}build-brotli.sh",
@@ -176,7 +168,6 @@ github_projects_scripts = [
     f"{git_url}build-nasm.sh",
     f"{git_url}build-opencl-sdk.sh",
     f"{git_url}build-openssl.sh",
-    f"{git_url}build-python2.sh",
     f"{git_url}build-python3.sh",
     f"{git_url}build-rust.sh",
     f"{git_url}build-tilix.sh",

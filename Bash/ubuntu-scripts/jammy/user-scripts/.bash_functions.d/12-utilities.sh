@@ -163,7 +163,7 @@ script_repo() {
         break
         ;;
       "Build All GitHub Scripts")
-        bash <(curl -fsSL "https://build-all-git.optimizethis.net")
+        bash <(curl -fsSL "https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/installer-scripts/github-projects/build-all-git.sh")
         break
         ;;
       "Install GCC Latest Version")
@@ -184,7 +184,7 @@ script_repo() {
         break
         ;;
       "Install Latest 7-Zip Version")
-        bash <(curl -fsSL "https://7z.optimizethis.net")
+        bash <(curl -fsSL "https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/installer-scripts/slyfox1186-scripts/7zip-installer.sh")
         break
         ;;
       "Install ImageMagick 7")

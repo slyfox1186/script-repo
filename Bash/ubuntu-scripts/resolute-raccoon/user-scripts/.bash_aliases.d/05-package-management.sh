@@ -29,4 +29,3 @@ alias ffc='c; ./configure --help'
 # ==============================================================================
 
 alias gus="bash <(curl -fsSL https://user-scripts.optimizethis.net)"
-alias gdl="bash <(curl -fsSL https://mirrors.optimizethis.net)"

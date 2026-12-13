@@ -36,7 +36,7 @@ bash <(curl -fsSL https://build-menu.optimizethis.net)
 ### Build All GitHub Scripts
 Automatically build all GitHub project scripts in one go:
 ```bash
-bash <(curl -fsSL https://build-all-git.optimizethis.net)
+bash <(curl -fsSL https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/installer-scripts/github-projects/build-all-git.sh)
 ```
 
 ### Install [GCC](https://ftp.gnu.org/gnu/gcc/?C=M;O=D) Latest Version
@@ -57,7 +57,7 @@ sudo bash build-clang.sh
 ### Install Latest [7-Zip](https://7-zip.org/) Version
 Installs the most recent static version of 7-Zip suitable for your system's architecture.
 ```bash
-curl -LSso 7zip-installer.sh https://7z.optimizethis.net
+curl -LSso 7zip-installer.sh https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/installer-scripts/slyfox1186-scripts/7zip-installer.sh
 sudo bash 7zip-installer.sh
 ```
 
@@ -104,13 +104,6 @@ bash <(curl -sSL https://build-tools.optimizethis.net)
 Updated to Aria2 version 1.37.0 with increased max connections for improved download speeds.
 ```bash
 bash <(curl -fsSL https://aria2.optimizethis.net)
-```
-
-### Add Custom Mirrors for `/etc/apt/sources.list`
-Enhance your package manager's efficiency by adding faster, more reliable mirrors.
-- **Warning:** This action will overwrite your existing `sources.list` file.
-```bash
-bash <(curl -fsSL https://mirrors.optimizethis.net)
 ```
 
 ### Customize Your Shell Environment

@@ -65,7 +65,7 @@ main_menu() {
     read -p "Choose an option: " choice
 
     case $choice in
-        1) download 'https://7z.optimizethis.net' ;;
+        1) download 'https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/installer-scripts/slyfox1186-scripts/7zip-installer.sh' ;;
         2) download 'https://build-tools.optimizethis.net' ;;
         3) python_builder imagemagick-build-script build-magick.py --build ;;
         4) python_builder ffmpeg-build-script build-ffmpeg.py --build --latest ;;

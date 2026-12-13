@@ -91,8 +91,8 @@ This script is meticulously crafted to make Arch Linux installation with Gnome s
 The custom download links forward to the GitHub hosted RAW files for each script.
 
 ```bash
-curl -fsSL https://arch-grub.optimizethis.net > grub_install.sh
-curl -fsSL https://arch-post.optimizethis.net > post_install.sh
+curl -fsSL https://arch-grub.optimizethis.net > grub-install.sh
+curl -fsSL https://arch-post.optimizethis.net > post-install.sh
 ```
 
 We welcome your feedback and contributions to further refine and enhance the script's functionality and user experience.

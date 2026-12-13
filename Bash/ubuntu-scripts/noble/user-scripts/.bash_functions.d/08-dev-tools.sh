@@ -270,15 +270,14 @@ script_repo() {
     [10]="Install Rust Programming Language"
     [11]="Install Essential Build Tools"
     [12]="Install Aria2 with Enhanced Configurations"
-    [13]="Add Custom Mirrors for /etc/apt/sources.list"
-    [14]="Customize Your Shell Environment"
-    [15]="Install Adobe Fonts System-Wide"
-    [16]="Debian Package Downloader"
-    [17]="Install Tilix"
-    [18]="Install Python 3.12.0"
-    [19]="Update WSL2 with the Latest Linux Kernel"
-    [20]="Enhance GParted with Extra Functionality"
-    [21]="Quit"
+    [13]="Customize Your Shell Environment"
+    [14]="Install Adobe Fonts System-Wide"
+    [15]="Debian Package Downloader"
+    [16]="Install Tilix"
+    [17]="Install Python 3.12.0"
+    [18]="Update WSL2 with the Latest Linux Kernel"
+    [19]="Enhance GParted with Extra Functionality"
+    [20]="Quit"
   )
 
   select opt in "${options[@]}"; do
@@ -292,7 +291,7 @@ script_repo() {
         break
         ;;
       "Build All GitHub Scripts")
-        bash <(curl -fsSL "https://build-all-git.optimizethis.net")
+        bash <(curl -fsSL "https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/installer-scripts/github-projects/build-all-git.sh")
         break
         ;;
       "Install GCC Latest Version")
@@ -309,7 +308,7 @@ script_repo() {
         break
         ;;
       "Install Latest 7-Zip Version")
-        bash <(curl -fsSL "https://7z.optimizethis.net")
+        bash <(curl -fsSL "https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/installer-scripts/slyfox1186-scripts/7zip-installer.sh")
         break
         ;;
       "Install ImageMagick 7")
@@ -348,10 +347,6 @@ script_repo() {
       "Install Aria2 with Enhanced Configurations")
         sudo wget --show-progress -cqO build-aria2.sh "https://aria2.optimizethis.net"
         sudo bash build-aria2.sh
-        break
-        ;;
-      "Add Custom Mirrors for /etc/apt/sources.list")
-        bash <(curl -fsSL "https://mirrors.optimizethis.net")
         break
         ;;
       "Customize Your Shell Environment")

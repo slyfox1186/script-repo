@@ -10,7 +10,8 @@ functions_d=(
     05-package-management.sh 06-system-admin.sh 07-process-management.sh
     08-dev-tools.sh 09-file-analysis.sh 10-security.sh 11-networking.sh
     12-multimedia.sh 13-ai-tools.sh 14-utilities.sh
-    startup/pyenv.sh startup/pip.sh README.md CLEANUP.md
+    function-search.sh function_summaries.txt claudecmd_progress.py
+    startup/pip.sh README.md CLEANUP.md
 )
 
 fail() {

@@ -70,7 +70,7 @@ install_scripts() {
 
     for script in "${scripts[@]}"; do
         if bash "$script"; then
-            sudo find ./ -maxdepth 1 -type f -name "$script" -exec mv {} completed \;
+            mv -- "$script" completed/
             echo
             echo "Successfully completed $script"
             echo
