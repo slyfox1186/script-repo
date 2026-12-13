@@ -5,7 +5,7 @@ readonly MIN_MIRRORS=5
 
 print_help() {
     cat <<'EOF'
-Usage: update_mirrorlist.sh [options]
+Usage: update-mirrorlist.sh [options]
 
 Rank, validate, and safely install an Arch Linux mirrorlist.
 
@@ -162,7 +162,7 @@ done < <(pacman -Sup --print-format '%r|%l' 2>/dev/null || true)
 printf 'Checking ranked mirrors against enabled repositories and pending packages...\n'
 {
     printf '################################################################################\n'
-    printf '############ Arch Linux mirrorlist validated by update_mirrorlist.sh ###########\n'
+    printf '############ Arch Linux mirrorlist validated by update-mirrorlist.sh ###########\n'
     printf '################################################################################\n\n'
 } >"$verified_candidate"
 verified_count=0

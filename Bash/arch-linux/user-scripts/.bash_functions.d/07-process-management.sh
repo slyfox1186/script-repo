@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 07_process_management.sh
+# 07-process-management.sh
 #
 # Stops and monitors processes, runs commands in the background, and runs Python scripts.
 #
@@ -147,7 +147,7 @@ taskkill_pid() {
 alias tkpid='taskkill_pid'
 
 # NOTE: list_loaded_functions() and list_func() used to live here but were dead
-# code. 14_utilities.sh defines `alias list_loaded_functions='func_list'`
+# code. 14-utilities.sh defines `alias list_loaded_functions='func_list'`
 # and `alias list_func='func_help'`, and aliases always win over same-named
 # functions at the prompt, so these bodies were unreachable (and one still
 # referenced the no-longer-sourced ~/.bash_functions). Use func_help / func_list

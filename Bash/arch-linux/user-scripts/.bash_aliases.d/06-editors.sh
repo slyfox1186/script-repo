@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 06_editors.sh
+# 06-editors.sh
 #
 # Opens shell, SSH, sudoers, and crontab files in nano, GNOME Text Editor, or cat.
 #

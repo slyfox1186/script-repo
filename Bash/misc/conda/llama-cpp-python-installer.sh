@@ -8,9 +8,9 @@ fi
 if ! type -P conda &>/dev/null; then
     echo "You must install conda to run this script."
     echo
-    read -p "Do you want to install conda (y/n): install_conda.sh ?" answer
+    read -p "Do you want to install conda (y/n): install-conda.sh ?" answer
     if [[ -n "$answer" ]]; then
-        bash <(curl -fsSL https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/misc/conda/install_conda.sh)
+        bash <(curl -fsSL https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/misc/conda/install-conda.sh)
     fi
 fi
 

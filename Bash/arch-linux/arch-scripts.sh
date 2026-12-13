@@ -6,10 +6,10 @@ umask 077
 base_url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/arch-linux/user-scripts"
 home_files=(.bashrc .bash_aliases .bash_functions)
 functions_d=(
-    01_gui_apps.sh 02_filesystem.sh 03_text_processing.sh 04_compression.sh
-    05_package_management.sh 06_system_admin.sh 07_process_management.sh
-    08_dev_tools.sh 09_file_analysis.sh 10_security.sh 11_networking.sh
-    12_multimedia.sh 13_ai_tools.sh 14_utilities.sh
+    01-gui-apps.sh 02-filesystem.sh 03-text-processing.sh 04-compression.sh
+    05-package-management.sh 06-system-admin.sh 07-process-management.sh
+    08-dev-tools.sh 09-file-analysis.sh 10-security.sh 11-networking.sh
+    12-multimedia.sh 13-ai-tools.sh 14-utilities.sh
     startup/pyenv.sh startup/pip.sh README.md CLEANUP.md
 )
 

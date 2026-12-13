@@ -69,9 +69,9 @@ HTTP_ATTEMPTS = 3
 OWN_USER_AGENT = f"{SCRIPT_NAME} (+https://gcc.gnu.org/install/)"
 UA_LOOKUP_URL = (
     "https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/"
-    "user_agent_lookup.sh"
+    "user-agent-lookup.sh"
 )
-# The same official sources and format user_agent_lookup.sh uses (Windows Chrome by default).
+# The same official sources and format user-agent-lookup.sh uses (Windows Chrome by default).
 CHROME_VERSION_URLS = (
     (
         "https://versionhistory.googleapis.com/v1/chrome/platforms/win/channels/stable/versions"
@@ -672,7 +672,7 @@ NOTES = (
     ("iconv", "The build prefers glibc's iconv.h without changing system headers."),
     (
         "User-Agent",
-        "Tries user_agent_lookup.sh via curl and bash, then $USER_AGENT, Chrome's release API and the script name.",
+        "Tries user-agent-lookup.sh via curl and bash, then $USER_AGENT, Chrome's release API and the script name.",
     ),
 )
 
@@ -2087,7 +2087,7 @@ def ua_from_chrome_api() -> str | None:
 
 
 USER_AGENT_SOURCES: tuple[tuple[str, Callable[[], str | None]], ...] = (
-    ("user_agent_lookup.sh", ua_from_lookup_script),
+    ("user-agent-lookup.sh", ua_from_lookup_script),
     ("$USER_AGENT", ua_from_environment),
     ("Chrome's release API", ua_from_chrome_api),
 )

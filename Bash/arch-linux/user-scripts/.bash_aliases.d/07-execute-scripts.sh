@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 07_execute_scripts.sh
+# 07-execute-scripts.sh
 #
 # Closes Discord and reaches JSERVERPC.
 #
@@ -9,7 +9,7 @@
 # DISCORD
 # ==============================================================================
 
-alias kdc='sudo bash /home/jman/tmp/docs/shell/kill_discord.sh && echo "Success!"'
+alias kdc='sudo bash /home/jman/tmp/docs/shell/kill-discord.sh && echo "Success!"'
 
 
 # ==============================================================================

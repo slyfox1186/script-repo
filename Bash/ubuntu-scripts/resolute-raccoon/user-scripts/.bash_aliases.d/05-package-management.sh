@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 05_package_management.sh
+# 05-package-management.sh
 #
 # APT shortcuts, build tools, and installer scripts.
 #

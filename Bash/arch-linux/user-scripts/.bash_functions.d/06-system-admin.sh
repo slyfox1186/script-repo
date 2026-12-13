@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 06_system_admin.sh
+# 06-system-admin.sh
 #
 # Reports system information, maintains the system, and manages systemd services and Docker.
 #
@@ -180,7 +180,7 @@ chostname() {
     hostname
 }
 
-# NOTE: find_large lives in 09_file_analysis.sh (the unified, flag-driven version
+# NOTE: find_large lives in 09-file-analysis.sh (the unified, flag-driven version
 # that replaces big_files/big_vids/etc. and is documented in func_help). A second,
 # simpler definition used to sit here and shadowed it because this file loads later;
 # it has been removed so the canonical version wins.

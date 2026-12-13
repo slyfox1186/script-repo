@@ -8,13 +8,13 @@ export TMPDIR TMP TEMP
 chrome_user_agent() {
     local source_path lookup_path script_text
     source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
-    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user-agent-lookup.sh"
     if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
         bash "$lookup_path" "$@"
     else
-        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh') || return 1
         [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
-        bash -c "$script_text" user_agent_lookup.sh "$@"
+        bash -c "$script_text" user-agent-lookup.sh "$@"
     fi
 }
 
@@ -170,7 +170,7 @@ gnu_jobs="${JOBS:-$(nproc)}"
 ##
 ##  Updated: 08.03.23
 ##
-##  Script version: 2.0
+##  Script version: 2.1
 ##
 ###########################################################################################################
 
@@ -184,7 +184,7 @@ NC='\033[0m'
 verbose=false
 silent=false
 cleanup_files=false
-script_ver="2.0"
+script_ver="2.1"
 archive_dir="imath-3.1.9"
 archive_url="https://github.com/AcademySoftwareFoundation/Imath/archive/refs/tags/v3.1.9.tar.gz"
 archive_ext="${archive_url##*.}"

@@ -8,13 +8,13 @@ export TMPDIR TMP TEMP
 chrome_user_agent() {
     local source_path lookup_path script_text
     source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
-    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user-agent-lookup.sh"
     if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
         bash "$lookup_path" "$@"
     else
-        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh') || return 1
         [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
-        bash -c "$script_text" user_agent_lookup.sh "$@"
+        bash -c "$script_text" user-agent-lookup.sh "$@"
     fi
 }
 
@@ -194,7 +194,7 @@ gnu_jobs="${JOBS:-$(nproc)}"
 # Github: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-libtool.sh
 # Purpose: build gnu libtool from source.
 # Updated: 05.08.24
-# Script version: 1.4
+# Script version: 1.5
 
 if [[ "$EUID" -eq 0 ]]; then
     echo "You must run this script without root or sudo."
@@ -208,7 +208,7 @@ YELLOW='\033[0;33m'
 NC='\033[0m' # No Color
 
 # Set the variables
-script_ver=1.4
+script_ver=1.5
 prog_name="libtool"
 version=$(gnu_curl -fsS "https://ftp.gnu.org/gnu/$prog_name/" | grep -oP 'libtool-\K[0-9]+(\.[0-9]+)+(?=\.tar\.)' | sort -ruV | sed -n '1p')
 archive_name="$prog_name-$version"

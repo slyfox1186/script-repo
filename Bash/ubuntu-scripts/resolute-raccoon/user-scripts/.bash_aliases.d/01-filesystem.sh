@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 01_filesystem.sh
+# 01-filesystem.sh
 #
 # Filesystem navigation, directory listings, file management,
 # directory bookmarks, and directory trees.

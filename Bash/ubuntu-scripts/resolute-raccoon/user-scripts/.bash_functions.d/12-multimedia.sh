@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 12_multimedia.sh
+# 12-multimedia.sh
 #
 # Builds and downloads FFmpeg, inspects media, and resizes images.
 #

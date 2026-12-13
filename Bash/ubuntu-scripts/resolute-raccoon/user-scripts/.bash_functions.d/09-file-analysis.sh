@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 09_file_analysis.sh
+# 09-file-analysis.sh
 #
 # Finds the largest files, images and videos.
 #

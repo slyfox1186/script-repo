@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 04_system_control.sh
+# 04-system-control.sh
 #
 # Power control, process signals, and hardware monitoring.
 #

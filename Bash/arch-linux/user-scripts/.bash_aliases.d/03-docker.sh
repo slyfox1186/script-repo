@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 03_docker.sh
+# 03-docker.sh
 #
 # Docker Compose and container control, logs, and status.
 #

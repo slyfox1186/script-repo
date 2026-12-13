@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 09_ai_tools.sh
+# 09-ai-tools.sh
 #
 # Hugging Face cache maintenance.
 #

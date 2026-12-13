@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 05_package_management.sh
+# 05-package-management.sh
 #
 # Installs, updates, searches, repairs and lists system packages.
 #

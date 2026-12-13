@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 07_execute_scripts.sh
+# 07-execute-scripts.sh
 #
 # Reaches JDESKTOP.
 #

@@ -14,7 +14,7 @@ Everything is in `user-scripts/` and belongs in your home directory:
 | `.bash_aliases` | Loads the alias modules in filename order |
 | `.bash_aliases.d/` | Aliases grouped by topic, including APT, Docker, navigation, and editors |
 | `.bash_functions` | Loads every `*.sh` file in `.bash_functions.d/` |
-| `.bash_functions.d/` | Functions grouped by topic, `01_gui_apps.sh` to `14_utilities.sh` |
+| `.bash_functions.d/` | Functions grouped by topic, `01-gui-apps.sh` to `14-utilities.sh` |
 | `.bash_functions.d/startup/` | Files `.bashrc` sources at startup (`pip.sh`, `reminders.sh`) |
 | `.bash_functions.d/claudecmd_progress.py` | Live progress display used by `claudecmd` |
 | `.bash_profile`, `.profile`, `.bash_logout` | Login shell files |

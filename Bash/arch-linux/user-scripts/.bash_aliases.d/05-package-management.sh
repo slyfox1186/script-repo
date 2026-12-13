@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 05_package_management.sh
+# 05-package-management.sh
 #
 # Pacman shortcuts, build tools, installer scripts, and Wine.
 #
@@ -9,7 +9,7 @@
 # PACMAN
 # ==============================================================================
 
-# `install` is a function in ~/.bash_functions.d/05_package_management.sh.
+# `install` is a function in ~/.bash_functions.d/05-package-management.sh.
 alias remove='c; sudo pacman -Rns'
 alias search='c; pacman -Ss'
 alias clean='c; sudo pacman -Rns $(pacman -Qdtq) 2>/dev/null; sudo pacman -Scc --noconfirm'

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 13_ai_tools.sh
+# 13-ai-tools.sh
 #
 # Runs coding tools, switches providers, checks model jobs, and tests API keys.
 #

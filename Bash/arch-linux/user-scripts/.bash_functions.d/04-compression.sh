@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 04_compression.sh
+# 04-compression.sh
 #
 # Extracts archives and creates 7-Zip and zip archives at preset compression levels.
 #

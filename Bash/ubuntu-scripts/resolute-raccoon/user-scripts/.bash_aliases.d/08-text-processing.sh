@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 08_text_processing.sh
+# 08-text-processing.sh
 #
 # Grep searches and line-ending conversion.
 #

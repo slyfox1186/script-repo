@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 08_dev_tools.sh
+# 08-dev-tools.sh
 #
 # Tests compilers, manages Python packages, lints scripts, and helps with Git and local projects.
 #

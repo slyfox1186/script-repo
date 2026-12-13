@@ -8,13 +8,13 @@ export TMPDIR TMP TEMP
 chrome_user_agent() {
     local source_path lookup_path script_text
     source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
-    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user-agent-lookup.sh"
     if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
         bash "$lookup_path" "$@"
     else
-        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh') || return 1
         [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
-        bash -c "$script_text" user_agent_lookup.sh "$@"
+        bash -c "$script_text" user-agent-lookup.sh "$@"
     fi
 }
 
@@ -200,7 +200,7 @@ gnu_jobs="${JOBS:-$(nproc)}"
 #  Purpose: Build gettext and libiconv
 #  Changed: Static build to both
 #  Updated: 05.08.24
-#  Script version: 2.1
+#  Script version: 2.2
 
 if [[ "$EUID" -eq 0 ]]; then
     echo "You must run this script without root or sudo."
@@ -213,7 +213,7 @@ RED='\033[0;31m'
 YELLOW='\033[0;33m'
 NC='\033[0m'
 
-script_ver="2.1"
+script_ver="2.2"
 prog_name1="libiconv"
 prog_name2="gettext"
 version1=$(gnu_curl -fsS "https://ftp.gnu.org/gnu/libiconv/" | grep -oP 'libiconv-\K[0-9]+(\.[0-9]+)+(?=\.tar\.)' | sort -ruV | sed -n '1p')

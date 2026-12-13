@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 03_text_processing.sh
+# 03-text-processing.sh
 #
 # Removes duplicate lines, edits with sed, searches text, and views or compares files.
 #

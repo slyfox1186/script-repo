@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 02_filesystem.sh
+# 02-filesystem.sh
 #
 # Navigates, creates, finds, lists, copies, deletes, syncs and backs up files.
 #

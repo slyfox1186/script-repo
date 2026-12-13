@@ -5,7 +5,7 @@
 # GCC versions available: 10-16
 # Features: Automatically sources the latest release of each major version.
 # Updated: 12.13.2026
-# Script version: 2.0
+# Script version: 2.1
 
 # TMPDIR is the variable Linux tools read (mktemp, gcc, sort, Python's tempfile).
 TMPDIR=/tmp
@@ -13,10 +13,10 @@ export TMPDIR
 
 chrome_user_agent() {
     local source_path lookup_path script_text helper_url rc
-    helper_url='https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh'
+    helper_url='https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh'
     rc=0
     source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
-    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user-agent-lookup.sh"
     if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
         bash "$lookup_path" "$@" || rc=$?
         if (( rc != 0 )); then
@@ -33,7 +33,7 @@ chrome_user_agent() {
             printf 'The downloaded User-Agent helper does not start with a bash shebang, so it was not run: %s\n' "$helper_url" >&2
             return 1
         fi
-        bash -c "$script_text" user_agent_lookup.sh "$@" || rc=$?
+        bash -c "$script_text" user-agent-lookup.sh "$@" || rc=$?
         if (( rc != 0 )); then
             printf 'User-Agent helper from %s failed with exit code %s.\n' "$helper_url" "$rc" >&2
             return 1
@@ -81,7 +81,7 @@ set -euo pipefail
 # Keep the original console streams on fd 3 (stdout) and fd 4 (stderr).
 exec 3>&1 4>&2
 
-SCRIPT_VERSION="2.0"
+SCRIPT_VERSION="2.1"
 saved_binary_root="$PWD"
 default_prefix_root="/usr/local/programs"
 default_target_arch="x86_64-linux-gnu" # Used only when the host triplet cannot be detected

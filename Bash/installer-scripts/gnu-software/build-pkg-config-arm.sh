@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-script_ver="1.4"
+script_ver="1.5"
 
 TMPDIR=/tmp
 TMP=/tmp
@@ -14,7 +14,7 @@ chrome_user_agent() {
         return 0
     fi
     source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
-    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user-agent-lookup.sh"
     if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
         bash "$lookup_path" "$@"
     else
@@ -22,7 +22,7 @@ chrome_user_agent() {
         digest=$(sha256sum <<< "$script_text") || return 1
         [[ ${digest%% *} == df9fd62a9ca321171fffc97a10f868cbdc6e93ec0473a89d056da5022b126e81 ]] ||
             { echo 'Invalid User-Agent helper.' >&2; return 1; }
-        bash -c "$script_text" user_agent_lookup.sh "$@"
+        bash -c "$script_text" user-agent-lookup.sh "$@"
     fi
 }
 
@@ -173,7 +173,7 @@ gnu_jobs="${JOBS:-$(nproc)}"
 ##  Github Script: https://github.com/slyfox1186/script-repo/edit/main/Bash/installer-scripts/gnu-software/build-pkg-config-arm.sh
 ##  Purpose: build gnu pkg-config
 ##  Updated: 12.13.26
-##  Script version: 1.4
+##  Script version: 1.5
 
 # Set color variables
 RED='\033[0;31m'

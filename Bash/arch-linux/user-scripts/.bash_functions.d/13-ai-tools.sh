@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 13_ai_tools.sh
+# 13-ai-tools.sh
 #
 # Runs Claude Code and Codex, switches their providers, checks model jobs, and tests API keys.
 #

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 14_utilities.sh
+# 14-utilities.sh
 #
 # Lists these functions, reloads shell files, copies to the clipboard, and other small tools.
 #
@@ -100,20 +100,20 @@ func_help() {
 
     # Function categories and descriptions
     categories=(
-        ["01_gui_apps.sh"]="GUI Applications"
-        ["02_filesystem.sh"]="File System"
-        ["03_text_processing.sh"]="Text Processing"
-        ["04_compression.sh"]="Archives and Compression"
-        ["05_package_management.sh"]="Package Management"
-        ["06_system_admin.sh"]="System Administration"
-        ["07_process_management.sh"]="Process Management"
-        ["08_dev_tools.sh"]="Development Tools"
-        ["09_file_analysis.sh"]="File Analysis"
-        ["10_security.sh"]="Security"
-        ["11_networking.sh"]="Networking"
-        ["12_multimedia.sh"]="Multimedia"
-        ["13_ai_tools.sh"]="AI Tools"
-        ["14_utilities.sh"]="Utilities"
+        ["01-gui-apps.sh"]="GUI Applications"
+        ["02-filesystem.sh"]="File System"
+        ["03-text-processing.sh"]="Text Processing"
+        ["04-compression.sh"]="Archives and Compression"
+        ["05-package-management.sh"]="Package Management"
+        ["06-system-admin.sh"]="System Administration"
+        ["07-process-management.sh"]="Process Management"
+        ["08-dev-tools.sh"]="Development Tools"
+        ["09-file-analysis.sh"]="File Analysis"
+        ["10-security.sh"]="Security"
+        ["11-networking.sh"]="Networking"
+        ["12-multimedia.sh"]="Multimedia"
+        ["13-ai-tools.sh"]="AI Tools"
+        ["14-utilities.sh"]="Utilities"
     )
 
     # Function descriptions (comprehensive list)
@@ -378,20 +378,20 @@ func_stats() {
     # Declare local associative array so non-numeric filename keys work in this scope
     local -A stats_categories=()
     stats_categories=(
-        ["01_gui_apps.sh"]="GUI Applications"
-        ["02_filesystem.sh"]="File System"
-        ["03_text_processing.sh"]="Text Processing"
-        ["04_compression.sh"]="Archives and Compression"
-        ["05_package_management.sh"]="Package Management"
-        ["06_system_admin.sh"]="System Administration"
-        ["07_process_management.sh"]="Process Management"
-        ["08_dev_tools.sh"]="Development Tools"
-        ["09_file_analysis.sh"]="File Analysis"
-        ["10_security.sh"]="Security"
-        ["11_networking.sh"]="Networking"
-        ["12_multimedia.sh"]="Multimedia"
-        ["13_ai_tools.sh"]="AI Tools"
-        ["14_utilities.sh"]="Utilities"
+        ["01-gui-apps.sh"]="GUI Applications"
+        ["02-filesystem.sh"]="File System"
+        ["03-text-processing.sh"]="Text Processing"
+        ["04-compression.sh"]="Archives and Compression"
+        ["05-package-management.sh"]="Package Management"
+        ["06-system-admin.sh"]="System Administration"
+        ["07-process-management.sh"]="Process Management"
+        ["08-dev-tools.sh"]="Development Tools"
+        ["09-file-analysis.sh"]="File Analysis"
+        ["10-security.sh"]="Security"
+        ["11-networking.sh"]="Networking"
+        ["12-multimedia.sh"]="Multimedia"
+        ["13-ai-tools.sh"]="AI Tools"
+        ["14-utilities.sh"]="Utilities"
     )
 
     local _nullglob_state

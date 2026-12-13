@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# GitHub: https://github.com/slyfox1186/script-repo/blob/main/Bash/misc/conda/install_conda.sh
+# GitHub: https://github.com/slyfox1186/script-repo/blob/main/Bash/misc/conda/install-conda.sh
 
 # main creates the private workspace and log. Until then, log only to stderr so
 # the functions can be sourced by tests without side effects.
@@ -180,8 +180,8 @@ install_dependencies() {
 install_7zip() {
     log "Installing 7-Zip using the provided installer script..."
     local installer_script installer_url
-    installer_url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/installer-scripts/slyfox1186-scripts/7zip_installer.sh"
-    installer_script="$TEMP_DIR/7zip_installer.sh"
+    installer_url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/installer-scripts/slyfox1186-scripts/7zip-installer.sh"
+    installer_script="$TEMP_DIR/7zip-installer.sh"
 
     log "Downloading 7-Zip installer from $installer_url..."
     if command -v wget &> /dev/null; then

@@ -7,7 +7,7 @@ fi
 
 if ! type -P conda &>/dev/null; then
     printf "%s\n" "You must install conda to run this script."
-    read -p "Do you want to install conda (y/n): install_conda.sh ?" answer
+    read -p "Do you want to install conda (y/n): install-conda.sh ?" answer
     if [[ -n "$answer" ]]; then
 		curl -fsSL 'https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh' > conda_install.sh
 	else

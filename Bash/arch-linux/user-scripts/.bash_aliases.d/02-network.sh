@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 02_network.sh
+# 02-network.sh
 #
 # Connectivity checks, open ports, and the NordVPN connection.
 #

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 06_system_admin.sh
+# 06-system-admin.sh
 #
 # Reports system information, maintains the system, and manages systemd services and Docker.
 #

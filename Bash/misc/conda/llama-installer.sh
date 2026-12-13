@@ -87,9 +87,9 @@ if [[ -z "$CONDA_ENV_SWITCHED" ]]; then
         echo "Conda not found in PATH or common locations."
         echo "You must install conda to run this script."
         echo
-        read -p "Do you want to install conda (y/n): install_conda.sh ?" answer
+        read -p "Do you want to install conda (y/n): install-conda.sh ?" answer
         if [[ -n "$answer" ]]; then
-            bash <(curl -fsSL https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/misc/conda/install_conda.sh)
+            bash <(curl -fsSL https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/misc/conda/install-conda.sh)
             # After installation, try to detect conda again
             if ! detect_conda; then
                 echo "Failed to detect conda after installation. Please restart your terminal and try again."

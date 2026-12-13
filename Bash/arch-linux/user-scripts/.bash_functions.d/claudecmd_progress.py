@@ -7,7 +7,7 @@ stderr and unexpected output.
 
 The command must emit `--output-format stream-json --verbose
 --include-partial-messages` events on stdout. stdout of this script receives only the
-final answer; all progress goes to stderr. claudecmd in 13_ai_tools.sh is the caller.
+final answer; all progress goes to stderr. claudecmd in 13-ai-tools.sh is the caller.
 """
 
 from __future__ import annotations

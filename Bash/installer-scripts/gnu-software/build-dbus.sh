@@ -8,13 +8,13 @@ export TMPDIR TMP TEMP
 chrome_user_agent() {
     local source_path lookup_path script_text
     source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
-    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user-agent-lookup.sh"
     if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
         bash "$lookup_path" "$@"
     else
-        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh') || return 1
         [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
-        bash -c "$script_text" user_agent_lookup.sh "$@"
+        bash -c "$script_text" user-agent-lookup.sh "$@"
     fi
 }
 
@@ -134,7 +134,7 @@ gnu_jobs="${JOBS:-$(nproc)}"
 ##  Github script: https://github.com/slyfox1186/script-repo/edit/main/Bash/installer-scripts/gnu-software/build-dbus
 ##  Purpose: build gnu dbus
 ##  Updated: 11.06.23
-##  Script version: 1.2
+##  Script version: 1.3
 
 if [[ "$EUID" -eq 0 ]]; then
     echo "You must run this script without root or sudo."
@@ -142,7 +142,7 @@ if [[ "$EUID" -eq 0 ]]; then
 fi
 
 # Set the variables
-script_ver=1.2
+script_ver=1.3
 archive_dir=dbus-1.15.8
 archive_url="https://dbus.freedesktop.org/releases/dbus/$archive_dir.tar.xz"
 archive_ext="${archive_url##*.}"

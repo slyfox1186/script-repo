@@ -35,24 +35,24 @@ After installation, your home directory will contain:
 ~/
 ├── .bashrc                # Main bashrc file
 ├── .bashrc.d/             # Modular bashrc scripts
-│   ├── 01_history.sh      # History settings
-│   ├── 02_shell_options.sh # Shell behavior settings
-│   ├── 03_prompt.sh       # Command prompt configuration
-│   ├── 04_dircolors.sh    # Color settings
-│   ├── 05_environment.sh  # Environment variables
-│   ├── 06_path.sh         # PATH configuration
-│   └── 07_external_tools.sh # External tool integration
+│   ├── 01-history.sh      # History settings
+│   ├── 02-shell-options.sh # Shell behavior settings
+│   ├── 03-prompt.sh       # Command prompt configuration
+│   ├── 04-dircolors.sh    # Color settings
+│   ├── 05-environment.sh  # Environment variables
+│   ├── 06-path.sh         # PATH configuration
+│   └── 07-external-tools.sh # External tool integration
 ├── .bash_aliases          # Main aliases file
 ├── .bash_aliases.d/       # Modular alias scripts
-│   ├── 01_sudo_aliases.sh # Sudo-related aliases
-│   ├── 02_system_control.sh # System control aliases
-│   ├── 03_network.sh      # Network-related aliases
+│   ├── 01-sudo-aliases.sh # Sudo-related aliases
+│   ├── 02-system-control.sh # System control aliases
+│   ├── 03-network.sh      # Network-related aliases
 │   └── ...
 ├── .bash_functions        # Main functions file  
 └── .bash_functions.d/     # Modular function scripts
-    ├── 01_gui_apps.sh     # GUI application functions
-    ├── 02_filesystem.sh   # File system functions
-    ├── 03_text_processing.sh # Text processing functions
+    ├── 01-gui-apps.sh     # GUI application functions
+    ├── 02-filesystem.sh   # File system functions
+    ├── 03-text-processing.sh # Text processing functions
     └── ...
 ```
 

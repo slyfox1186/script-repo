@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-script_ver="1.5"
+script_ver="1.6"
 
 TMPDIR=/tmp
 TMP=/tmp
@@ -14,7 +14,7 @@ chrome_user_agent() {
         return 0
     fi
     source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
-    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user-agent-lookup.sh"
     if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
         bash "$lookup_path" "$@"
     else
@@ -22,7 +22,7 @@ chrome_user_agent() {
         digest=$(sha256sum <<< "$script_text") || return 1
         [[ ${digest%% *} == df9fd62a9ca321171fffc97a10f868cbdc6e93ec0473a89d056da5022b126e81 ]] ||
             { echo 'Invalid User-Agent helper.' >&2; return 1; }
-        bash -c "$script_text" user_agent_lookup.sh "$@"
+        bash -c "$script_text" user-agent-lookup.sh "$@"
     fi
 }
 
@@ -57,7 +57,7 @@ gnu_wget() {
 # GitHub: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-all-gnu.sh
 # Purpose: Build various GNU programs from source code
 # Updated: 12.13.26
-# Version: 1.5
+# Version: 1.6
 
 if [[ -t 1 && -z "${NO_COLOR:-}" && ${TERM:-} != dumb ]]; then
     CYAN=$'\033[1;36m'

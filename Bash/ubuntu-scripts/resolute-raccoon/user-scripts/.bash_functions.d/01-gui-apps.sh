@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 01_gui_apps.sh
+# 01-gui-apps.sh
 #
 # Launches text editors, browsers and Nautilus, and refreshes desktop caches.
 #

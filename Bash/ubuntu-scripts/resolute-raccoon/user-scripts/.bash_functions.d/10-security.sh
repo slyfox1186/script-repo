@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 10_security.sh
+# 10-security.sh
 #
 # Creates SSH keys, fixes key permissions, and reports on the firewall.
 #

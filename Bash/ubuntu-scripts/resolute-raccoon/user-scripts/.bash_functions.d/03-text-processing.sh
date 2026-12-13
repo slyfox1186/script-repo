@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 03_text_processing.sh
+# 03-text-processing.sh
 # Ubuntu 26.04 LTS
 # Dependencies: sudo apt install ripgrep bat perl
 # Optional desktop editor: sudo apt install gnome-text-editor

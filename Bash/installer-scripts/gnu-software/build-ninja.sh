@@ -8,13 +8,13 @@ export TMPDIR TMP TEMP
 chrome_user_agent() {
     local source_path lookup_path script_text
     source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
-    lookup_path="${source_path%/Bash/*}/Bash/misc/user_agent_lookup.sh"
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user-agent-lookup.sh"
     if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
         bash "$lookup_path" "$@"
     else
-        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh') || return 1
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh') || return 1
         [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
-        bash -c "$script_text" user_agent_lookup.sh "$@"
+        bash -c "$script_text" user-agent-lookup.sh "$@"
     fi
 }
 
@@ -44,7 +44,7 @@ gnu_curl() {
 # Purpose: build the latest stable release of the Ninja build system from source
 # Target:  Ubuntu 24.04 (works on other Debian/Ubuntu releases as well)
 # Source:  https://github.com/ninja-build/ninja
-# Script version: 1.0
+# Script version: 1.1
 #
 # Ninja's upstream install rule only copies the binary, so this script also
 # installs the files from misc/ and doc/ (shell completions, vim syntax file,
@@ -53,7 +53,7 @@ gnu_curl() {
 
 set -Eeuo pipefail
 
-script_ver="1.0"
+script_ver="1.1"
 prog_name="ninja"
 repo_url="https://github.com/ninja-build/ninja"
 version_regex='^[0-9]+\.[0-9]+\.[0-9]+$'
