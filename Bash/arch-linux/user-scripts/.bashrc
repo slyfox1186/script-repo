@@ -104,6 +104,17 @@ fi
 ## CUSTOM SECTION ##
 ####################
 
+# Remote lookup first, then the local copy, then a fixed string. Test the output, not the exit
+# status: when curl fails, bash reads an empty script and still exits 0.
+USER_AGENT=$(curl -qfsS --max-time 2 "https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user_agent_lookup.sh" 2>/dev/null | timeout 2 bash 2>/dev/null)
+if [[ "$USER_AGENT" != Mozilla/* ]]; then
+    USER_AGENT=$(timeout 2 bash "$HOME/tmp/docs/shell/user_agent_lookup.sh" 2>/dev/null)
+fi
+if [[ "$USER_AGENT" != Mozilla/* ]]; then
+    USER_AGENT="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36"
+fi
+export USER_AGENT
+
 if [[ -f "$HOME/.bash_functions" ]]; then
     # shellcheck source=/dev/null
     source "$HOME/.bash_functions"
