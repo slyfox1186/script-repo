@@ -1,210 +1,180 @@
 #!/usr/bin/env bash
+#
+# build-parallel.sh
+#
+# Downloads and installs the newest GNU parallel release, building it into
+# /usr/local/programs/parallel-<version>/ and linking its commands into
+# /usr/local/bin, the same way the other locally built programs on this
+# machine are installed.
+#
+# The newest release is found by regex-matching the directory listing at
+# https://ftp.gnu.org/gnu/parallel/, where releases appear as
+# parallel-<YYYYMMDD>.tar.bz2 (the version is the release date), so this
+# script always installs the current release. If the installed version is
+# already the newest, it stops unless --force is given.
+#
+# Usage:  bash build-parallel.sh [--force]
+# Run it as your normal user. It calls sudo when it needs root.
 
-# Keep these helpers local so a downloaded installer remains standalone.
-set -Ee -o pipefail
-trap 'printf "Build failed at line %s. Build files were retained for inspection.\n" "$LINENO" >&2; exit 1' ERR
+set -Eeuo pipefail
 
-gnu_wget() {
-    command wget --timeout=30 --tries=3 --https-only \
-        --user-agent='Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0' "$@"
+# make install inherits the caller's umask; the program tree has to be
+# world-traversable like the other installs here, and the linking loop
+# globs it as the normal user.
+umask 022
+
+BASE_URL="https://ftp.gnu.org/gnu/parallel"
+INSTALL_ROOT="/usr/local/programs"
+LINK_DIR="/usr/local/bin"
+
+log()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m==> WARNING:\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[1;31m==> ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
+
+usage() {
+    cat <<EOF
+Usage: bash build-parallel.sh [--force]
+
+Downloads, builds and installs the newest GNU parallel from $BASE_URL into
+$INSTALL_ROOT/parallel-<version>/ and links the commands into $LINK_DIR.
+
+  --force   Reinstall even when the installed version is already the newest.
+EOF
 }
 
-gnu_new_workdir() {
-    local base="${TMPDIR:-/tmp}"
-    [[ "$base" == /* && -d "$base" ]] || { printf 'TMPDIR must be an existing absolute directory.\n' >&2; return 1; }
-    mktemp -d -- "$base/${0##*/}.XXXXXX"
-}
+FORCE=false
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --force) FORCE=true ;;
+        -h|--help) usage; exit 0 ;;
+        *) warn "Unknown option: $1"; usage >&2; exit 2 ;;
+    esac
+    shift
+done
 
-gnu_jobs="${JOBS:-$(nproc)}"
-[[ "$gnu_jobs" =~ ^[1-9][0-9]*$ ]] || { printf 'JOBS must be a positive integer.\n' >&2; exit 1; }
+if [[ $EUID -eq 0 ]]; then
+    SUDO=()
+else
+    command -v sudo >/dev/null 2>&1 || die "sudo is not installed. Run this script as root instead."
+    SUDO=(sudo)
+fi
 
-# Purpose: Build GNU Parallel from source code
-# Updated: 03.20.26
-# Script version: 2.8
+curl_args=(-fsSL --retry 3 --retry-delay 2 --progress-bar)
+if [[ -n ${USER_AGENT:-} ]]; then
+    curl_args+=(-A "$USER_AGENT")
+fi
 
-# ANSI color codes
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[0;33m'
-NC='\033[0m' # No Color
+TMP_DIR=""
+cleanup() { [[ -n $TMP_DIR ]] && rm -rf "$TMP_DIR"; return 0; }
+trap cleanup EXIT
 
-# Log functions
-log() {
-    echo -e "${GREEN}[INFO]${NC} $1"
-}
-
-warn() {
-    echo -e "${YELLOW}[WARNING]${NC} $1"
-}
-
-fail() {
-    echo -e "${RED}[ERROR]${NC} $1"
-    exit 1
-}
-
-# Help menu
-display_help() {
-    echo "Build GNU Parallel from source code"
-    echo
-    echo "Usage: $0 [options]"
-    echo
-    echo "Options:"
-    echo "  -v, --version <version>   Specify the version of GNU Parallel to install"
-    echo "  -l, --latest              Install the latest version of GNU Parallel"
-    echo "  -h, --help                Display this help menu"
-    echo
-    echo "This script builds and installs GNU Parallel from source code."
-    echo "It downloads the specified version (or the latest version) of GNU Parallel,"
-    echo "compiles it, and installs it in the /usr/local directory."
-    echo
-    echo "Dependencies:"
-    echo "  The script automatically checks and installs the required dependencies"
-    echo "  using the package manager (apt)."
-    echo
-    echo "Note: This script should not be run as root or with sudo."
-}
-
-# Parse command line arguments
-parse_arguments() {
-    while [[ "$#" -gt 0 ]]; do
-        case "$1" in
-            -v|--version)
-                [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || { printf 'Option %s requires a value.\n' "$1" >&2; exit 1; }
-                version="$2"
-                shift 2
-                ;;
-            -l|--latest)
-                version="latest"
-                shift
-                ;;
-            -h|--help)
-                display_help
-                exit 0
-                ;;
-            *)
-                fail "You did not enter a valid version: $1"
-                ;;
-        esac
-    done
-}
-
-set_compiler_settings() {
-    CC="gcc"
-    CXX="g++"
-    CFLAGS="-O3 -pipe -fno-plt -march=native"
-    CXXFLAGS="$CFLAGS"
-    PATH="/usr/lib/ccache:$PATH"
-    PKG_CONFIG_PATH="/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig:/usr/local/share/pkgconfig:/usr/lib/pkgconfig:/usr/lib64/pkgconfig:/usr/share/pkgconfig"
-    PKG_CONFIG_PATH+=":/usr/local/cuda/lib64/pkgconfig:/usr/local/cuda/lib/pkgconfig:/opt/cuda/lib64/pkgconfig:/opt/cuda/lib/pkgconfig"
-    PKG_CONFIG_PATH+=":/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/lib/i386-linux-gnu/pkgconfig:/usr/lib/arm-linux-gnueabihf/pkgconfig:/usr/lib/aarch64-linux-gnu/pkgconfig"
-    export CC CFLAGS CXX CXXFLAGS PKG_CONFIG_PATH PATH
-}
-
-# Verify the script is not run as root
-verify_not_root() {
-    if [[ "$EUID" -eq 0 ]]; then
-        fail "You must not run this script as root or with sudo."
+# The version that actually runs now; when parallel is not on PATH, fall
+# back to the newest versioned install directory.
+installed_version() {
+    local version dir
+    version=""
+    if command -v parallel >/dev/null 2>&1; then
+        version=$(parallel --version 2>/dev/null | head -n1 | grep -oE '[0-9]{8}' | head -n1 || true)
     fi
-}
-
-# Check and install missing dependencies
-check_dependencies() {
-    local dependencies=() missing_deps=()
-
-    dependencies=(
-        autoconf autoconf-archive autogen automake binutils bison
-        build-essential bzip2 ccache libc6-dev
-        libtool libtool-bin lzip liblzma-dev m4 nasm texinfo zlib1g-dev
-        wget yasm
-    )
-
-    for dep in "${dependencies[@]}"; do
-        if ! dpkg -s "$dep" &>/dev/null; then
-            missing_deps+=("$dep")
+    if [[ -z $version ]]; then
+        dir=$(find "$INSTALL_ROOT" -maxdepth 1 -type d -name 'parallel-*' 2>/dev/null | sort | tail -n1 || true)
+        if [[ -n $dir ]]; then
+            version=$(basename "$dir" | grep -oE '[0-9]{8}' | head -n1 || true)
         fi
-    done
-    if [ ${#missing_deps[@]} -ne 0 ]; then
-        log "Installing missing dependencies: ${missing_deps[*]}"
-        sudo apt update
-        sudo apt install "${missing_deps[@]}"
-    else
-        log "All dependencies are satisfied."
     fi
+    printf '%s\n' "$version"
 }
 
-cleanup() {
-    local response
-    while true; do
-        if ! read -r -p "Remove build directory '$cwd'? [y/N] " response; then
-            printf '\nBuild files retained at %s\n' "$cwd"
-            return 0
-        fi
-        case "$response" in
-            1|y|Y|yes|YES) rm -rf -- "$cwd"; return 0 ;;
-            2|n|N|no|NO|"") printf 'Build files retained at %s\n' "$cwd"; return 0 ;;
-            *) printf 'Enter y or n.\n' >&2 ;;
-        esac
-    done
+# Regex the newest "parallel-<date>.tar.<ext>" link out of the mirror's
+# directory listing and print "<date> <ext>" (e.g. "20261122 bz2"). The
+# href anchor keeps .sig files and the parallel-latest pointer from matching.
+latest_release() {
+    local listing newest
+    listing=$(curl "${curl_args[@]}" "$BASE_URL/") || return 1
+    newest=$(printf '%s\n' "$listing" \
+        | grep -oE 'href="parallel-[0-9]{8}\.tar\.(bz2|xz|gz)"' \
+        | sed -E 's@href="parallel-([0-9]{8})\.tar\.(bz2|xz|gz)"@\1 \2@' \
+        | sort -n \
+        | tail -n1) || return 1
+    printf '%s\n' "$newest"
 }
 
-# Exit function
-exit_fn() {
-    echo
-    log "Build process completed."
-    log "Make sure to star the repository to show your support: https://github.com/slyfox1186/script-repo"
-}
+CURRENT=$(installed_version)
+release=$(latest_release) || die "Could not read the release listing at $BASE_URL/"
+read -r LATEST_VERSION LATEST_EXT <<< "$release"
 
-# Download and extract source code
-download_and_extract() {
-    # Create build directory
-    cwd=$(gnu_new_workdir)
-    mkdir -p "$cwd"
-    cd "$cwd" || exit 1
+if [[ -n $CURRENT && $CURRENT == "$LATEST_VERSION" && $FORCE == false ]]; then
+    log "GNU parallel $CURRENT is already installed and it is the newest release."
+    log "Nothing to do. Run with --force to reinstall anyway."
+    exit 0
+fi
 
-    # Extract source code
-    if gnu_wget --show-progress -cqO "$archive_name" "$archive_url"; then
-        tar -jxf "$archive_name" --strip-components 1
-    else
-        fail "Failed to download the parallel tar file 'parallel-latest.tar.bz2'."
+if [[ -n $CURRENT && $CURRENT == "$LATEST_VERSION" ]]; then
+    log "Reinstalling GNU parallel $LATEST_VERSION (--force)."
+elif [[ -n $CURRENT ]]; then
+    log "Upgrading GNU parallel from $CURRENT to $LATEST_VERSION."
+else
+    log "Installing GNU parallel $LATEST_VERSION."
+fi
+
+archive="parallel-${LATEST_VERSION}.tar.${LATEST_EXT}"
+TMP_DIR=$(mktemp -d /tmp/build-parallel.XXXXXX)
+
+log "Downloading $archive ..."
+curl "${curl_args[@]}" -o "$TMP_DIR/$archive" "$BASE_URL/$archive" \
+    || die "Download failed: $BASE_URL/$archive"
+# The mirror occasionally lists placeholder uploads of 0 bytes, so check the
+# download is a real tarball before building it.
+[[ -s $TMP_DIR/$archive ]] \
+    || die "The downloaded $archive is empty; the newest upload on the mirror may be broken."
+
+case $LATEST_EXT in
+    bz2) tar_flag=j ;;
+    gz)  tar_flag=z ;;
+    xz)  tar_flag=J ;;
+    *)   die "Unsupported archive type: $LATEST_EXT" ;;
+esac
+tar -t"${tar_flag}f" "$TMP_DIR/$archive" >/dev/null \
+    || die "$archive is not a readable ${LATEST_EXT} tarball."
+
+log "Extracting ..."
+tar -x"${tar_flag}f" "$TMP_DIR/$archive" -C "$TMP_DIR" \
+    || die "Could not extract $archive."
+
+src_dir="$TMP_DIR/parallel-${LATEST_VERSION}"
+prefix="$INSTALL_ROOT/parallel-${LATEST_VERSION}"
+[[ -d $src_dir ]] || die "Expected a parallel-${LATEST_VERSION} directory inside $archive."
+
+build_log="$TMP_DIR/build.log"
+log "Building ..."
+if ! (cd "$src_dir" && ./configure --prefix="$prefix" && make) 2>&1 | tee "$build_log"; then
+    cp "$build_log" /tmp/build-parallel-build.log
+    die "Build failed; the full log is at /tmp/build-parallel-build.log"
+fi
+
+log "Installing into $prefix ..."
+if ! (cd "$src_dir" && "${SUDO[@]}" make install) 2>&1 | tee -a "$build_log"; then
+    cp "$build_log" /tmp/build-parallel-install.log
+    die "make install failed; the full log is at /tmp/build-parallel-install.log"
+fi
+
+log "Linking commands into $LINK_DIR ..."
+linked=0
+for bin in "$prefix"/bin/*; do
+    [[ -f $bin ]] || continue
+    name=$(basename "$bin")
+    # The env_parallel.* helpers are sourced by shells rather than run, and
+    # the existing installs leave them out of $LINK_DIR.
+    if [[ $name == env_parallel* ]]; then
+        continue
     fi
-}
+    "${SUDO[@]}" ln -sfn "$bin" "$LINK_DIR/$name"
+    linked=$((linked + 1))
+done
+[[ $linked -gt 0 ]] || die "No commands found in $prefix/bin to link."
 
-# Build and install
-build_and_install() {
-    # Build process
-    ./configure --prefix="$install_dir"
-    make "-j$gnu_jobs"
-    sudo make install
-
-    # Create symbolic links
-    sudo ln -sf "$install_dir/bin/parallel" "/usr/local/bin/parallel"
-    sudo ln -sf "$install_dir/share/man/man1/parallel.1" "/usr/local/share/man/man1/parallel.1"
-}
-
-# Main script
-main() {
-    parse_arguments "$@"
-    [[ "$version" == latest || "$version" =~ ^[0-9]{8}$ ]] || fail "Version must be latest or an eight-digit release date."
-    archive_name="parallel-$version.tar.bz2"
-    archive_url="https://ftp.gnu.org/gnu/parallel/$archive_name"
-    install_dir="/usr/local/programs/parallel-$version"
-    verify_not_root
-    check_dependencies
-    set_compiler_settings
-    log "Building GNU parallel from source."
-    echo
-    download_and_extract
-    build_and_install
-    cleanup
-    exit_fn
-}
-
-# Variables
-version=latest
-archive_name=""
-archive_url="https://ftp.gnu.org/gnu/parallel/parallel-latest.tar.bz2"
-cwd="$PWD/parallel-build-script"
-install_dir="/usr/local/programs/parallel-latest"
-
-
-main "$@"
+hash -r
+newest=$(parallel --version 2>/dev/null | head -n1 | grep -oE '[0-9]{8}' | head -n1 || true)
+[[ $newest == "$LATEST_VERSION" ]] \
+    || die "parallel still reports '$newest' after the install; check $LINK_DIR/parallel."
+log "Installed: $(parallel --version 2>/dev/null | head -n1)"
