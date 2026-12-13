@@ -64,7 +64,39 @@ GCC_RELEASE_KEYS = {
 FINGERPRINT_RE = re.compile(r"^[0-9A-F]{40}$")
 HTTP_TIMEOUT = 60
 HTTP_ATTEMPTS = 3
-USER_AGENT = f"{SCRIPT_NAME} (+https://gcc.gnu.org/install/)"
+# This script's own User-Agent: the last fallback, and the one used to ask Chrome's API.
+OWN_USER_AGENT = f"{SCRIPT_NAME} (+https://gcc.gnu.org/install/)"
+UA_LOOKUP_URL = (
+    "https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/"
+    "user_agent_lookup.sh"
+)
+# The same official sources and format user_agent_lookup.sh uses (Windows Chrome by default).
+CHROME_VERSION_URLS = (
+    "https://versionhistory.googleapis.com/v1/chrome/platforms/win/channels/stable/versions"
+    "?pageSize=1&order_by=version%20desc",
+    "https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=Windows&num=1",
+)
+CHROME_VERSION_RE = re.compile(r'"version"\s*:\s*"([1-9][0-9]{0,3})\.[0-9]+\.[0-9]+\.[0-9]+"')
+CHROME_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/{major}.0.0.0 Safari/537.36"
+)
+# Printable ASCII on one line: anything else could break or inject an HTTP header.
+USER_AGENT_RE = re.compile(r"[\x20-\x7e]{8,512}")
+# Passed to the lookup's curl so it works behind a proxy or with a custom CA bundle.
+NETWORK_ENV_VARS = (
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "CURL_CA_BUNDLE",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+)
 
 DEFAULT_PREFIX_ROOT = "/usr/local"
 # Login PATH. The build PATH leaves out /usr/local so locally installed make, as, ld or ccache
@@ -527,7 +559,7 @@ OPTION_GROUPS: tuple[tuple[str, tuple[Opt, ...]], ...] = (
             ),
             Opt(
                 ("--run-tests",),
-                "Run the test suite (make -k check) before installing and report the results. "
+                "Run the test suite ('make -k check') before installing and report the results. "
                 "Installs DejaGnu and Expect. Adds hours.",
                 dest="run_tests",
             ),
@@ -617,7 +649,7 @@ OPTION_GROUPS: tuple[tuple[str, tuple[Opt, ...]], ...] = (
 )
 
 EXAMPLES = (
-    ("", "Interactive: pick a series; Enter takes its newest release"),
+    ("", "Interactive: pick a series (Enter = newest)"),
     ("--major 15", "Pick a GCC 15 release (Enter = newest)"),
     ("--gcc-version 16.2.0 --yes", "Unattended build of one exact release"),
     ("--major 14-16 --latest", "Newest GCC 14, 15 and 16, built in turn"),
@@ -630,30 +662,180 @@ EXAMPLES = (
 )
 
 WORKFLOW = (
-    "Lists the stable releases on ftp.gnu.org and asks which to build. Several releases are "
-    "built in turn, with one summary at the end.",
-    "Downloads gcc-X.Y.Z.tar.xz beside this script and checks that its GnuPG signature comes "
-    "from one of GCC's published release keys.",
-    "Installs missing build packages with apt, dnf, zypper or pacman (after asking).",
-    "Extracts into gcc_X.Y.Z_installer/ beside the script, builds in its build/ folder and logs "
-    "to its logs/ folder.",
-    "Configures for this machine: native CPU tuning for GCC and the code it emits, an LTO and "
-    "profile-guided bootstrap, shared runtime libraries, release checking. The OS gcc builds "
-    "stage 1; GCC then rebuilds itself.",
-    "Installs into a staging folder as you, copies that into <prefix-root>/gcc-X.Y.Z with sudo, "
-    "and adds a RUNPATH rule so programs find its libstdc++ without changing the system loader.",
-    "Checks the installed compiler by building and running test programs.",
-    "Offers to make it (or another GCC here) the default in /usr/local/bin and to add commands "
-    "such as gcc-16.2.0 there. /usr/bin is never touched.",
-    "Asks whether to delete the source and build trees (logs are kept); --keep-cache answers no.",
-    "After an interrupted or failed build, the next run with the same settings offers to resume "
-    "where make stopped.",
+    (
+        "Choose",
+        "Lists the stable releases on ftp.gnu.org and asks which to build. Several releases are "
+        "built in turn, with one summary at the end.",
+    ),
+    (
+        "Verify",
+        "Downloads gcc-X.Y.Z.tar.xz beside this script and checks that its GnuPG signature "
+        "comes from one of GCC's published release keys.",
+    ),
+    ("Packages", "Installs missing build packages with apt, dnf, zypper or pacman (after asking)."),
+    (
+        "Extract",
+        "Unpacks into gcc_X.Y.Z_installer/ beside the script, builds in its build/ folder and "
+        "logs to its logs/ folder.",
+    ),
+    (
+        "Configure",
+        "Tunes for this machine: native CPU code for GCC and its output, an LTO and "
+        "profile-guided bootstrap, shared runtime libraries, release checking. The OS gcc builds "
+        "stage 1, then GCC rebuilds itself.",
+    ),
+    (
+        "Install",
+        "Installs into a staging folder as you, copies it into <prefix-root>/gcc-X.Y.Z with "
+        "sudo, and adds a RUNPATH rule so programs find its libstdc++.",
+    ),
+    ("Test", "Builds and runs test programs with the installed compiler."),
+    (
+        "Default",
+        "Offers to make it (or another GCC here) the default in /usr/local/bin and to add "
+        "commands such as gcc-16.2.0. /usr/bin is never touched.",
+    ),
+    (
+        "Clean up",
+        "Asks whether to delete the source and build trees (logs are kept); --keep-cache "
+        "answers no.",
+    ),
+    (
+        "Resume",
+        "After an interrupted or failed build, the next run with the same settings offers to "
+        "continue where make stopped.",
+    ),
 )
+
+NOTES = (
+    (
+        "Privileges",
+        "Run as your normal user. sudo is used only for the package manager, copying the "
+        "installation into place, the RUNPATH specs file and the links in /usr/local/bin; make "
+        "never runs as root.",
+    ),
+    (
+        "Safety",
+        "An existing installation directory is never overwritten. An incomplete one from an "
+        "earlier run is deleted only after you confirm.",
+    ),
+    (
+        "iconv",
+        "If GNU libiconv's iconv.h is in /usr/local/include, the build uses glibc's instead, so "
+        "GCC never depends on libiconv.so.2. Nothing on the system changes.",
+    ),
+    (
+        "Resuming",
+        "Relies on make deleting half-written files when stopped. That holds after Ctrl-C, "
+        "SIGTERM or a closed terminal; after kill -9, a crash or a power cut the script suggests "
+        "starting over.",
+    ),
+    (
+        "Hardening",
+        "PIE is on by default, and -fstack-protector-strong when the distro compiler has it. "
+        "Some distro compilers (Ubuntu's, for one) also default to -D_FORTIFY_SOURCE, -Wformat "
+        "-Wformat-security, -fstack-clash-protection, -fcf-protection and -z relro -z now "
+        "through patches upstream GCC lacks. Pass them yourself, or use -fhardened (GCC 14+), "
+        "which covers most of them.",
+    ),
+    (
+        "Portability",
+        "Programs you compile target this computer's CPU (-march=native) and find this GCC's "
+        "runtime libraries through a RUNPATH. For binaries meant for other machines, pass an "
+        "explicit -march (e.g. x86-64-v2) plus -static-libstdc++ -static-libgcc.",
+    ),
+    (
+        "User-Agent",
+        "Downloads send the first User-Agent found: the output of user_agent_lookup.sh from "
+        "slyfox1186/script-repo (run with curl and bash), then $USER_AGENT, then one built from "
+        "Chrome's release API, else this script's own name.",
+    ),
+    (
+        "Time & disk",
+        "A build takes a long time (hours with --run-tests) and tens of GiB of disk. When "
+        "building several releases you are asked once, at the start, whether to delete each "
+        "one's build trees after it installs.",
+    ),
+)
+
+USAGE = (
+    ("[options]", "Build and install GCC"),
+    ("--switch-only", "Choose the default compiler"),
+    ("--clean", "Delete leftover build folders"),
+)
+
+HELP_MAX_WIDTH = 100
+# Inline highlighting in help text: one token kind per group, matched on the plain text.
+HELP_TOKEN_RE = re.compile(
+    r"""
+      (?P<url>https?://[^\s)]*[^\s).,;])
+    | (?P<quote>(?<!\w)'[^'\s][^']*?'(?!\w))
+    | (?P<flag>(?<![\w/.+-])--?[A-Za-z](?:[\w+=.,-]*[\w+])?)
+    | (?P<path><[\w-]+>(?:/[\w.+-]+)*/?
+        | (?<![\w.])/[\w.+-]+(?:/[\w.+-]+)*/?
+        | (?<![\w.])[A-Za-z_][\w.+-]*/(?:[\w.+-]+/?)*)
+    | (?P<file>(?<![\w-])(?:gcc|g\+\+)-(?:X\.Y\.Z|\d+\.\d+\.\d+)(?:\.tar\.xz)?
+        | \blibstdc\+\+ | \b[\w+-]+\.(?:so\.\d+|h)\b)
+    | (?P<host>\b[a-z][\w-]*(?:\.[\w-]+)*\.(?:org|com|net|io)\b)
+    | (?P<env>\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b)
+    | (?P<tool>\b(?:apt|dnf|zypper|pacman|sudo)\b)
+    """,
+    re.X,
+)
+HELP_TOKEN_STYLES: dict[str, tuple[str, ...]] = {
+    "url": ("underline", "bblue"),
+    "quote": ("byellow",),
+    "flag": ("bgreen",),
+    "path": ("bcyan",),
+    "host": ("bcyan",),
+    "file": ("bcyan",),
+    "env": ("byellow",),
+    "tool": ("bold",),
+}
+
+
+def highlight(text: str) -> str:
+    """Color the flags, paths, files, commands and variables inside one line of help text."""
+    if not S.enabled:
+        return text
+    parts: list[str] = []
+    last = 0
+    for match in HELP_TOKEN_RE.finditer(text):
+        kind = match.lastgroup or ""
+        parts += [text[last : match.start()], S(match.group(0), *HELP_TOKEN_STYLES[kind])]
+        last = match.end()
+    parts.append(text[last:])
+    return "".join(parts)
+
+
+def _wrap(text: str, width: int) -> list[str]:
+    return textwrap.wrap(text, width=max(20, width), break_on_hyphens=False) or [""]
+
+
+def _columns(
+    left_plain: str, left: str, text: str, *, indent: int, col: int, width: int
+) -> list[str]:
+    """`left` in a column of `col` characters, then `text` wrapped beside it.
+
+    When `left` does not fit the column, or the screen is narrow, the text goes below it.
+    """
+    pad = " " * indent
+    if width < 72 or len(left_plain) > col - 2:
+        body = _wrap(text, width - indent - 4)
+        return [pad + left] + [f"{pad}    {highlight(w)}" for w in body]
+    body = _wrap(text, width - indent - col)
+    first = f"{pad}{left}{' ' * (col - len(left_plain))}{highlight(body[0])}"
+    return [first] + [f"{pad}{' ' * col}{highlight(w)}" for w in body[1:]]
 
 
 def render_help() -> str:
-    width = min(term_width(), 110)
+    width = min(term_width(), HELP_MAX_WIDTH)
     lines: list[str] = []
+
+    def section(title: str) -> None:
+        rule = S.sym("─", "-") * max(0, width - len(title) - 1)
+        lines.extend(["", S(title, "bold", "bmagenta") + " " + S(rule, "magenta")])
+
     h, v = S.sym("─", "-"), S.sym("│", "|")
     tl, tr, bl, br = (S.sym(c, "+") for c in ("╭", "╮", "╰", "╯"))
     dot = S.sym("·", "-")
@@ -669,123 +851,75 @@ def render_help() -> str:
     lines.append(S(v, "cyan") + "  " + S(title, "bold", "bcyan") + " " * max(pad, 0) + S(v, "cyan"))
     lines.append(S(f"{bl}{h * inner}{br}", "cyan"))
     lines.append("")
-    lines.extend(
-        textwrap.wrap(
-            "Downloads a signed stable GCC release, builds it optimized for this CPU, installs "
-            "it under /usr/local/gcc-X.Y.Z and lets you choose the system's default gcc. Runs on "
-            "Debian, Ubuntu, Fedora, RHEL-compatible systems, openSUSE, Arch Linux and their "
-            "derivatives.",
-            width=width - 2,
-            initial_indent="  ",
-            subsequent_indent="  ",
-            break_on_hyphens=False,
-        )
+    intro = (
+        "Downloads a signed stable GCC release, builds it optimized for this CPU, installs it "
+        "under /usr/local/gcc-X.Y.Z and lets you choose the system's default gcc. Runs on "
+        "Debian, Ubuntu, Fedora, RHEL-compatible systems, openSUSE, Arch Linux and their "
+        "derivatives."
     )
-    lines.append("")
-    lines.append(S("USAGE", "bold", "bmagenta"))
-    lines.append(f"  {S(SCRIPT_NAME, 'bold')} {S('[options]', 'yellow')}")
+    lines.extend(f"  {highlight(w)}" for w in _wrap(intro, width - 2))
 
-    flag_texts: list[tuple[str, str, Opt]] = []
-    for _, opts in OPTION_GROUPS:
-        for opt in opts:
-            plain = ", ".join(opt.flags) + (f" {opt.metavar}" if opt.metavar else "")
-            colored = ", ".join(S(f, "bgreen") for f in opt.flags)
-            if opt.metavar:
-                colored += " " + S(opt.metavar, "byellow")
-            flag_texts.append((plain, colored, opt))
-    col = min(max(len(p) for p, _, _ in flag_texts) + 4, 28)
-    narrow = width < 72
-    desc_width = max(30, width - col - 4)
+    section("USAGE")
+    usage_col = max(len(f"{SCRIPT_NAME} {a}") for a, _ in USAGE) + 4
+    for args, what in USAGE:
+        plain = f"{SCRIPT_NAME} {args}"
+        styled = S(SCRIPT_NAME, "bold") + " " + S(args, "byellow" if args[0] == "[" else "bgreen")
+        lines += _columns(plain, styled, what, indent=2, col=usage_col, width=width)
 
+    section("OPTIONS")
+    entries = [
+        (
+            ", ".join(opt.flags) + (f" {opt.metavar}" if opt.metavar else ""),
+            ", ".join(S(f, "bold", "bgreen") for f in opt.flags)
+            + (" " + S(opt.metavar, "byellow") if opt.metavar else ""),
+            opt,
+        )
+        for _, opts in OPTION_GROUPS
+        for opt in opts
+    ]
+    col = min(max(len(plain) for plain, _, _ in entries) + 3, 26)
     for group, opts in OPTION_GROUPS:
-        lines.append("")
-        lines.append(S(group.upper(), "bold", "bmagenta"))
-        for opt in opts:
-            plain, colored, _ = next(t for t in flag_texts if t[2] is opt)
-            text = opt.help
+        lines.extend(["", "  " + S(group, "bold", "bblue")])
+        for plain, styled, opt in (e for e in entries if e[2] in opts):
+            lines.append("")
+            lines += _columns(plain, styled, opt.help, indent=4, col=col, width=width)
             if opt.default:
-                text += f" [default: {opt.default}]"
-            if narrow:
-                lines.append(f"  {colored}")
-                for w in textwrap.wrap(text, width=width - 8, break_on_hyphens=False):
-                    lines.append(f"      {_color_default(w)}")
-                continue
-            wrapped = textwrap.wrap(text, width=desc_width, break_on_hyphens=False) or [""]
-            if len(plain) + 2 > col:
-                lines.append(f"  {colored}")
-                lines.extend(" " * (col + 2) + _color_default(w) for w in wrapped)
-            else:
-                lines.append(f"  {colored}{' ' * (col - len(plain))}{_color_default(wrapped[0])}")
-                lines.extend(" " * (col + 2) + _color_default(w) for w in wrapped[1:])
+                default = S("default: ", "dim") + S(str(opt.default), "byellow")
+                text_col = 8 if width < 72 or len(plain) > col - 2 else 4 + col
+                lines.append(" " * text_col + default)
 
-    lines.append("")
-    lines.append(S("EXAMPLES", "bold", "bmagenta"))
+    section("EXAMPLES")
     commands = [f"$ ./{SCRIPT_NAME}" + (f" {a}" if a else "") for a, _ in EXAMPLES]
     ex_col = max(len(c) for c in commands) + 3
-    stacked = narrow or ex_col + 30 > width
     for cmd, (args, what) in zip(commands, EXAMPLES):
-        colored_cmd = (
-            S("$ ", "dim")
-            + S(f"./{SCRIPT_NAME}", "bold")
-            + (" " + S(args, "bgreen") if args else "")
+        styled_args = " ".join(
+            S(token, "bgreen") if token.startswith("-") else S(token, "byellow")
+            for token in args.split()
         )
-        if stacked:
-            lines.append(f"  {colored_cmd}")
-            lines.extend(
-                f"      {S(w, 'dim')}"
-                for w in textwrap.wrap(what, width=width - 8, break_on_hyphens=False)
-            )
-            continue
-        wrapped = textwrap.wrap(what, width=width - ex_col - 3, break_on_hyphens=False) or [""]
-        lines.append(f"  {colored_cmd}{' ' * (ex_col - len(cmd))}{S(wrapped[0], 'dim')}")
-        lines.extend(" " * (ex_col + 2) + S(w, "dim") for w in wrapped[1:])
+        styled = (
+            S("$ ", "dim") + S(f"./{SCRIPT_NAME}", "bold") + (f" {styled_args}" if args else "")
+        )
+        lines += _columns(cmd, styled, what, indent=2, col=ex_col, width=width)
 
+    section("WHAT IT DOES")
+    label_w = max(len(label) for label, _ in WORKFLOW) + 2
+    for i, (label, step) in enumerate(WORKFLOW, 1):
+        plain = f"{i:>2}  {label}"
+        styled = S(f"{i:>2}", "bold", "bmagenta") + "  " + S(label, "bold", "bcyan")
+        lines += _columns(plain, styled, step, indent=2, col=label_w + 4, width=width)
+
+    section("GOOD TO KNOW")
+    note_w = max(len(label) for label, _ in NOTES) + 4
+    bullet = S.sym("•", "*")
+    for n, (label, note) in enumerate(NOTES):
+        if n:
+            lines.append("")
+        plain = f"{bullet} {label}"
+        styled = S(bullet, "bmagenta") + " " + S(label, "bold", "byellow")
+        lines += _columns(plain, styled, note, indent=2, col=note_w, width=width)
     lines.append("")
-    lines.append(S("WHAT IT DOES", "bold", "bmagenta"))
-    for i, step in enumerate(WORKFLOW, 1):
-        bullet = S(f"{i:>2}", "bold", "bcyan") + " " + S(S.sym("▸", ">"), "cyan")
-        wrapped = textwrap.wrap(step, width=width - 9, break_on_hyphens=False) or [""]
-        lines.append(f"  {bullet} {wrapped[0]}")
-        lines.extend(f"       {w}" for w in wrapped[1:])
-
-    lines.append("")
-    lines.append(S("GOOD TO KNOW", "bold", "bmagenta"))
-    notes = (
-        "Run as your normal user. sudo is used only for the package manager, copying the "
-        "installation into place, the RUNPATH specs file and the links in /usr/local/bin; make "
-        "never runs as root.",
-        "An existing installation directory is never overwritten. An incomplete one from an "
-        "earlier run is deleted only after you confirm.",
-        "If GNU libiconv's iconv.h is in /usr/local/include, the build is pointed at glibc's "
-        "instead, so GCC never depends on libiconv.so.2. Nothing on the system changes.",
-        "Resuming relies on make deleting half-written files when stopped. That holds after "
-        "Ctrl-C, SIGTERM or a closed terminal; after kill -9, a crash or a power cut the script "
-        "suggests starting over.",
-        "PIE is on by default, and -fstack-protector-strong when the distro compiler has it. Some "
-        "distro compilers (Ubuntu's, for one) also default to -D_FORTIFY_SOURCE, -Wformat "
-        "-Wformat-security, -fstack-clash-protection, -fcf-protection and -z relro -z now through "
-        "patches upstream GCC lacks. Pass them yourself, or use -fhardened (GCC 14+), which "
-        "covers most of them.",
-        "Programs you compile target this computer's CPU (-march=native) and find this GCC's "
-        "runtime libraries through a RUNPATH. For binaries meant for other machines, pass an "
-        "explicit -march (e.g. x86-64-v2) plus -static-libstdc++ -static-libgcc.",
-        "A build takes a long time (hours with --run-tests) and tens of GiB of disk. For several "
-        "releases, you are asked once at the start whether to delete each one's build trees "
-        "after it installs.",
-    )
-    for note in notes:
-        wrapped = textwrap.wrap(note, width=width - 6, break_on_hyphens=False)
-        lines.append(f"  {S(S.sym('•', '*'), 'cyan')} {wrapped[0]}")
-        lines.extend(f"    {w}" for w in wrapped[1:])
-    lines.append("")
-    return "\n".join(lines)
-
-
-def _color_default(text: str) -> str:
-    match = re.search(r"\[default: [^\]]*\]", text)
-    if not match or not S.enabled:
-        return text
-    return text[: match.start()] + S(match.group(0), "dim") + text[match.end() :]
+    text = "\n".join(lines)
+    return text if S.unicode else text.replace("…", "...")
 
 
 class _HelpAction(argparse.Action):
@@ -1690,8 +1824,71 @@ _OPENER = urllib.request.build_opener(_HttpsOnlyRedirects())
 
 
 def _open(url: str) -> Any:
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    request = urllib.request.Request(url, headers={"User-Agent": user_agent()})
     return _OPENER.open(request, timeout=HTTP_TIMEOUT)
+
+
+def valid_user_agent(text: str | None) -> str | None:
+    text = (text or "").strip()
+    return text if USER_AGENT_RE.fullmatch(text) else None
+
+
+def ua_from_lookup_script() -> str | None:
+    """Run `curl -qfsS UA_LOOKUP_URL | bash` as this user; its last line is the User-Agent."""
+    if not (shutil.which("curl", path=DEFAULT_PATH) and shutil.which("bash", path=DEFAULT_PATH)):
+        return None
+    pipeline = 'set -o pipefail; curl -qfsS --connect-timeout 5 --max-time 20 "$1" | bash'
+    network = {k: os.environ[k] for k in NETWORK_ENV_VARS if k in os.environ}
+    result = capture(
+        ["bash", "-c", pipeline, "user_agent_lookup", UA_LOOKUP_URL],
+        env=clean_env(network, path=DEFAULT_PATH),
+        timeout=60,
+    )
+    lines = result.stdout.strip().splitlines()
+    return valid_user_agent(lines[-1]) if result.returncode == 0 and lines else None
+
+
+def ua_from_environment() -> str | None:
+    return valid_user_agent(os.environ.get("USER_AGENT"))
+
+
+def ua_from_chrome_api() -> str | None:
+    """The lookup script's method without bash or curl: Chrome's stable version from Google."""
+    for url in CHROME_VERSION_URLS:
+        request = urllib.request.Request(url, headers={"User-Agent": OWN_USER_AGENT})
+        try:
+            with _OPENER.open(request, timeout=10) as resp:
+                body = resp.read(1 << 16).decode("utf-8", errors="replace")
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
+            continue
+        match = CHROME_VERSION_RE.search(body)
+        if match:
+            return CHROME_UA.format(major=match.group(1))
+    return None
+
+
+USER_AGENT_SOURCES: tuple[tuple[str, Callable[[], str | None]], ...] = (
+    ("user_agent_lookup.sh", ua_from_lookup_script),
+    ("$USER_AGENT", ua_from_environment),
+    ("Chrome's release API", ua_from_chrome_api),
+)
+_user_agent: str | None = None
+
+
+def user_agent() -> str:
+    """The User-Agent for every download, found once per run from USER_AGENT_SOURCES in order."""
+    global _user_agent
+    if _user_agent is None:
+        for source, find in USER_AGENT_SOURCES:
+            found = find()
+            if found:
+                info(f"User-Agent from {source}: {S(found, 'dim')}")
+                break
+        else:
+            found = OWN_USER_AGENT
+            info(f"User-Agent: none found, using {S(found, 'dim')}")
+        _user_agent = found
+    return _user_agent
 
 
 def fetch_text(url: str) -> str:
@@ -4504,6 +4701,10 @@ def validate_args(args: argparse.Namespace) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    # A terminal that cannot show a character gets '?' instead of a crash.
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(AttributeError, ValueError):
+            stream.reconfigure(errors="replace")  # type: ignore[union-attr]
     S.configure(
         color_enabled("--no-color" in argv, sys.stdout, dict(os.environ)), _unicode_ok(sys.stdout)
     )
