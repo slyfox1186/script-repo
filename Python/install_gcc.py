@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Build and install a signed GNU GCC release tuned for this computer (Debian/Ubuntu).
+"""
+Build and install a signed GNU GCC release tuned for this computer (Debian/Ubuntu).
 
 Run ``install_gcc.py --help`` for usage.  Standard library only; Python 3.9 or newer.
 """
