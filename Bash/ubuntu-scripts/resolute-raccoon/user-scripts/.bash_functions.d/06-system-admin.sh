@@ -127,7 +127,7 @@ wtemp() (
     local interval live key frame now hwmon chip input value label model block path line
     local cpu gpu board board_other drives seen dimm index name fan power load whole tenth extra
     local bold dim red yellow green cyan reset eol rule cell
-    local cpu_whole cpu_id threads shared core group speed
+    local cpu_whole cpu_id threads shared core group speed tty_state
     local -a filled=() hollow=() cpu_core=() core_group=() group_first=() group_span=()
     local -a core_khz=() speeds=() placed=()
     local -A peak=() core_of=() group_of=()
@@ -146,7 +146,7 @@ Examples
 
 Each row shows the reading, a 20 to 100 degree bar and the highest
 value seen since wtemp started. Green is normal, yellow is warm and
-red is hot for that kind of part. Press q or Ctrl+C to quit.
+red is hot for that kind of part. Press q, Esc or Ctrl+C to quit.
 
 Every CPU core shows its current speed in MHz under the temperature
 sensor of its chiplet. A Ryzen CPU has one sensor per chiplet and
@@ -237,7 +237,10 @@ HELP
     done
 
     if (( live )); then
-        trap 'printf "\e[?25h\e[?1049l"' EXIT
+        # Ctrl+C ends the key read below before it can turn echo and line editing back on,
+        # so the EXIT trap puts back the terminal settings saved here.
+        tty_state=$(stty -g 2>/dev/null)
+        trap 'printf "\e[?25h\e[?1049l"; if [[ -n $tty_state ]]; then stty "$tty_state"; fi' EXIT
         trap 'exit 130' INT TERM
         printf '\e[?1049h\e[?25l'
     fi
@@ -343,6 +346,9 @@ HELP
                     r8169*)
                         row "$input" "Ethernet controller" "$value" 65 85
                         board_other+=$line ;;
+                    prom21_xhci)
+                        row "$input" "Chipset USB controller" "$value" 65 85
+                        board_other+=$line ;;
                     *)
                         if [[ $label == CPU* ]]; then
                             row "$input" "$label ($chip)" "$value" 75 90
@@ -400,13 +406,24 @@ HELP
         fi
         frame+="$eol"$'\n'" $dim$rule$reset$eol"$'\n'
         frame+=" ${green}█${reset} normal   ${yellow}█${reset} warm   ${red}█${reset} hot"
-        frame+="        ${dim}q or Ctrl+C quits${reset}$eol"
+        frame+="   ${dim}q, Esc or Ctrl+C quits${reset}$eol"
         printf '\e[H%s\e[J' "$frame"
 
         if [[ -t 0 ]]; then
             key=''
             IFS= read -rsn1 -t "$interval" key
-            [[ $key == [qQ] ]] && return
+            if [[ $key == $'\e' ]]; then
+                # Arrow keys and the scroll wheel send Esc with more bytes behind it, and
+                # only an Esc on its own may quit.
+                extra=''
+                IFS= read -rsn64 -t 0.05 extra
+                if [[ -n $extra ]]; then
+                    key=''
+                fi
+            fi
+            if [[ $key == [qQ] || $key == $'\e' ]]; then
+                return
+            fi
         else
             sleep "$interval"
         fi

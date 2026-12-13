@@ -36,7 +36,6 @@ alias cpro='cat ~/.profile'
 
 alias wgpu='watch -n0.5 nvidia-smi'
 alias wmem='watch -n0.5 free -m'
-alias wtemp='watch -n0.5 sensors'
 
 alias killall='sudo killall -9'
 alias kill='sudo kill -9'

@@ -121,6 +121,315 @@ sys_monitor() {
     done
 }
 
+# Live temperature dashboard. The body is a subshell so its traps, helpers and terminal
+# state never reach the calling shell.
+wtemp() (
+    local interval live key frame now hwmon chip input value label model block path line
+    local cpu gpu board board_other drives seen dimm index name fan power load whole tenth extra
+    local bold dim red yellow green cyan reset eol rule cell
+    local cpu_whole cpu_id threads shared core group speed tty_state
+    local -a filled=() hollow=() cpu_core=() core_group=() group_first=() group_span=()
+    local -a core_khz=() speeds=() placed=()
+    local -A peak=() core_of=() group_of=()
+
+    interval=2
+    case ${1:-} in
+        -h|--help)
+            cat <<'HELP'
+wtemp  |  Live CPU, GPU, motherboard and drive temperatures and CPU core speeds
+  wtemp [seconds]
+
+Examples
+  wtemp        Refresh every 2 seconds
+  wtemp 0.5    Refresh twice a second
+  wtemp | cat  Print one plain snapshot
+
+Each row shows the reading, a 20 to 100 degree bar and the highest
+value seen since wtemp started. Green is normal, yellow is warm and
+red is hot for that kind of part. Press q, Esc or Ctrl+C to quit.
+
+Every CPU core shows its current speed in MHz under the temperature
+sensor of its chiplet. A Ryzen CPU has one sensor per chiplet and
+none per core. The whole CPU reading follows the cores.
+HELP
+            return ;;
+        '') ;;
+        *)
+            if [[ ! $1 =~ ^([0-9]+\.?[0-9]*|\.[0-9]+)$ || $1 =~ ^[0.]+$ ]]; then
+                printf 'wtemp: the refresh time must be a number of seconds above zero. Try wtemp --help\n' >&2
+                return 2
+            fi
+            interval=$1 ;;
+    esac
+
+    live=0
+    bold='' dim='' red='' yellow='' green='' cyan='' reset='' eol=''
+    if [[ -t 1 ]]; then
+        live=1
+        eol=$'\e[K'
+        if [[ ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]]; then
+            bold=$'\e[1m' dim=$'\e[2m' red=$'\e[1;31m' yellow=$'\e[1;33m'
+            green=$'\e[1;32m' cyan=$'\e[1;36m' reset=$'\e[0m'
+        fi
+    fi
+
+    # Built by appending so the bars stay correct in a non-UTF-8 locale, where slicing a
+    # string of block characters would cut them mid-character.
+    filled[0]='' hollow[0]='' rule=''
+    for (( cell = 1; cell <= 16; cell++ )); do
+        filled[cell]=${filled[cell - 1]}█
+        hollow[cell]=${hollow[cell - 1]}░
+    done
+    for (( cell = 0; cell < 76; cell++ )); do
+        rule+=─
+    done
+
+    # row KEY LABEL MILLIDEGREES WARM HOT leaves the finished row in $line.
+    row() {
+        local key label milli warm hot degrees tone cells top
+        key=$1 label=$2 milli=$3 warm=$4 hot=$5
+        degrees=$(( milli / 1000 ))
+        top=${peak[$key]:-0}
+        if (( milli > top )); then
+            top=$milli
+            peak[$key]=$milli
+        fi
+        if (( degrees >= hot )); then
+            tone=$red
+        elif (( degrees >= warm )); then
+            tone=$yellow
+        else
+            tone=$green
+        fi
+        cells=$(( (degrees - 20) / 5 ))
+        if (( cells < 0 )); then
+            cells=0
+        elif (( cells > 16 )); then
+            cells=16
+        fi
+        printf -v line '   %-36.36s %s%3d.%d°C%s  %s%s%s%s%s  %speak %3d.%d%s%s\n' \
+            "$label" "$tone" "$degrees" "$(( milli % 1000 / 100 ))" "$reset" \
+            "$tone" "${filled[cells]}" "$reset$dim" "${hollow[16 - cells]}" "$reset" \
+            "$dim" "$(( top / 1000 ))" "$(( top % 1000 / 100 ))" "$reset" "$eol"
+    }
+
+    # The threads of a core share one clock, and on a Ryzen each L3 cache group is a chiplet
+    # with a single Tccd sensor, so CPUs are mapped to cores and cores to groups once here.
+    for (( cpu_id = 0; ; cpu_id++ )); do
+        path=/sys/devices/system/cpu/cpu$cpu_id
+        [[ -d $path ]] || break
+        { read -r threads < "$path/topology/thread_siblings_list"; } 2>/dev/null || continue
+        shared=all
+        { read -r shared < "$path/cache/index3/shared_cpu_list"; } 2>/dev/null
+        if [[ -z ${core_of[$threads]:-} ]]; then
+            core=${#core_group[@]}
+            core_of[$threads]=$core
+            group=${group_of[$shared]:-}
+            if [[ -z $group ]]; then
+                group=$(( ${#group_of[@]} + 1 ))
+                group_of[$shared]=$group
+                group_first[group]=$core
+            fi
+            core_group[core]=$group
+            group_span[group]=${group_first[group]}-$core
+        fi
+        cpu_core[cpu_id]=${core_of[$threads]}
+    done
+
+    if (( live )); then
+        # Ctrl+C ends the key read below before it can turn echo and line editing back on,
+        # so the EXIT trap puts back the terminal settings saved here.
+        tty_state=$(stty -g 2>/dev/null)
+        trap 'printf "\e[?25h\e[?1049l"; if [[ -n $tty_state ]]; then stty "$tty_state"; fi' EXIT
+        trap 'exit 130' INT TERM
+        printf '\e[?1049h\e[?25l'
+    fi
+
+    while true; do
+        cpu='' cpu_whole='' gpu='' board='' board_other='' drives='' seen=' ' dimm=0
+
+        # An idle thread reports a stale speed, so a core shows the faster of its threads.
+        core_khz=() speeds=() placed=()
+        for cpu_id in "${!cpu_core[@]}"; do
+            path=/sys/devices/system/cpu/cpu$cpu_id/cpufreq/scaling_cur_freq
+            { read -r value < "$path"; } 2>/dev/null || continue
+            [[ $value =~ ^[0-9]+$ ]] || continue
+            core=${cpu_core[cpu_id]}
+            if (( value > ${core_khz[core]:-0} )); then
+                core_khz[core]=$value
+            fi
+        done
+        for core in "${!core_khz[@]}"; do
+            group=${core_group[core]}
+            printf -v speed 'core %2d  %4d MHz' "$core" "$(( core_khz[core] / 1000 ))"
+            if (( ${placed[group]:-0} % 3 == 0 )); then
+                speeds[group]+=${speeds[group]:+$eol$'\n'}"     $speed"
+            else
+                speeds[group]+="    $speed"
+            fi
+            placed[group]=$(( ${placed[group]:-0} + 1 ))
+        done
+
+        if command -v nvidia-smi >/dev/null; then
+            while IFS=, read -r index name value fan power load; do
+                value=${value# }
+                whole=${value%%.*}
+                [[ $whole =~ ^[0-9]+$ ]] || continue
+                tenth=0
+                if [[ $value == *.[0-9]* ]]; then
+                    tenth=${value#*.}
+                    tenth=${tenth:0:1}
+                fi
+                name=${name# }
+                row "nvidia$index" "${name#NVIDIA }" "$(( 10#$whole * 1000 + tenth * 100 ))" 70 84
+                gpu+=$line
+                extra=''
+                [[ ${fan# } =~ ^[0-9.]+$ ]] && extra+="fan ${fan# }%   "
+                [[ ${power# } =~ ^[0-9.]+$ ]] && extra+="${power# } W   "
+                [[ ${load# } =~ ^[0-9.]+$ ]] && extra+="${load# }% load"
+                if [[ -n $extra ]]; then
+                    printf -v line '     %s%s%s%s\n' "$dim" "$extra" "$reset" "$eol"
+                    gpu+=$line
+                fi
+            done < <(nvidia-smi --format=csv,noheader,nounits \
+                --query-gpu=index,name,temperature.gpu,fan.speed,power.draw,utilization.gpu 2>/dev/null)
+        fi
+
+        # hwmon numbers change between boots, so every chip is identified by its driver name.
+        for hwmon in /sys/class/hwmon/hwmon*; do
+            { read -r chip < "$hwmon/name"; } 2>/dev/null || continue
+            for input in "$hwmon"/temp*_input; do
+                { read -r value < "$input"; } 2>/dev/null || continue
+                [[ $value =~ ^-?[0-9]+$ ]] || continue
+                # An unconnected header reports a value such as -63 degrees.
+                (( value > 0 && value < 150000 )) || continue
+                label=''
+                { read -r label < "${input%_input}_label"; } 2>/dev/null
+                case $chip in
+                    k10temp|zenpower|coretemp)
+                        group=0
+                        if [[ $label =~ ^Tccd([0-9]+)$ ]]; then
+                            group=${BASH_REMATCH[1]}
+                        fi
+                        if [[ -n ${speeds[group]:-} ]]; then
+                            name="Cores ${group_span[group]}, chiplet sensor $label"
+                            row "$input" "$name" "$value" 75 90
+                            cpu+=$line${speeds[group]}$eol$'\n'
+                            unset 'speeds[group]'
+                        else
+                            if [[ $label == Tctl ]]; then
+                                label='Whole CPU (Tctl)'
+                            fi
+                            row "$input" "${label:-$chip}" "$value" 75 90
+                            cpu_whole+=$line
+                        fi ;;
+                    nvme|drivetemp)
+                        [[ $input == */temp1_input ]] || continue
+                        model='' block=''
+                        { read -r model < "$hwmon/device/model"; } 2>/dev/null
+                        for path in "$hwmon"/device/nvme*n* "$hwmon"/device/block/*; do
+                            if [[ -e $path ]]; then
+                                block=${path##*/}
+                                break
+                            fi
+                        done
+                        seen+="$block "
+                        row "$input" "${block:-$chip} $model" "$value" 55 70
+                        drives+=$line ;;
+                    amdgpu|radeon|nouveau|i915|xe)
+                        row "$input" "$chip${label:+ $label}" "$value" 70 85
+                        gpu+=$line ;;
+                    spd5118|jc42)
+                        dimm=$(( dimm + 1 ))
+                        row "$input" "RAM module $dimm" "$value" 65 85
+                        board_other+=$line ;;
+                    r8169*)
+                        row "$input" "Ethernet controller" "$value" 65 85
+                        board_other+=$line ;;
+                    prom21_xhci)
+                        row "$input" "Chipset USB controller" "$value" 65 85
+                        board_other+=$line ;;
+                    *)
+                        if [[ $label == CPU* ]]; then
+                            row "$input" "$label ($chip)" "$value" 75 90
+                            cpu_whole+=$line
+                        elif [[ -n $label ]]; then
+                            row "$input" "$label" "$value" 65 85
+                            board+=$line
+                        else
+                            row "$input" "$chip" "$value" 65 85
+                            board_other+=$line
+                        fi ;;
+                esac
+            done
+        done
+
+        # A CPU without chiplet sensors still lists its core speeds.
+        for group in "${!speeds[@]}"; do
+            cpu+=${speeds[group]}$eol$'\n'
+        done
+
+        for path in /sys/block/sd*; do
+            [[ -e $path ]] || continue
+            block=${path##*/}
+            [[ $seen == *" $block "* ]] && continue
+            model=''
+            { read -r model < "$path/device/model"; } 2>/dev/null
+            printf -v line '   %-36.36s %s%9s%s%s\n' "$block $model" "$dim" 'no sensor' "$reset" "$eol"
+            drives+=$line
+        done
+        if [[ ! -d /sys/module/drivetemp ]]; then
+            printf -v line '   %sSATA drives report only after: sudo modprobe drivetemp%s%s\n' "$dim" "$reset" "$eol"
+            drives+=$line
+        fi
+
+        printf -v now '%(%H:%M:%S)T' -1
+        printf -v frame ' %s%-38s%s %s%37s%s%s\n %s%s%s%s\n' \
+            "$bold$cyan" "TEMPERATURES  ${HOSTNAME:-}" "$reset" "$dim" "$now   every ${interval}s" "$reset" "$eol" \
+            "$dim" "$rule" "$reset" "$eol"
+        for name in CPU GPU MOTHERBOARD DRIVES; do
+            case $name in
+                CPU) line=$cpu$cpu_whole ;;
+                GPU) line=$gpu ;;
+                MOTHERBOARD) line=$board$board_other ;;
+                DRIVES) line=$drives ;;
+            esac
+            if [[ -z $line ]]; then
+                printf -v line '   %sno sensor found%s%s\n' "$dim" "$reset" "$eol"
+            fi
+            frame+="$eol"$'\n'" $bold$name$reset$eol"$'\n'"$line"
+        done
+
+        if (( ! live )); then
+            printf '%s' "$frame"
+            return
+        fi
+        frame+="$eol"$'\n'" $dim$rule$reset$eol"$'\n'
+        frame+=" ${green}█${reset} normal   ${yellow}█${reset} warm   ${red}█${reset} hot"
+        frame+="   ${dim}q, Esc or Ctrl+C quits${reset}$eol"
+        printf '\e[H%s\e[J' "$frame"
+
+        if [[ -t 0 ]]; then
+            key=''
+            IFS= read -rsn1 -t "$interval" key
+            if [[ $key == $'\e' ]]; then
+                # Arrow keys and the scroll wheel send Esc with more bytes behind it, and
+                # only an Esc on its own may quit.
+                extra=''
+                IFS= read -rsn64 -t 0.05 extra
+                if [[ -n $extra ]]; then
+                    key=''
+                fi
+            fi
+            if [[ $key == [qQ] || $key == $'\e' ]]; then
+                return
+            fi
+        else
+            sleep "$interval"
+        fi
+    done
+)
+
 nvme_temp() {
     local device found status
     found=false
