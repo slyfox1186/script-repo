@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Stop Nefarious Redirects
 // @namespace    http://tampermonkey.net/
-// @version      5.3
+// @version      5.4
 // @description  Block unauthorized redirects with layered defense: GM_addElement-injected page-world hooks (CSP-proof) AND always-on sandbox-side hooks.
 // @match        http://*/*
 // @match        https://*/*
@@ -15,8 +15,6 @@
 
 (function () {
     'use strict';
-
-    /* eslint-disable no-console */
 
     const LOG_PREFIX = '[Nefarious Redirect Blocker]';
     const NAV_CONSENT_TTL_MS = 2000;
@@ -40,7 +38,7 @@
         const list = new Set(getStoredBlacklist());
         if (list.has(host)) return;
         list.add(host);
-        try { GM_setValue('blacklist', JSON.stringify([...list])); } catch (_) { /* ignore */ }
+        try { GM_setValue('blacklist', JSON.stringify([...list])); } catch (error) { console.warn(LOG_PREFIX, 'Could not save blacklist:', error); }
     }
 
     // The page-world script can't reach GM_*, so it dispatches a CustomEvent
@@ -102,7 +100,7 @@
                 document.dispatchEvent(new CustomEvent('snr:blacklist-add', {
                     detail: { host },
                 }));
-            } catch (_) { /* CustomEvent unavailable */ }
+            } catch (error) { warn('Could not persist blocked host:', error); }
         }
 
         function urlOrNull(input) {
@@ -146,9 +144,9 @@
         function shouldAllow(url, source) {
             if (!url) return true;
             const target = urlOrNull(url);
-            if (!target) return true;
+            if (!target) return false;
 
-            if (target.protocol === 'javascript:' || target.protocol === 'data:') {
+            if (target.protocol !== 'http:' && target.protocol !== 'https:') {
                 warn(`Blocked ${target.protocol} [${source}]: ${url}`);
                 return false;
             }
@@ -173,7 +171,7 @@
             const a = t && t.closest && t.closest('a[href]');
             if (!a) return;
             const href = a.href;
-            if (!href || href.startsWith('javascript:') || href.startsWith('mailto:')) return;
+            if (!href || urlOrNull(href)?.protocol === 'mailto:') return;
             if (!shouldAllow(href, 'anchor click')) {
                 event.preventDefault();
                 event.stopPropagation();
@@ -266,7 +264,7 @@
                 return;
             }
             if (lastKnownGoodUrl && lastKnownGoodUrl !== here) {
-                try { history.pushState(null, '', lastKnownGoodUrl); } catch (_) { /* ignore */ }
+                try { history.pushState(null, '', lastKnownGoodUrl); } catch (error) { warn('Could not restore history:', error); }
                 location.replace(lastKnownGoodUrl);
             }
         });
@@ -314,7 +312,7 @@
             attributeFilter: ['http-equiv', 'content'],
         });
 
-        log('v5.3 page-world hooks installed.');
+        log('v5.4 page-world hooks installed.');
     }
 
     // ============================================================
@@ -402,9 +400,9 @@
         function shouldAllow(url, source) {
             if (!url) return true;
             const target = urlOrNull(url);
-            if (!target) return true;
+            if (!target) return false;
 
-            if (target.protocol === 'javascript:' || target.protocol === 'data:') {
+            if (target.protocol !== 'http:' && target.protocol !== 'https:') {
                 warn(`Blocked ${target.protocol} [${source}]: ${url}`);
                 return false;
             }
@@ -440,7 +438,7 @@
             const a = t && t.closest && t.closest('a[href]');
             if (!a) return;
             const href = a.href;
-            if (!href || href.startsWith('javascript:') || href.startsWith('mailto:')) return;
+            if (!href || urlOrNull(href)?.protocol === 'mailto:') return;
             if (!shouldAllow(href, 'anchor click')) {
                 event.preventDefault();
                 event.stopImmediatePropagation();
@@ -522,9 +520,9 @@
             }
         } catch (e) { warn('Navigation API hook failed:', e); }
 
-        log('v5.3 sandbox hooks installed.');
+        log('v5.4 sandbox hooks installed.');
     }
 
-    console.log(LOG_PREFIX, 'v5.3 initialized. Page-world injection:',
+    console.log(LOG_PREFIX, 'v5.4 initialized. Page-world injection:',
                 pageWorldOk ? 'success' : 'failed (sandbox hooks only)');
 })();
