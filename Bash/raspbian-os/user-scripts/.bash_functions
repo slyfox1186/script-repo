@@ -511,7 +511,7 @@ rmf() {
 ## IMAGEMAGICK ##
 
 imow() {
-    if wget --timeout=2 --tries=2 -cqO "optimize-jpg.py" "https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/installer-scripts/imagemagick/optimize-jpg.py"; then
+    if wget --timeout=2 --tries=2 -cqO "optimize-jpg.py" "https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/installer-scripts/imagemagick/optimize_jpg.py"; then
         clear
         box_out_banner "Optimizing Images: $PWD"
         echo
