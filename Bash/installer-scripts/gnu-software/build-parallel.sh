@@ -13,21 +13,41 @@ log() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31m==> ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
 usage() {
+    local heading command value reset
+    heading=''
+    command=''
+    value=''
+    reset=''
+    if [[ -t 1 && -z ${NO_COLOR:-} && ${TERM:-} != dumb ]]; then
+        heading=$'\033[1;36m'
+        command=$'\033[1;32m'
+        value=$'\033[1;33m'
+        reset=$'\033[0m'
+    fi
+
     cat <<EOF
-Usage: bash build-parallel.sh [--latest | --version YYYYMMDD] [--force]
+${heading}GNU PARALLEL INSTALLER${reset}
+  ${heading}Usage${reset}  ${command}./build-parallel.sh${reset} [--latest | --version ${value}YYYYMMDD${reset}] [--force]
+  If the release is installed, the script checks and repairs its links.
 
-Install GNU Parallel into $INSTALL_ROOT/parallel-<version>.
-Run as a normal user. Installation and link updates use sudo.
+${heading}OPTIONS${reset}
+  ${command}-l, --latest${reset}            Select the newest release (default).
+  ${command}-v, --version${reset} ${value}YYYYMMDD${reset}  Install or switch to a dated release.
+      ${command}--force${reset}             Rebuild even if already installed.
+  ${command}-h, --help${reset}              Show this menu and exit.
 
-  -l, --latest             Select the newest GNU release (default).
-  -v, --version YYYYMMDD   Select a dated release, including an older one.
-      --force              Rebuild even if that release is installed.
-  -h, --help               Show this help.
+${heading}BUILD SETTINGS${reset}
+  ${value}JOBS${reset}     Maximum make jobs (default: available processors).
+  ${value}TMPDIR${reset}   Existing absolute directory for builds (default: /tmp).
 
-JOBS controls make concurrency (default: number of available processors).
-TMPDIR selects the build directory's parent (default: /tmp).
-Existing releases can be selected again without rebuilding. The installer
-updates command and manual links and keeps the build log on build failure.
+${heading}EXAMPLES${reset}
+  ${command}./build-parallel.sh${reset}                     Use the newest release.
+  ${command}./build-parallel.sh --version 20261122${reset}  Switch to a dated release.
+  ${value}JOBS=4${reset} ${command}./build-parallel.sh --force${reset}      Rebuild with up to four jobs.
+
+Run as a normal user. The installer uses sudo to install releases in
+${value}$INSTALL_ROOT/parallel-YYYYMMDD${reset} and update command and manual links.
+If a build or install fails, the installer prints the saved log path.
 EOF
 }
 
