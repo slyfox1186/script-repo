@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 
+TMPDIR=/tmp
+TMP=/tmp
+TEMP=/tmp
+export TMPDIR TMP TEMP
+
 # Keep these helpers local so a downloaded installer remains standalone.
 set -Ee -o pipefail
 trap 'printf "Build failed at line %s. Build files were retained for inspection.\n" "$LINENO" >&2; exit 1' ERR
@@ -7,39 +12,131 @@ trap 'printf "Build failed at line %s. Build files were retained for inspection.
 gnu_curl() {
     command curl -q --fail --location --show-error --retry 3 --retry-delay 2 \
         --connect-timeout 15 --max-time 600 --proto '=https' --proto-redir '=https' \
-        --user-agent 'Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0' "$@"
+        ${USER_AGENT:+--user-agent "$USER_AGENT"} "$@"
 }
 
-gnu_new_workdir() {
-    local base="${TMPDIR:-/tmp}"
-    [[ "$base" == /* && -d "$base" ]] || { printf 'TMPDIR must be an existing absolute directory.\n' >&2; return 1; }
-    mktemp -d -- "$base/${0##*/}.XXXXXX"
+usage() {
+    local heading command value reset
+    heading=''
+    command=''
+    value=''
+    reset=''
+    if [[ -t 1 && -z ${NO_COLOR:-} && ${TERM:-} != dumb ]]; then
+        heading=$'\033[1;36m'
+        command=$'\033[1;32m'
+        value=$'\033[1;33m'
+        reset=$'\033[0m'
+    fi
+
+    cat <<EOF
+${heading}GNU AUTOMAKE INSTALLER${reset}
+  ${heading}Usage${reset}  ${command}./build-automake.sh${reset} [OPTIONS]
+
+${heading}OPTIONS${reset}
+  ${command}-p, --prefix${reset} ${value}DIR${reset}   Set the parent of the automake directory.
+  ${command}-v, --verbose${reset}      Show build progress.
+      ${command}--remove${reset}       Remove installed releases and links after confirmation.
+  ${command}-h, --help${reset}         Show this menu and exit.
+
+${heading}BUILD SETTINGS${reset}
+  ${value}JOBS${reset}     Maximum build jobs (default: available processors).
+  Build files go in a private directory under ${value}/tmp${reset}.
+
+${heading}EXAMPLES${reset}
+  ${command}./build-automake.sh${reset}                Install Automake 1.16.5.
+  ${command}./build-automake.sh --prefix /opt${reset}  Install under /opt/automake.
+
+Run as root or with sudo.
+Default install path   ${value}/usr/local/programs/automake${reset}
+EOF
 }
+
+# Only dedicated release directories may be removed as a unit.
+remove_installs() {
+    local base dir entry answer folder link dest
+    local -a roots=() admin=() links=() destinations=()
+    base=/usr/local/programs
+    while (( $# )); do
+        case $1 in
+            --remove) shift ;;
+            -h|--help) usage; return 0 ;;
+            -p|--prefix)
+                [[ ${2:-} == /* && $2 != / ]] || { printf 'Use an absolute prefix other than /.\n' >&2; return 2; }
+                base=$(realpath -m -- "$2")
+                [[ $base != / ]] || return 2
+                shift 2 ;;
+            *) printf 'Cannot combine --remove with %s.\n' "$1" >&2; return 2 ;;
+        esac
+    done
+
+    dir="$base/automake"
+    if [[ -d $dir && ! -L $dir && ! -L $dir/.gnu-installer ]] &&
+       { [[ -f $dir/.gnu-installer && $(<"$dir/.gnu-installer") == build-automake.sh ]] ||
+         [[ ! -e $dir/.gnu-installer && -x $dir/bin/automake ]]; }; then
+        roots+=("$dir")
+    fi
+    for folder in "$base/bin" "$base/share/aclocal"; do
+        [[ -d $folder ]] || continue
+        while IFS= read -r -d '' link && IFS= read -r -d '' dest; do
+            [[ ${link##*/} == "${dest##*/}" ]] || continue
+            [[ $dest == "$dir/${link#"$base"/}" ]] || continue
+            [[ ! -L $dir && ( ! -e $dir || ${#roots[@]} -gt 0 ) ]] || continue
+            links+=("$link")
+            destinations+=("$dest")
+        done < <(find -H "$folder" -maxdepth 1 -type l -printf '%p\0%l\0')
+    done
+    if (( ${#roots[@]} == 0 && ${#links[@]} == 0 )); then
+        printf 'No matching installation found.\n'
+        return 0
+    fi
+    printf 'Remove these installations and their links?\n'
+    if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
+    if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
+    printf 'Type yes to remove, or press Enter to cancel. '
+    if ! read -r answer || [[ $answer != yes && $answer != y ]]; then
+        printf 'Cancelled.\n'
+        return 0
+    fi
+    if (( EUID != 0 )); then admin=(sudo); fi
+    for entry in "${!links[@]}"; do
+        link=${links[entry]}
+        if [[ -L $link && $(readlink -- "$link") == "${destinations[entry]}" ]]; then
+            "${admin[@]}" unlink -- "$link"
+        fi
+    done
+    for dir in "${roots[@]}"; do
+        "${admin[@]}" rm -rf -- "$dir"
+        printf 'Removed %s\n' "$dir"
+    done
+}
+
+for option in "$@"; do
+    case $option in
+        --remove) trap - ERR; remove_installs "$@"; exit 0 ;;
+    esac
+done
+
+case ${1:-} in
+    -h|--help) usage; exit 0 ;;
+esac
 
 gnu_jobs="${JOBS:-$(nproc)}"
 [[ "$gnu_jobs" =~ ^[1-9][0-9]*$ ]] || { printf 'JOBS must be a positive integer.\n' >&2; exit 1; }
+
+if [[ -z ${USER_AGENT:-} ]]; then
+    USER_AGENT=$(setsid -w bash -ic "printf '%s' \"\${USER_AGENT:-}\" >&3" 3>&1 </dev/null >/dev/null 2>&1)
+fi
 
 # Build GNU Automake - v1.1 - 03.08.24
 # GitHub: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-automake.sh
 
 set -Ee -o pipefail
 
-version="1.1"
 program_name=automake
 program_version="1.16.5"
 archive_url="https://ftp.gnu.org/gnu/automake/$program_name-$program_version.tar.xz"
 install_prefix="/usr/local/programs"
-build_dir="/tmp/$program_name-$version-build"
 verbose=0
-
-usage() {
-    echo "Usage: ./build-automake.sh [OPTIONS]"
-    echo "Options:"
-    printf "  %-25s %s\n" "-p, --prefix DIR" "Set the installation prefix (default: $install_prefix)"
-    printf "  %-25s %s\n" "-v, --verbose" "Enable verbose logging"
-    printf "  %-25s %s\n" "-h, --help" "Show this help message"
-    exit 0
-}
 
 parse_args() {
     while [[ "$#" -gt 0 ]]; do
@@ -55,6 +152,7 @@ parse_args() {
                 ;;
             -h|--help)
                 usage
+                exit 0
                 ;;
             *)
                 fail "Unknown option: $1. Use -h or --help for usage information."
@@ -121,7 +219,8 @@ configure_build() {
     log_msg "Configuring build..."
     cd "$build_dir"
 
-    mkdir -p build && cd build
+    mkdir -p build
+    cd build || exit 1
     ../configure --prefix="$install_prefix/$program_name" \
                  --build="$(gcc -dumpmachine)" \
                  --host="$(gcc -dumpmachine)" \
@@ -136,21 +235,34 @@ compile_build() {
 install_build() {
     log_msg "Installing..."
     make install
+    printf '%s\n' 'build-automake.sh' > "$build_dir/installer-record"
+    install -m 0644 "$build_dir/installer-record" "$install_prefix/$program_name/.gnu-installer"
 }
 
 create_symlinks() {
+    local file target
     log_msg "Creating symlinks..."
     mkdir -p "$install_prefix/bin"
     for file in "$install_prefix/$program_name/bin/"*; do
         [[ -e "$file" || -L "$file" ]] || continue
-        ln -sfn "$file" "$install_prefix/bin/$(basename "$file" | cat)"
+        target="$install_prefix/bin/${file##*/}"
+        [[ ! -e $target || -L $target ]] || fail "Refusing to replace $target."
+        ln -sfnT -- "$file" "$target"
     done
 }
 
 copy_m4_files() {
     log_msg "Copying M4 files..."
     mkdir -p "$install_prefix/share/aclocal"
-    cp /usr/share/aclocal/*.m4 "$install_prefix/share/aclocal/"
+    local file target
+    mkdir -p "$install_prefix/automake/share/aclocal"
+    for file in /usr/share/aclocal/*.m4; do
+        [[ -f $file ]] || continue
+        target="$install_prefix/share/aclocal/${file##*/}"
+        [[ ! -e $target && ! -L $target ]] || continue
+        cp -- "$file" "$install_prefix/automake/share/aclocal/"
+        ln -sT -- "$install_prefix/automake/share/aclocal/${file##*/}" "$target"
+    done
 }
 
 cleanup() {
@@ -170,15 +282,17 @@ cleanup() {
 
 main() {
     parse_args "$@"
-    [[ "$install_prefix" == /* && "$install_prefix" != / ]] || fail "Prefix must be an absolute directory other than /."
+    [[ $install_prefix == /* ]] || fail "Prefix must be an absolute path."
+    install_prefix=$(realpath -m -- "$install_prefix")
+    [[ $install_prefix != / ]] || fail "Do not use / as the prefix."
 
     if [[ "$EUID" -ne 0 ]]; then
         fail "You must run this script with root or sudo."
     fi
 
-    build_dir=$(gnu_new_workdir)
-
-    mkdir -p "$build_dir"
+    build_dir=$(mktemp -d -- "/tmp/${0##*/}.XXXXXX")
+    CCACHE_TEMPDIR="$build_dir/ccache-tmp"
+    export CCACHE_TEMPDIR
 
     install_deps
     set_env_vars

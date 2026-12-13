@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
 
+TMPDIR=/tmp
+TMP=/tmp
+TEMP=/tmp
+export TMPDIR TMP TEMP
+
 gnu_curl() {
     command curl -q --fail --location --show-error --retry 3 --retry-delay 2 \
         --connect-timeout 15 --max-time 600 --proto '=https' --proto-redir '=https' \
-        --user-agent 'Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0' "$@"
+        ${USER_AGENT:+--user-agent "$USER_AGENT"} "$@"
 }
 
 gnu_wget() {
     command wget --timeout=30 --tries=3 --https-only \
-        --user-agent='Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0' "$@"
+        ${USER_AGENT:+--user-agent="$USER_AGENT"} "$@"
 }
-# shellcheck disable=SC2162 source=/dev/null
 
 # Strict error handling
 set -euo pipefail
@@ -59,13 +63,13 @@ NC='\033[0m' # No color
 
 # Logging function - defined early since it's used in variable initialization
 log() {
-    local level="$1"
+    local level message timestamp color_prefix nc_suffix log_line
+    level="$1"
     shift
-    local message="$*"
-    local timestamp
+    message="$*"
     timestamp="$(date +"%Y-%m-%d %H:%M:%S")"
-    local color_prefix=""
-    local nc_suffix=""
+    color_prefix=""
+    nc_suffix=""
 
     # Determine if we are writing to a tty for console output
     if [[ -t 3 || (-n "$log_file" && "$verbose" -eq 1) ]]; then # Check original stdout or if logging to file but verbose
@@ -78,7 +82,7 @@ log() {
         nc_suffix="$NC"
     fi
 
-    local log_line="[$level $timestamp] $message"
+    log_line="[$level $timestamp] $message"
     
     # Log to file if specified
     if [[ -n "$log_file" ]]; then
@@ -106,27 +110,6 @@ log() {
     esac
 }
 
-# Ensure pc_type and target_arch are set early
-# Try to determine the system's architecture triplet
-pc_type="$(gcc -dumpmachine 2>/dev/null || true)"
-if [[ -z "$pc_type" ]]; then
-    # Fallback if gcc is not available or fails to report
-    log "WARNING" "Could not auto-detect machine type using 'gcc -dumpmachine'."
-    # Attempt to get it from 'cc'
-    pc_type="$(cc -dumpmachine 2>/dev/null || true)"
-    if [[ -z "$pc_type" ]]; then
-        log "WARNING" "Could not auto-detect machine type using 'cc -dumpmachine'. Using default: $default_target_arch"
-        pc_type="$default_target_arch"
-    else
-        log "INFO" "Auto-detected machine type using 'cc -dumpmachine': $pc_type"
-    fi
-else
-    log "INFO" "Auto-detected machine type using 'gcc -dumpmachine': $pc_type"
-fi
-target_arch="$pc_type" # Use detected pc_type as the target architecture
-
-log "INFO" "Machine type (pc_type/target_arch) set to: $target_arch"
-
 setup_logging() {
     if [[ -n "$log_file" ]]; then
         # Create log directory if it doesn't exist
@@ -142,24 +125,156 @@ setup_logging() {
 }
 
 usage() {
-    echo "Usage: $0 [OPTIONS]"
-    echo
-    echo "Options:"
-    echo "  -h, --help                 Show this help message"
-    echo "  --debug                    Enable debug mode (set -x, logs every executed command)"
-    echo "  --dry-run                  Perform a dry run without making any changes"
-    echo "  --enable-multilib          Enable multilib support for GCC (passed to GCC's configure)"
-    echo "  --static                   Build static GCC executables"
-    echo "  -g, --generic              Use generic tuning instead of native for GCC build"
-    echo "  -k, --keep-build-dir       Keep the temporary build directory after completion"
-    echo "  -l, --log-file FILE        Specify a log file for output (redirects stdout & stderr)"
-    echo "  -O LEVEL                   Set optimization level for building GCC (0, 1, 2, 3, fast, g, s). Default: 2"
-    echo "  -p, --prefix DIR           Set the installation prefix (default: /usr/local/programs/gcc-<version>)"
-    echo "  -s, --save                 Save static binaries (only works with --static)"
-    echo "  -v, --verbose              Enable verbose logging to stdout/stderr (if not logging to file)"
-    echo
-    exit 0
+    local heading command value reset
+    heading=''
+    command=''
+    value=''
+    reset=''
+    if [[ -t 1 && -z ${NO_COLOR:-} && ${TERM:-} != dumb ]]; then
+        heading=$'\033[1;36m'
+        command=$'\033[1;32m'
+        value=$'\033[1;33m'
+        reset=$'\033[0m'
+    fi
+
+    cat <<EOF
+${heading}GNU COMPILER COLLECTION INSTALLER${reset}
+  ${heading}Usage${reset}  ${command}./build-gcc.sh${reset} [OPTIONS]
+
+${heading}OPTIONS${reset}
+  ${command}    --dry-run${reset}          Preview build steps without compiling GCC.
+  ${command}-p, --prefix${reset} ${value}DIR${reset}       Parent for gcc-VERSION directories.
+  ${command}-O${reset} ${value}LEVEL${reset}               Choose 0, 1, 2, 3, fast, g or s. Default is 3.
+  ${command}-g, --generic${reset}          Use generic CPU tuning.
+  ${command}    --enable-multilib${reset}  Build for multiple target ABIs.
+  ${command}    --static${reset}           Build static executables.
+  ${command}-s, --save${reset}             Save binaries when using --static.
+  ${command}-k, --keep-build-dir${reset}   Keep the build directory.
+  ${command}-l, --log-file${reset} ${value}FILE${reset}    Write output to FILE, replacing its contents.
+  ${command}-v, --verbose${reset}          Show progress messages.
+  ${command}    --debug${reset}            Trace shell commands.
+      ${command}--remove${reset}           Remove GCC releases and links under this prefix.
+  ${command}-h, --help${reset}             Show this menu and exit.
+
+${heading}BUILD SETTINGS${reset}
+  ${value}JOBS${reset}     Build jobs. Leaves two processors free when possible.
+  Build files go in a private directory under ${value}/tmp${reset}.
+
+${heading}EXAMPLES${reset}
+  ${command}./build-gcc.sh${reset}                 Choose GCC versions interactively.
+  ${command}./build-gcc.sh --generic -O 2${reset}  Use generic tuning and -O2.
+
+Run as a normal user. The installer uses sudo when needed.
+Default install path   ${value}/usr/local/programs/gcc-VERSION${reset}
+EOF
 }
+
+# Only dedicated release directories may be removed as a unit.
+remove_installs() {
+    local base pkg dir entry answer preview folder link dest name orphan config line changed refresh
+    local -a roots=() admin=() links=() destinations=() lines=()
+    base=/usr/local/programs
+    preview=0
+    while (( $# )); do
+        case $1 in
+            --remove) shift ;;
+            -h|--help) usage; return 0 ;;
+            -p|--prefix)
+                [[ ${2:-} == /* && $2 != / ]] || { printf 'Use an absolute prefix other than /.\n' >&2; return 2; }
+                base=$(realpath -m -- "$2")
+                [[ $base != / ]] || return 2
+                shift 2 ;;
+            --dry-run) preview=1; shift ;;
+            *) printf 'Cannot combine --remove with %s.\n' "$1" >&2; return 2 ;;
+        esac
+    done
+
+    pkg="gcc"
+    for dir in "$base/$pkg-"*; do
+        [[ -d $dir && ! -L $dir ]] || continue
+        entry="$dir/.gnu-installer"
+        [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
+        if [[ -e $entry || -L $entry ]]; then
+            [[ -f $entry && ! -L $entry && $(head -n 1 -- "$entry") == build-gcc.sh ]] || continue
+        fi
+        roots+=("$dir")
+    done
+    for folder in "/usr/local/bin" "/usr/local/lib/pkgconfig"; do
+        [[ -d $folder ]] || continue
+        while IFS= read -r -d '' link && IFS= read -r -d '' dest; do
+            [[ $dest == */bin/* || $dest == */lib/pkgconfig/*.pc ]] || continue
+            [[ $dest == "$base/"* && $dest != */../* && $dest != */.. ]] || continue
+            name=${dest#"$base/"}
+            name=${name%%/*}
+            orphan="$base/$name"
+            if [[ ! -e $orphan && ! -L $orphan ]]; then
+                if [[ $name == "$pkg-"* && ${name#"$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]]; then
+                    links+=("$link")
+                    destinations+=("$dest")
+                fi
+                continue
+            fi
+            for dir in "${roots[@]}"; do
+                [[ $dest == "$dir/"* ]] || continue
+                links+=("$link")
+                destinations+=("$dest")
+                break
+            done
+        done < <(find -H "$folder" -maxdepth 1 -type l -printf '%p\0%l\0')
+    done
+    if (( ${#roots[@]} == 0 && ${#links[@]} == 0 )); then
+        printf 'No matching installation found.\n'
+        return 0
+    fi
+    printf 'Remove the following release directories and matching links?\n'
+    if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
+    if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
+    if (( preview )); then return 0; fi
+    printf 'Type yes to remove, or press Enter to cancel. '
+    if ! read -r answer || [[ $answer != yes && $answer != y ]]; then
+        printf 'Cancelled.\n'
+        return 0
+    fi
+    if (( EUID != 0 )); then admin=(sudo); fi
+    for entry in "${!links[@]}"; do
+        link=${links[entry]}
+        if [[ -L $link && $(readlink -- "$link") == "${destinations[entry]}" ]]; then
+            "${admin[@]}" unlink -- "$link"
+        fi
+    done
+    refresh=false
+    for dir in "${roots[@]}"; do
+        config="/etc/ld.so.conf.d/custom-${dir##*/}.conf"
+        if [[ -f $config && ! -L $config ]]; then
+            changed=false
+            lines=()
+            while IFS= read -r line || [[ -n $line ]]; do
+                if [[ $line == "$dir/lib" || $line == "$dir/lib64" || $line == "$dir/lib/"* ]]; then
+                    changed=true
+                else
+                    lines+=("$line")
+                fi
+            done < "$config"
+            if [[ $changed == true ]]; then
+                if (( ${#lines[@]} )); then
+                    printf '%s\n' "${lines[@]}" | "${admin[@]}" tee "$config" >/dev/null
+                else
+                    "${admin[@]}" unlink -- "$config"
+                fi
+                refresh=true
+            fi
+        fi
+        "${admin[@]}" rm -rf -- "$dir"
+        printf 'Removed %s\n' "$dir"
+    done
+    if [[ $refresh == true ]]; then "${admin[@]}" ldconfig; fi
+}
+
+for option in "$@"; do
+    case $option in
+        --remove) remove_installs "$@"; exit 0 ;;
+    esac
+done
 
 fail() {
     log "ERROR" "$1"
@@ -178,6 +293,7 @@ fail() {
 }
 
 parse_args() {
+    local log_dir prefix_path prefix_parent
     while [[ "$#" -gt 0 ]]; do
         case "$1" in
             --debug)
@@ -199,17 +315,17 @@ parse_args() {
                 ;;
             -h|--help)
                 usage
+                exit 0
                 ;;
             -k|--keep-build-dir)
                 keep_build_dir=1
                 shift
                 ;;
             -l|--log-file)
-                if [[ -z "$2" ]]; then
+                if [[ -z ${2:-} || $2 == -* ]]; then
                     fail "Log file path is missing for -l option."
                 fi
                 # Check if directory is writable, or can be created
-                local log_dir
                 log_dir="$(dirname "$2")"
                 if [[ ! -d "$log_dir" ]]; then
                     if mkdir -p "$log_dir"; then
@@ -227,11 +343,11 @@ parse_args() {
                     # This warning will go to console before redirection if log_file is not yet set
                     echo -e "${YELLOW}[WARNING] Log file already exists and will be overwritten: $2${NC}"
                 fi
-                log_file="$2"
+                log_file=$(realpath -m -- "$2")
                 shift 2
                 ;;
             -O)
-                if [[ -z "$2" ]]; then
+                if [[ -z ${2:-} || $2 == -* ]]; then
                     fail "Optimization level is missing for -O option."
                 fi
                 case "$2" in
@@ -245,15 +361,14 @@ parse_args() {
                 shift 2
                 ;;
             -p|--prefix)
-                if [[ -z "$2" ]]; then
+                if [[ -z ${2:-} || $2 == -* ]]; then
                     fail "Prefix directory is missing for -p option."
                 fi
                 if [[ ! "$2" =~ ^/ ]]; then
                     fail "Prefix must be an absolute path starting with '/'. Value: $2"
                 fi
                 # Check if parent of prefix is writable, or if prefix itself is writable if it exists
-                local prefix_path="$2"
-                local prefix_parent
+                prefix_path="$2"
                 prefix_parent="$(dirname "$prefix_path")"
                 if [[ -d "$prefix_path" ]]; then
                     if [[ ! -w "$prefix_path" ]]; then
@@ -262,7 +377,8 @@ parse_args() {
                 elif [[ ! -w "$prefix_parent" ]]; then
                     fail "Parent directory of prefix is not writable: $prefix_parent. Cannot create $prefix_path."
                 fi
-                user_prefix="$2"
+                user_prefix=$(realpath -m -- "$2")
+                [[ $user_prefix != / ]] || fail "Do not use / as the prefix."
                 shift 2
                 ;;
             -s|--save)
@@ -287,54 +403,31 @@ parse_args() {
     fi
 }
 
-# This debug function is for BASH_COMMAND trap
-bash_debug_trap() {
-    # Log to file if specified, otherwise to original stderr
-    local log_target="$log_file"
-    [[ -z "$log_target" ]] && log_target="/dev/stderr"
-    echo "[SHELL_DEBUG $(date +"%I:%M:%S %p")] Executing: ${BASH_COMMAND}" >> "$log_target"
-}
-
-
-verbose_logging_cmd() { # Renamed to avoid conflict
+verbose_logging_cmd() {
     local retval output
-    local cmd_string="$*"
-
-    log "DEBUG" "Executing command: $cmd_string"
-
-    if [[ "$dry_run" -eq 1 ]]; then
-        log "INFO" "Dry run: would execute: $cmd_string"
+    log "DEBUG" "Executing command: $*"
+    if [[ $dry_run -eq 1 ]]; then
+        log "INFO" "Dry run: would execute: $*"
         return 0
     fi
 
-    # For actual execution, redirect command's own stdout/stderr to main log (if active) or pass through
-    if [[ "$debug_mode" -eq 1 ]]; then
-        # Debug mode: Show command, let output go to current stdout/stderr (which might be log file)
-        echo "+ $cmd_string" # Mimic set -x
-        if ! "$@"; then
-            retval="$?"
-            fail "Command failed with exit code $retval: $cmd_string"
+    retval=0
+    if [[ $debug_mode -eq 1 ]]; then
+        "$@" || retval=$?
+    else
+        if [[ $verbose -eq 1 && -z $log_file ]]; then
+            printf '+ %s\n' "$*" >&3
         fi
-    elif [[ "$verbose" -eq 1 && -z "$log_file" ]]; then # Verbose to console, not to file
-        # Verbose mode: Show command, show output only on error
-        echo "+ $cmd_string" >&3 # Show command on original stdout
-        if ! output="$("$@" 2>&1)"; then
-            retval="$?"
-            echo "$output" >&4 # Show output on original stderr
-            fail "Command failed with exit code $retval: $cmd_string"
-        fi
-    else # Normal mode or verbose with log file (output already going to log)
-        if ! output=$("$@" 2>&1); then
-            retval="$?"
-            # Output is already in $output variable, log it before failing
+        output=$("$@" 2>&1) || retval=$?
+        if (( retval != 0 )); then
             log "ERROR" "Command output on failure:\n$output"
-            fail "Command failed with exit code $retval: $cmd_string"
-        else
-            # Log command output if verbose and logging to file
-            [[ "$verbose" -eq 1 && -n "$log_file" ]] && log "DEBUG" "Command output:\n$output"
+        elif [[ $verbose -eq 1 && -n $log_file ]]; then
+            printf '%s\n' "$output" >> "$log_file"
         fi
     fi
-    return 0
+    if (( retval != 0 )); then
+        fail "Command failed with exit code $retval: $*"
+    fi
 }
 
 
@@ -359,7 +452,8 @@ set_pkg_config_path() {
         new_pkg_config_path+=":/usr/lib/i386-linux-gnu/pkgconfig:/usr/lib/arm-linux-gnueabihf/pkgconfig:/usr/lib/aarch64-linux-gnu/pkgconfig"
     fi
     
-    export PKG_CONFIG_PATH="$new_pkg_config_path${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" # Prepend new paths
+    PKG_CONFIG_PATH="$new_pkg_config_path${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" # Prepend new paths
+    export PKG_CONFIG_PATH
     log "DEBUG" "Updated PKG_CONFIG_PATH: $PKG_CONFIG_PATH"
 }
 
@@ -427,7 +521,6 @@ set_environment() {
 get_make_threads() {
     local available_cores threads
     if [[ -n ${JOBS:-} ]]; then
-        [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { printf "JOBS must be a positive integer.\n" >&2; return 1; }
         printf "%s\n" "$JOBS"
         return 0
     fi
@@ -443,10 +536,12 @@ get_make_threads() {
 }
 
 verify_checksum() {
-    local file="$1" version="$2" source_url verification_dir
+    local file version source_url verification_dir
+    file="$1"
+    version="$2"
     source_url="${3:-https://ftp.gnu.org/gnu/gcc/gcc-$version/gcc-$version.tar.xz}"
     [[ "$source_url" == https://ftp.gnu.org/gnu/* ]] || { log "ERROR" "Signature source must be the GNU HTTPS server."; return 1; }
-    verification_dir=$(mktemp -d "${TMPDIR:-/tmp}/gcc-verify.XXXXXX") || return 1
+    verification_dir=$(mktemp -d "$build_dir/gcc-verify.XXXXXX") || return 1
 
     # A private keyring avoids changing the user's keys and sharing logs in /tmp.
     if ! gnu_curl -fsSL -o "$verification_dir/archive.sig" "$source_url.sig" ||
@@ -467,10 +562,11 @@ verify_checksum() {
 
 
 check_system_resources() {
+    local required_ram_mb available_ram_mb required_disk_gb_general build_dir_parent
+    local available_disk_gb
     log "INFO" "Checking system resources..."
     # Overall basic check (can be run early)
-    local required_ram_mb=2000 # Minimum RAM in MB
-    local available_ram_mb
+    required_ram_mb=2000 # Minimum RAM in MB
     available_ram_mb=$(free -m | awk '/^Mem:/ {print $7}')
     if [[ "$available_ram_mb" -lt "$required_ram_mb" ]]; then
         fail "Insufficient RAM. Required: ${required_ram_mb}MB, Available: ${available_ram_mb}MB"
@@ -479,10 +575,8 @@ check_system_resources() {
 
     # Disk space check specifically for the build directory partition
     # This is a more general check; a more specific one is done per GCC version later.
-    local required_disk_gb_general=10 # Minimum free space in GB for /tmp or build_dir parent
-    local build_dir_parent
+    required_disk_gb_general=10 # Minimum free space in GB for /tmp or build_dir parent
     build_dir_parent=$(dirname "$build_dir")
-    local available_disk_gb
     available_disk_gb=$(df -BG "$build_dir_parent" | awk 'NR==2 {print $4}' | sed 's/G//')
     if [[ "$available_disk_gb" -lt "$required_disk_gb_general" ]]; then
         fail "Insufficient disk space in $build_dir_parent. Required: ${required_disk_gb_general}G, Available: ${available_disk_gb}G"
@@ -491,22 +585,21 @@ check_system_resources() {
 }
 
 check_disk_space_for_selected_versions() {
+    local required_space_per_version_gb safety_margin_gb total_required_space_gb build_fs
+    local available_space_gb recommended_space_gb
     if [[ "${#selected_versions[@]}" -eq 0 ]]; then
         log "WARNING" "No versions selected, skipping specific disk space check."
         return
     fi
 
     log "INFO" "Checking disk space for selected GCC versions..."
-    local required_space_per_version_gb=25 # Estimated GB per GCC version (source, build, install)
-    local safety_margin_gb=5             # Flat safety margin in GB
-    local total_required_space_gb
+    required_space_per_version_gb=25 # Estimated GB per GCC version (source, build, install)
+    safety_margin_gb=5             # Flat safety margin in GB
     total_required_space_gb=$((required_space_per_version_gb * ${#selected_versions[@]} + safety_margin_gb))
     
-    local build_fs
     build_fs=$(df -P "$build_dir" | awk 'NR==2 {print $1}')
     log "INFO" "Build directory $build_dir is on filesystem: $build_fs"
 
-    local available_space_gb
     available_space_gb=$(df -BG "$build_dir" | awk 'NR==2 {print $4}' | sed 's/G//')
 
     log "INFO" "Estimated disk space required for ${#selected_versions[@]} version(s): ${total_required_space_gb}GB."
@@ -516,7 +609,7 @@ check_disk_space_for_selected_versions() {
         fail "Insufficient disk space. Required: ${total_required_space_gb}GB for ${#selected_versions[@]} selected versions, Available: ${available_space_gb}GB on the filesystem for $build_dir."
     fi
     
-    local recommended_space_gb=$((total_required_space_gb + (total_required_space_gb / 10))) # 10% buffer
+    recommended_space_gb=$((total_required_space_gb + (total_required_space_gb / 10))) # 10% buffer
     if [[ "$available_space_gb" -lt "$recommended_space_gb" ]]; then
         log "WARNING" "Disk space is adequate but might be tight. Recommended: ${recommended_space_gb}GB, Available: ${available_space_gb}GB. Ensure no other large files are created during the build."
     fi
@@ -525,7 +618,7 @@ check_disk_space_for_selected_versions() {
 
 
 trim_binaries() {
-    local bin_dir install_dir version
+    local bin_dir install_dir version example_file new_name_example new_name
     version="$1" # Full version string
     if [[ -z "$user_prefix" ]]; then
         install_dir="/usr/local/programs/gcc-$version"
@@ -544,11 +637,10 @@ trim_binaries() {
     if [[ "$dry_run" -eq 1 ]]; then
         log "INFO" "Dry run: would rename $target_arch-* binaries in $bin_dir"
         # Example of what would be logged for one file
-        local example_file
         example_file=$(find "$bin_dir" -name "$target_arch-*" -print -quit)
         if [[ -n "$example_file" ]]; then
-            local new_name_example="${example_file##*/}"
-            new_name_example="${new_name_example#$target_arch-}"
+            new_name_example="${example_file##*/}"
+            new_name_example="${new_name_example#"$target_arch"-}"
             log "INFO" "Dry run example: would rename $example_file to $bin_dir/$new_name_example"
         fi
         return
@@ -563,7 +655,7 @@ trim_binaries() {
     pushd "$bin_dir" >/dev/null || { log "ERROR" "Failed to cd into $bin_dir"; return; }
     for file in "$target_arch"-*; do
         if [[ -f "$file" || -L "$file" ]]; then # Handle files and symlinks
-            local new_name="${file#$target_arch-}"
+            new_name="${file#"$target_arch"-}"
             # Check if a file with the new name already exists and is not a symlink to the current file
             if [[ -e "$new_name" && "$file" != "$(readlink -f "$new_name")" ]]; then
                 log "WARNING" "File $new_name already exists and is not the target of $file. Skipping rename of $file."
@@ -581,9 +673,9 @@ trim_binaries() {
 }
 
 save_static_binaries() {
-    local install_dir save_dir version
+    local install_dir save_dir version short_version copied_count not_found_count source_file
     version="$1" # Full version string
-    local short_version="${version%%.*}" # e.g. 13
+    short_version="${version%%.*}" # e.g. 13
 
     if [[ -z "$user_prefix" ]]; then
         install_dir="/usr/local/programs/gcc-$version"
@@ -605,7 +697,8 @@ save_static_binaries() {
         # Define core programs to save, ensure they use the program-suffix if applicable
         # The program-suffix is -$short_version. The program-prefix is $target_arch-
         # After trimming, the prefix is gone.
-        local programs_to_save=(
+        local -a programs_to_save=()
+        programs_to_save=(
             "cpp-$short_version" "g++-$short_version" "gcc-$short_version"
             "gcc-ar-$short_version" "gcc-nm-$short_version" "gcc-ranlib-$short_version"
             "gcov-$short_version" "gcov-dump-$short_version" "gcov-tool-$short_version"
@@ -614,10 +707,10 @@ save_static_binaries() {
             "gfortran-$short_version"
         )
 
-        local copied_count=0
-        local not_found_count=0
+        copied_count=0
+        not_found_count=0
         for program_base_name in "${programs_to_save[@]}"; do
-            local source_file="$install_dir/bin/$program_base_name"
+            source_file="$install_dir/bin/$program_base_name"
             if [[ -f "$source_file" ]]; then
                 if verbose_logging_cmd sudo cp -f "$source_file" "$save_dir/"; then
                     log "INFO" "Copied $program_base_name to $save_dir"
@@ -642,14 +735,13 @@ save_static_binaries() {
 }
 
 download_source_file() {
-    local url file version
+    local url file version download_status max_attempts attempt download_path
     url="$1"
     file=$(basename "$url")
-    # version=$(echo "$file" | grep -oP 'gcc-\K[0-9.]+(?=\.tar\.[a-z]+)') # version is passed directly now
     version="$2" # Expect full version string e.g. 13.2.0
-    local max_attempts=3
-    local attempt=1
-    local download_path="$build_dir/$file"
+    max_attempts=3
+    attempt=1
+    download_path="$build_dir/$file"
 
     log "INFO" "Preparing to download $file for GCC $version."
 
@@ -660,7 +752,6 @@ download_source_file() {
             log "INFO" "File $download_path already exists. Verifying integrity..."
             if tar -tf "$download_path" &>/dev/null; then
                 log "INFO" "Existing file $download_path seems valid. Skipping download."
-                # Optional: Add checksum verification here too for existing files
                 if [[ "$dry_run" -eq 0 ]]; then
                     if ! verify_checksum "$download_path" "$version" "$url"; then
                         log "WARNING" "Checksum verification failed for existing file $download_path. Will attempt re-download."
@@ -693,8 +784,10 @@ download_source_file() {
             fi
             # Use wget with progress, timeout, and continue options
             # -T for timeout, -c for continue
-            if ! gnu_wget --progress=bar:force:noscroll -T 60 -c -O "$download_path" "$url"; then
-                log "WARNING" "Download attempt $attempt for $file failed (wget exit code: $?)."
+            download_status=0
+            gnu_wget --progress=bar:force:noscroll -T 60 -c -O "$download_path" "$url" || download_status=$?
+            if (( download_status != 0 )); then
+                log "WARNING" "Download attempt $attempt for $file failed (wget exit code: $download_status)."
                 if [[ "$keep_build_dir" -eq 0 ]]; then
                     # Remove partial download if not keeping build dir
                     log "INFO" "Removing potentially partial download: $download_path"
@@ -746,9 +839,10 @@ download_source_file() {
 
 
 create_symlinks() {
-    local version="$1" # Full version string
-    local short_version="${version%%.*}"
-    local install_dir symlink_target_dir
+    local version short_version install_dir symlink_target_dir symlink_count skipped_symlinks
+    local base_symlink_name symlink_path
+    version="$1" # Full version string
+    short_version="${version%%.*}"
     
     if [[ -z "$user_prefix" ]]; then
         install_dir="/usr/local/programs/gcc-$version"
@@ -780,9 +874,9 @@ create_symlinks() {
     fi
 
 
-    local symlink_count=0
-    local created_symlinks=()
-    local skipped_symlinks=0
+    symlink_count=0
+    local -a created_symlinks=()
+    skipped_symlinks=0
 
     # Iterate over executables in the installation's bin directory
     # We expect binaries to be named e.g. gcc-13, g++-13 after --program-suffix and trimming
@@ -792,7 +886,7 @@ create_symlinks() {
             # Determine the base name for the symlink
             # e.g., if file is "gcc-13", symlink could be "gcc" or "gcc-13"
             # If file is "gcov-tool-13", symlink could be "gcov-tool" or "gcov-tool-13"
-            local base_symlink_name="${executable_in_path%-$short_version}" # try removing suffix "gcc-13" -> "gcc"
+            base_symlink_name="${executable_in_path%-"$short_version"}" # try removing suffix "gcc-13" -> "gcc"
             
             # If removing suffix results in empty name or same name (no suffix), use original name
             if [[ -z "$base_symlink_name" || "$base_symlink_name" == "$executable_in_path" ]]; then
@@ -801,17 +895,14 @@ create_symlinks() {
 
             # Create symlink without version suffix if it makes sense (e.g. gcc, g++)
             # Also create versioned symlink (e.g. gcc-13)
-            local symlinks_to_try=()
+            local -a symlinks_to_try=()
             symlinks_to_try+=("$base_symlink_name") # e.g., gcc
             if [[ "$base_symlink_name" != "$executable_in_path" ]]; then # if "gcc" is different from "gcc-13"
                 symlinks_to_try+=("$executable_in_path") # e.g., gcc-13
             fi
             
-            # Deduplicate
-            symlinks_to_try=($(printf "%s\n" "${symlinks_to_try[@]}" | sort -u))
-
             for symlink_name in "${symlinks_to_try[@]}"; do
-                local symlink_path="$symlink_target_dir/$symlink_name"
+                symlink_path="$symlink_target_dir/$symlink_name"
                 # Check if a conflicting file/symlink already exists
                 if [[ -e "$symlink_path" && ! -L "$symlink_path" ]]; then
                     log "WARNING" "A non-symlink file already exists at $symlink_path. Skipping symlink creation for $symlink_name."
@@ -826,11 +917,11 @@ create_symlinks() {
                 fi
 
                 if [[ "$dry_run" -eq 1 ]]; then
-                    log "INFO" "Dry run: would create/update symlink: sudo ln -sf $install_dir/bin/$executable_in_path $symlink_path"
+                    log "INFO" "Dry run: would create/update symlink: sudo ln -sfnT -- $install_dir/bin/$executable_in_path $symlink_path"
                     ((symlink_count += 1))
                 else
                     log "INFO" "Creating symlink: $symlink_path -> $install_dir/bin/$executable_in_path"
-                    if verbose_logging_cmd sudo ln -sf "$install_dir/bin/$executable_in_path" "$symlink_path"; then
+                    if verbose_logging_cmd sudo ln -sfnT -- "$install_dir/bin/$executable_in_path" "$symlink_path"; then
                         created_symlinks+=("$symlink_path")
                         ((symlink_count += 1))
                     else
@@ -855,10 +946,10 @@ create_symlinks() {
 
 install_dependencies() {
     log "INFO" "Checking and installing system dependencies..."
-    local -a pkgs_to_install=()
     # Core build tools, compilers for bootstrap, and common libraries
     # Broader list, some might be build-essential dependencies
-    local -a required_pkgs=(
+    local -a required_pkgs=() pkgs_to_install=()
+    required_pkgs=(
         build-essential # Installs gcc, g++, make, dpkg-dev etc.
         binutils # For as, ld
         gawk m4 flex bison texinfo patch # GNU utilities for configure/build
@@ -906,8 +997,8 @@ install_dependencies() {
 }
 
 download_gcc_prerequisites() {
-    local recipe="$1" tools_dir downloader downloader_path status user_agent
-    user_agent='Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0'
+    local recipe tools_dir downloader downloader_path status
+    recipe="$1"
     [[ -x "$recipe" ]] || { log "ERROR" "Missing executable prerequisite recipe: $recipe"; return 1; }
     tools_dir=$(mktemp -d "$build_dir/prerequisite-tools.XXXXXX") || return 1
     for downloader in curl wget; do
@@ -924,11 +1015,11 @@ for arg in "$@"; do
 done
 WRAPPER
         if [[ "$downloader" == curl ]]; then
-            printf 'exec %q -q --fail --location --show-error --connect-timeout 15 --max-time 600 --retry 3 --proto "=https" --proto-redir "=https" --user-agent %q "${args[@]}"\n' \
-                "$downloader_path" "$user_agent" >> "$tools_dir/$downloader"
+            printf 'exec %q -q --fail --location --show-error --connect-timeout 15 --max-time 600 --retry 3 --proto "=https" --proto-redir "=https" --user-agent %q %s\n' \
+                "$downloader_path" "$USER_AGENT" "\"\${args[@]}\"" >> "$tools_dir/$downloader"
         else
-            printf 'exec %q --no-config --timeout=30 --tries=3 --user-agent=%q "${args[@]}"\n' \
-                "$downloader_path" "$user_agent" >> "$tools_dir/$downloader"
+            printf 'exec %q --no-config --timeout=30 --tries=3 --user-agent=%q %s\n' \
+                "$downloader_path" "$USER_AGENT" "\"\${args[@]}\"" >> "$tools_dir/$downloader"
         fi
         chmod 700 "$tools_dir/$downloader"
     done
@@ -943,23 +1034,23 @@ WRAPPER
 }
 
 get_latest_gcc_release_version() {
-    local major_version="$1" # e.g., 13
-    local cache_file="$build_dir/.gcc_version_cache"
-    local cache_age_seconds=3600  # Cache for 1 hour
+    local major_version cache_file cache_age_seconds cache_timestamp current_time age
+    local cached_release_version ftp_url latest_release_version listing
+    major_version="$1" # e.g., 13
+    cache_file="$build_dir/.gcc_version_cache"
+    cache_age_seconds=3600  # Cache for 1 hour
 
     # Create cache directory if it doesn't exist
     mkdir -p "$build_dir" || { log "ERROR" "Failed to create cache directory $build_dir"; return 1; }
 
     # Check if cache exists and is fresh
     if [[ -f "$cache_file" ]]; then
-        local cache_timestamp current_time age
         cache_timestamp=$(stat -c %Y "$cache_file" 2>/dev/null || date +%s) # Get mod time or current if error
         current_time=$(date +%s)
         age=$((current_time - cache_timestamp))
 
         if [[ $age -lt $cache_age_seconds ]]; then
             # Use cached version if available for this major version
-            local cached_release_version
             cached_release_version=$(grep "^gcc-${major_version}:" "$cache_file" | cut -d: -f2 || true)
             if [[ -n "$cached_release_version" ]]; then
                 log "INFO" "Using cached latest release for GCC $major_version: $cached_release_version (cache age: $age seconds)"
@@ -972,8 +1063,7 @@ get_latest_gcc_release_version() {
     fi
 
     log "INFO" "Fetching latest release version for GCC $major_version from ftp.gnu.org..."
-    local ftp_url="https://ftp.gnu.org/gnu/gcc/"
-    local latest_release_version listing
+    ftp_url="https://ftp.gnu.org/gnu/gcc/"
     
     # Fetch directory listing, filter for gcc-MAJOR.MINOR.PATCH/, sort, and get the last one.
     # Regex matches gcc-MAJOR. (any digits for minor/patch) /
@@ -1007,9 +1097,10 @@ get_latest_gcc_release_version() {
 
 
 post_build_cleanup_and_config() {
-    local version_string="$1" # Full version e.g. 13.2.0
-    local short_version="${version_string%%.*}" # e.g. 13
-    local install_prefix
+    local version_string short_version install_prefix libexec_subdir candidate_dir ld_conf_file
+    local lib_path lib64_path ld_paths_added
+    version_string="$1" # Full version e.g. 13.2.0
+    short_version="${version_string%%.*}" # e.g. 13
     if [[ -z "$user_prefix" ]]; then
         install_prefix="/usr/local/programs/gcc-$version_string"
     else
@@ -1021,14 +1112,13 @@ post_build_cleanup_and_config() {
     # Run libtool --finish
     # Path for libexec varies: $install_prefix/libexec/gcc/$target_arch/$version_string or $install_prefix/libexec/gcc/$pc_type/$short_version
     # The actual path for libtool --finish is often where cc1, cc1plus etc. are.
-    local libexec_subdir="$install_prefix/libexec/gcc/$target_arch/$version_string" # Common pattern
+    libexec_subdir="$install_prefix/libexec/gcc/$target_arch/$version_string" # Common pattern
      if [[ ! -d "$libexec_subdir" ]]; then
         # Fallback to using short_version if full version_string dir doesn't exist
         libexec_subdir="$install_prefix/libexec/gcc/$target_arch/$short_version"
         if [[ ! -d "$libexec_subdir" ]]; then
             log "WARNING" "Could not find standard libexec directory for libtool --finish at $libexec_subdir or with full version string. Probing..."
             # More robustly find a likely candidate directory
-            local candidate_dir
             candidate_dir=$(find "$install_prefix/libexec/gcc/" -mindepth 2 -maxdepth 2 -type d -name "$short_version" -print -quit || find "$install_prefix/libexec/gcc/" -mindepth 2 -maxdepth 2 -type d -name "$version_string" -print -quit)
             if [[ -n "$candidate_dir" && -d "$candidate_dir" ]]; then
                 libexec_subdir="$candidate_dir"
@@ -1057,9 +1147,9 @@ post_build_cleanup_and_config() {
 
     # Update dynamic linker cache
     log "INFO" "Updating dynamic linker cache for GCC $version_string libraries..."
-    local ld_conf_file="/etc/ld.so.conf.d/custom-gcc-$version_string.conf"
-    local lib_path="$install_prefix/lib"
-    local lib64_path="$install_prefix/lib64" # Common for 64-bit systems
+    ld_conf_file="/etc/ld.so.conf.d/custom-gcc-$version_string.conf"
+    lib_path="$install_prefix/lib"
+    lib64_path="$install_prefix/lib64" # Common for 64-bit systems
 
     if [[ "$dry_run" -eq 1 ]]; then
         [[ -d "$lib_path" ]] && log "INFO" "Dry run: would add $lib_path to $ld_conf_file"
@@ -1076,7 +1166,7 @@ post_build_cleanup_and_config() {
         # Clear existing conf file for this version to avoid duplicates if script re-run
         verbose_logging_cmd sudo rm -f "$ld_conf_file"
 
-        local ld_paths_added=0
+        ld_paths_added=0
         if [[ -d "$lib_path" ]]; then
             if echo "$lib_path" | verbose_logging_cmd sudo tee -a "$ld_conf_file" >/dev/null; then
                 log "INFO" "Added $lib_path to $ld_conf_file"
@@ -1114,9 +1204,11 @@ post_build_cleanup_and_config() {
 }
 
 create_additional_pkgconfig_links() {
-    local install_prefix="$1"
-    local pkgconfig_source_dir="$install_prefix/lib/pkgconfig"
-    local pkgconfig_target_dir="/usr/local/lib/pkgconfig" # A common place
+    local install_prefix pkgconfig_source_dir pkgconfig_target_dir pc_files_count linked_count
+    local base_name target_link
+    install_prefix="$1"
+    pkgconfig_source_dir="$install_prefix/lib/pkgconfig"
+    pkgconfig_target_dir="/usr/local/lib/pkgconfig" # A common place
 
     log "INFO" "Checking for pkg-config files in $pkgconfig_source_dir to link to $pkgconfig_target_dir."
 
@@ -1127,7 +1219,6 @@ create_additional_pkgconfig_links() {
     
     if [[ "$dry_run" -eq 1 ]]; then
         # Count potential files for dry run log
-        local pc_files_count
         pc_files_count=$(find "$pkgconfig_source_dir" -type f -name '*.pc' 2>/dev/null | wc -l)
         if [[ "$pc_files_count" -gt 0 ]]; then
             log "INFO" "Dry run: would find $pc_files_count .pc files in $pkgconfig_source_dir and attempt to symlink them to $pkgconfig_target_dir."
@@ -1146,11 +1237,10 @@ create_additional_pkgconfig_links() {
         }
     fi
     
-    local linked_count=0
+    linked_count=0
     find "$pkgconfig_source_dir" -type f -name '*.pc' | while IFS= read -r pc_file; do
-        local base_name
         base_name=$(basename "$pc_file")
-        local target_link="$pkgconfig_target_dir/$base_name"
+        target_link="$pkgconfig_target_dir/$base_name"
         
         # Check if a conflicting file/symlink already exists
         if [[ -e "$target_link" && ! -L "$target_link" ]]; then
@@ -1163,7 +1253,7 @@ create_additional_pkgconfig_links() {
         fi
 
         log "INFO" "Linking $pc_file to $target_link"
-        if verbose_logging_cmd sudo ln -sf "$pc_file" "$target_link"; then
+        if verbose_logging_cmd sudo ln -sfnT -- "$pc_file" "$target_link"; then
             ((linked_count += 1))
         else
             log "ERROR" "Failed to link $pc_file to $target_link."
@@ -1187,70 +1277,6 @@ build_status_log() {
 }
 
 
-# Simplified build function, mainly for autoconf if needed by a specific GCC version.
-# The main GCC build is handled by build_gcc_version directly.
-build_generic_package() {
-    local package version
-    package="$1"
-    version="$2"
-    # shift 2; local configure_opts=("$@") # If opts needed
-
-    log "INFO" "Building generic package: $package $version (if required by GCC build)..."
-    local package_build_dir="$workspace/$package-$version"
-    local source_tarball="$package-$version.tar.xz" # Assuming .tar.xz
-    local download_url="https_ftp_gnu_org_gnu_$package/$source_tarball" # Placeholder, adjust URL
-
-    cd "$build_dir" || fail "Failed to change directory to $build_dir"
-
-    # Example for autoconf (if needed)
-    if [[ "$package" == "autoconf" ]]; then
-        download_url="https://ftp.gnu.org/gnu/autoconf/autoconf-$version.tar.xz"
-        if ! download_source_file "$download_url" "$version" ; then
-             fail "Failed to download $package-$version.tar.xz"
-        fi
-
-        if [[ "$dry_run" -eq 1 ]]; then
-            log "INFO" "Dry run: would extract $source_tarball and build $package"
-            return 0
-        fi
-        
-        # Clean up any previous build attempts for this package
-        log "INFO" "Cleaning up previous build directory: $package_build_dir"
-        rm -rf "$package_build_dir"
-        verbose_logging_cmd tar -Jxf "$build_dir/$source_tarball" -C "$workspace" || fail "Failed to extract $source_tarball"
-        
-        cd "$package_build_dir" || fail "Failed to change directory to $package_build_dir"
-        
-        log "INFO" "Configuring $package $version..."
-        # Configure to install into the workspace/bin, so it's in PATH for GCC build
-        if ! verbose_logging_cmd ./configure --prefix="$workspace"; then
-             fail "$package configure failed."
-        fi
-        
-        log "INFO" "Making $package $version..."
-        local threads
-        threads=$(get_make_threads)
-        if ! verbose_logging_cmd make "-j$threads"; then
-            log "WARNING" "Parallel make for $package failed, trying single-threaded build..."
-            if ! verbose_logging_cmd make; then
-                fail "$package make failed."
-            fi
-        fi
-        
-        log "INFO" "Installing $package $version to $workspace..."
-        if ! verbose_logging_cmd make install; then
-            fail "$package make install failed."
-        fi
-        build_status_log "$package" "$version" "SUCCESS"
-        log "INFO" "$package $version built and installed to $workspace successfully."
-    else
-        log "WARNING" "Generic build for package '$package' is not specifically implemented."
-        return 1
-    fi
-    cd "$build_dir" # Return to base build dir
-}
-
-
 cleanup_temporary_folders() {
     if [[ "$keep_build_dir" -eq 1 ]]; then
         log "INFO" "Keeping temporary build folders in $build_dir as requested via -k or --keep-build-dir."
@@ -1258,8 +1284,9 @@ cleanup_temporary_folders() {
     fi
     
     if [[ "$dry_run" -eq 1 ]]; then
-        log "INFO" "Dry run: would remove temporary build directory $build_dir (except for logs if separate, and saved binaries)."
-        return
+        # The preview creates its own private workspace and release cache.
+        rm -rf -- "$build_dir"
+        return 0
     fi
 
     if [[ -d "$build_dir" ]]; then
@@ -1285,22 +1312,18 @@ cleanup_temporary_folders() {
 }
 
 install_required_autoconf() {
-    # Some GCC versions might need a specific autoconf.
-    # For modern GCC, system autoconf is usually fine.
-    # This function can be expanded if a specific autoconf version needs to be built.
     if ! command -v autoconf &>/dev/null; then
-        log "INFO" "autoconf command not found. Attempting to build a version (e.g., 2.69)."
-        # build_generic_package "autoconf" "2.69" # Example, if needed.
-        # For now, rely on install_dependencies to get it via apt.
         log "WARNING" "autoconf not found. It should have been installed by install_dependencies. Check system."
     else
         local autoconf_version
-        autoconf_version=$(autoconf --version | head -n1)
+        autoconf_version=$(autoconf --version | sed -n '1p')
         log "INFO" "Found autoconf: $autoconf_version. Assuming it's sufficient."
     fi
 }
 
 select_gcc_versions_to_build() {
+    local choice single_choice_idx custom_input custom_input_no_spaces start end entry i v
+    local -a raw_entries=() sorted_unique_versions=()
     # selected_versions is a global array
     selected_versions=() # Clear previous selections if any
 
@@ -1310,9 +1333,8 @@ select_gcc_versions_to_build() {
     echo -e "${CYAN}3. All available major versions${NC}" >&3
     echo >&3 # Newline for readability
 
-    local choice
     while true; do
-        read -r -p "Enter your choice (1-3): " choice <&1 # Read from original stdin
+        read -r -p "Enter your choice (1-3): " choice || fail "No GCC selection received."
         if [[ "$choice" =~ ^[1-3]$ ]]; then
             break
         fi
@@ -1326,9 +1348,8 @@ select_gcc_versions_to_build() {
                 echo -e "${CYAN}$((i+1)). GCC ${versions[i]}${NC}" >&3
             done
             echo >&3
-            local single_choice_idx
             while true; do
-                read -r -p "Enter the number for the GCC version you want (1-${#versions[@]}): " single_choice_idx <&1
+                read -r -p "Enter the number for the GCC version you want (1-${#versions[@]}): " single_choice_idx || fail "No GCC selection received."
                 if [[ "$single_choice_idx" =~ ^[1-9][0-9]*$ ]] && \
                    ((single_choice_idx >= 1 && single_choice_idx <= ${#versions[@]})); then
                     selected_versions+=("${versions[$((single_choice_idx-1))]}")
@@ -1338,9 +1359,8 @@ select_gcc_versions_to_build() {
             done
             ;;
         2)
-            local custom_input
             while true; do
-                read -r -p "Enter comma-separated versions or ranges (e.g., 11,14 or 10-12): " custom_input <&1
+                read -r -p "Enter comma-separated versions or ranges (e.g., 11,14 or 10-12): " custom_input || fail "No GCC selection received."
                 if [[ -z "$custom_input" ]]; then
                     echo -e "${RED}Input cannot be empty.${NC}" >&3
                     continue
@@ -1357,21 +1377,15 @@ select_gcc_versions_to_build() {
             IFS=',' read -ra raw_entries <<< "$custom_input_no_spaces"
             for entry in "${raw_entries[@]}"; do
                 if [[ $entry =~ ^([0-9]+)-([0-9]+)$ ]]; then # Range: X-Y
-                    local start=${BASH_REMATCH[1]}
-                    local end=${BASH_REMATCH[2]}
-                    if ! [[ "$start" =~ ^[0-9]+$ && "$end" =~ ^[0-9]+$ ]]; then # Ensure start/end are numbers
-                        log "WARNING" "Invalid range format in '$entry'. Skipping."
+                    start=${BASH_REMATCH[1]}
+                    end=${BASH_REMATCH[2]}
+                    if (( 10#$start > 10#$end )); then
+                        log "WARNING" "Invalid range $entry. Skipping."
                         continue
                     fi
-                    if ((start > end)); then
-                        log "WARNING" "Invalid range $start-$end (start > end). Skipping."
-                        continue
-                    fi
-                    for ((v=start; v<=end; v++)); do
-                        if [[ " ${versions[*]} " == *" $v "* ]]; then # Check if version v is in available list
+                    for v in "${versions[@]}"; do
+                        if (( v >= 10#$start && v <= 10#$end )); then
                             selected_versions+=("$v")
-                        else
-                            log "WARNING" "Major version $v from range $entry is not available and will be skipped."
                         fi
                     done
                 elif [[ $entry =~ ^[0-9]+$ ]]; then # Single number
@@ -1399,37 +1413,16 @@ select_gcc_versions_to_build() {
     else
         fail "No valid GCC major versions were selected. Exiting."
     fi
-
-    if [[ "${#selected_versions[@]}" -eq 0 ]]; then # Should be caught by above, but as a safeguard
-        fail "No GCC versions selected to build. Exiting."
-    fi
 }
 
-# Placeholder for build state tracking if resume functionality is enhanced later
-# build_state_manager() {
-#     local action="$1"
-#     local stage="$2"
-#     local state_file="$build_dir/.build_state"
-    
-#     case "$action" in
-#         save)
-#             echo "$stage" > "$state_file"
-#             ;;
-#         load)
-#             [[ -f "$state_file" ]] && cat "$state_file"
-#             ;;
-#         clear)
-#             rm -f "$state_file"
-#             ;;
-#     esac
-# }
-
 build_gcc_version() {
-    local full_version_string="$1" # e.g., 13.2.0
-    local major_version="${full_version_string%%.*}" # e.g., 13
-    local install_prefix # Determined based on user_prefix or default
-    local gcc_source_dir="$workspace/gcc-$full_version_string"
-    local gcc_build_dir="$gcc_source_dir/build-gcc" # Separate build dir inside source tree
+    local full_version_string major_version install_prefix gcc_source_dir gcc_build_dir gcc_tarball
+    local gcc_download_url threads make_start_time make_end_time make_duration
+    local duration_human_readable
+    full_version_string="$1" # e.g., 13.2.0
+    major_version="${full_version_string%%.*}" # e.g., 13
+    gcc_source_dir="$workspace/gcc-$full_version_string"
+    gcc_build_dir="$gcc_source_dir/build-gcc" # Separate build dir inside source tree
 
     build_status_log "GCC" "$full_version_string" "BUILD_PROCESS_START"
 
@@ -1440,30 +1433,13 @@ build_gcc_version() {
     fi
     log "INFO" "Installation prefix for GCC $full_version_string will be: $install_prefix"
 
-    # Create the custom programs directory if it's the default and doesn't exist
-    if [[ -z "$user_prefix" && ! -d "/usr/local/programs" ]]; then
-        log "INFO" "Default programs directory /usr/local/programs does not exist."
-        if [[ "$dry_run" -eq 1 ]]; then
-            log "INFO" "Dry run: would create directory /usr/local/programs and chown to $USER."
-        else
-            verbose_logging_cmd sudo mkdir -p "/usr/local/programs" || fail "Failed to create /usr/local/programs"
-            # Chown to current user so subsequent operations within it (like creating gcc-version dir) don't need sudo yet
-            verbose_logging_cmd sudo chown "$USER:$USER" "/usr/local/programs" || fail "Failed to chown /usr/local/programs"
-        fi
+    if [[ -L $install_prefix ]]; then
+        fail "Refusing to install through a linked prefix: $install_prefix"
     fi
-    # Create the specific version install directory (parent must be writable by user now or sudo used for make install)
-    # If user_prefix is used, its parent's writability was checked in parse_args.
-    # If default prefix, /usr/local/programs was chowned to user.
-    if [[ "$dry_run" -eq 0 ]]; then # Only create if not dry run
-        mkdir -p "$install_prefix" || fail "Failed to create installation directory: $install_prefix. Check permissions."
-    else
-        log "INFO" "Dry run: would ensure creation of installation directory: $install_prefix"
-    fi
-
 
     # --- Download GCC Source ---
-    local gcc_tarball="gcc-$full_version_string.tar.xz"
-    local gcc_download_url="https://ftp.gnu.org/gnu/gcc/gcc-$full_version_string/$gcc_tarball"
+    gcc_tarball="gcc-$full_version_string.tar.xz"
+    gcc_download_url="https://ftp.gnu.org/gnu/gcc/gcc-$full_version_string/$gcc_tarball"
     if ! download_source_file "$gcc_download_url" "$full_version_string"; then
         fail "Failed to download or verify GCC $full_version_string source."
     fi
@@ -1633,11 +1609,9 @@ build_gcc_version() {
     # --- Build GCC (make) ---
     build_status_log "GCC" "$full_version_string" "MAKE_START"
     log "INFO" "Building GCC $full_version_string (make). This will take a significant amount of time..."
-    local threads
     threads=$(get_make_threads)
     log "INFO" "Using $threads threads for make (make -j$threads)."
 
-    local make_start_time make_end_time make_duration
     make_start_time=$(date +%s)
 
     # The 'make_gcc' function from original script is refactored here
@@ -1658,28 +1632,31 @@ build_gcc_version() {
     fi
     make_end_time=$(date +%s)
     make_duration=$((make_end_time - make_start_time))
-    local duration_human_readable
     duration_human_readable=$(printf "%02d:%02d:%02d" $((make_duration/3600)) $(( (make_duration/60)%60)) $((make_duration%60)) )
     log "INFO" "GCC $full_version_string build (make) completed successfully in $duration_human_readable (Total $make_duration seconds)."
     build_status_log "GCC" "$full_version_string" "MAKE_SUCCESS"
 
     # --- Install GCC (make install) ---
     build_status_log "GCC" "$full_version_string" "INSTALL_START"
-    log "INFO" "Installing GCC $full_version_string to $install_prefix (sudo make install-strip)..."
-    # Using install-strip to reduce installed size by stripping debug symbols from binaries
-    if ! verbose_logging_cmd sudo make install-strip; then
-        log "ERROR" "GCC $full_version_string installation (sudo make install-strip) failed."
-        log "ERROR" "Check output above for errors. Ensure $install_prefix (or its parent) is writable by sudo or user if prefix is in home dir."
+    # Strip binaries in the private build tree before copying them into the prefix.
+    log "INFO" "Staging GCC $full_version_string for $install_prefix"
+    if ! verbose_logging_cmd make "DESTDIR=$gcc_build_dir/stage" install-strip; then
+        log "ERROR" "Could not stage GCC $full_version_string."
         build_status_log "GCC" "$full_version_string" "INSTALL_FAILURE"
         fail "GCC $full_version_string installation failed."
     fi
+    [[ -d $gcc_build_dir/stage$install_prefix/bin ]] || fail "The staged GCC binaries are missing."
+    verbose_logging_cmd sudo mkdir -p -- "$install_prefix"
+    verbose_logging_cmd sudo cp -a --no-preserve=ownership -- "$gcc_build_dir/stage$install_prefix/." "$install_prefix/"
+    printf '%s\n' 'build-gcc.sh' > "$build_dir/installer-record"
+    sudo install -m 0644 "$build_dir/installer-record" "$install_prefix/.gnu-installer"
     log "INFO" "GCC $full_version_string installation completed successfully to $install_prefix."
     build_status_log "GCC" "$full_version_string" "INSTALL_SUCCESS"
     
     # --- Post-installation tasks ---
     build_status_log "GCC" "$full_version_string" "POST_BUILD_TASKS_START"
-    post_build_cleanup_and_config "$full_version_string" # Handles libtool, ldconfig, symlinks
-    trim_binaries "$full_version_string" # Trim $target_arch- prefix from installed binaries
+    trim_binaries "$full_version_string"
+    post_build_cleanup_and_config "$full_version_string"
     save_static_binaries "$full_version_string" # Save static binaries if requested
     build_status_log "GCC" "$full_version_string" "POST_BUILD_TASKS_SUCCESS"
 
@@ -1688,31 +1665,43 @@ build_gcc_version() {
     cd "$build_dir" # Return to base build dir
 }
 
-# Trap for errors, call cleanup
-trap_and_exit_on_error() {
-    local exit_code="$?"
-    local line_no="$1"
-    local command=${BASH_COMMAND}
-    
-    if [[ $exit_code -ne 0 ]]; then
-        # Avoid re-trapping inside fail or cleanup
-        trap - ERR
-        log "ERROR" "Script execution failed!"
-        log "ERROR" "Error on or near line $line_no: Command '$command' exited with status $exit_code."
-        # build_state_manager load # If resume logic were implemented
-        # No automatic cleanup here, fail() handles it based on keep_build_dir
-        fail "Exiting due to error (see logs)." # fail will exit
-    fi
-}
-
-
 # --- Main Script Execution ---
 main() {
+    local overall_start_time overall_end_time overall_duration full_release_ver
+    local overall_duration_human successful_builds failed_builds skipped_builds total_builds
+    local full_version_string install_prefix build_status status_indicator status_color
+    local installed_version gcc_features gcc_target success_rate build_dir_size log_size
+    local install_path version_num
+    local -a build_results=() installation_paths=()
     # Ensure original std descriptors are saved if logging is enabled later
     exec 3>&1 4>&2 
 
     # Parse arguments first, as they might enable debug/verbose or set log file
     parse_args "$@"
+    if [[ -z ${USER_AGENT:-} ]]; then
+        USER_AGENT=$(setsid -w bash -ic "printf '%s' \"\${USER_AGENT:-}\" >&3" 3>&1 </dev/null >/dev/null 2>&1)
+    fi
+    [[ -z ${JOBS:-} || $JOBS =~ ^[1-9][0-9]*$ ]] || fail "JOBS must be a positive integer."
+
+    # Try to determine the system's architecture triplet
+    pc_type="$(gcc -dumpmachine 2>/dev/null || true)"
+    if [[ -z "$pc_type" ]]; then
+        # Fallback if gcc is not available or fails to report
+        log "WARNING" "Could not auto-detect machine type using 'gcc -dumpmachine'."
+        # Attempt to get it from 'cc'
+        pc_type="$(cc -dumpmachine 2>/dev/null || true)"
+        if [[ -z "$pc_type" ]]; then
+            log "WARNING" "Could not auto-detect machine type using 'cc -dumpmachine'. Using default: $default_target_arch"
+            pc_type="$default_target_arch"
+        else
+            log "INFO" "Auto-detected machine type using 'cc -dumpmachine': $pc_type"
+        fi
+    else
+        log "INFO" "Auto-detected machine type using 'gcc -dumpmachine': $pc_type"
+    fi
+    target_arch="$pc_type" # Use detected pc_type as the target architecture
+
+    log "INFO" "Machine type (pc_type/target_arch) set to: $target_arch"
 
     # Setup logging if -l option was used
     # This must happen after parse_args and before extensive logging
@@ -1732,22 +1721,14 @@ main() {
     log "INFO" "Optimization level for GCC build: $optimization_level"
     log "INFO" "Target architecture (pc_type/target_arch): $target_arch"
 
-    # Note: ERR trap disabled to avoid issues with conditional expressions
-    # Error handling is done manually where needed using || fail
-    # Setup debug trap if debug_mode is on
-    # The previous `trap 'debug' DEBUG` was for a function named 'debug'.
-    # This script uses `set -x` for general debug, and `bash_debug_trap` for BASH_COMMAND.
-    case "$debug_mode" in
-        1) trap 'bash_debug_trap' DEBUG ;; # Log each command before execution via BASH_COMMAND
-        *) ;; # No debug trap
-    esac
 
     if [[ "$EUID" -eq 0 ]]; then
         fail "This script must NOT be run as root or with sudo directly. Sudo is used internally for specific commands like 'make install' or 'apt install'."
     fi
     
-    [[ "${TMPDIR:-/tmp}" == /* && -d "${TMPDIR:-/tmp}" ]] || fail "TMPDIR must be an existing absolute directory."
-    build_dir=$(mktemp -d "${TMPDIR:-/tmp}/build-gcc.XXXXXX") || fail "Failed to create a private build directory."
+    build_dir=$(mktemp -d -- /tmp/build-gcc.XXXXXX) || fail "Failed to create a private build directory."
+    CCACHE_TEMPDIR="$build_dir/ccache-tmp"
+    export CCACHE_TEMPDIR
     packages="$build_dir/packages"
     workspace="$build_dir/workspace"
     # Create subdirectories (packages, workspace)
@@ -1774,12 +1755,10 @@ main() {
     fi
 
     log "INFO" "Starting build process for selected GCC major versions: ${selected_versions[*]}"
-    local overall_start_time overall_end_time overall_duration
     overall_start_time=$(date +%s)
 
     for major_ver in "${selected_versions[@]}"; do
         log "INFO" "--- Processing GCC major version: $major_ver ---"
-        local full_release_ver
         full_release_ver=$(get_latest_gcc_release_version "$major_ver")
         
         if [[ -z "$full_release_ver" ]]; then
@@ -1794,7 +1773,6 @@ main() {
     
     overall_end_time=$(date +%s)
     overall_duration=$((overall_end_time - overall_start_time))
-    local overall_duration_human
     overall_duration_human=$(printf "%02d:%02d:%02d" $((overall_duration/3600)) $(( (overall_duration/60)%60)) $((overall_duration%60)) )
 
     log "INFO" "All selected GCC versions have been processed."
@@ -1802,9 +1780,9 @@ main() {
 
     log "INFO" "--- GCC Build Script Finished ---"
     
-    # ═══════════════════════════════════════════════════════════════════════════════════
+    # ==========================================================================
     # COMPREHENSIVE BUILD SUMMARY REPORT
-    # ═══════════════════════════════════════════════════════════════════════════════════
+    # ==========================================================================
     
     log "INFO" ""
     log "INFO" "┌─────────────────────────────────────────────────────────────────────────────────┐"
@@ -1813,19 +1791,15 @@ main() {
     log "INFO" ""
     
     # Initialize tracking arrays and counters
-    local successful_builds=0
-    local failed_builds=0
-    local skipped_builds=0
-    local total_builds=${#selected_versions[@]}
-    declare -a build_results
-    declare -a installation_paths
-    declare -a build_times
+    successful_builds=0
+    failed_builds=0
+    skipped_builds=0
+    total_builds=${#selected_versions[@]}
     
     # Process each selected version to determine final status
     for major_ver in "${selected_versions[@]}"; do
         # Get the actual version string by calling the version lookup function
         # This will use the cache if available (1 hour cache) to avoid repeated network calls
-        local full_version_string
         full_version_string=$(get_latest_gcc_release_version "$major_ver")
 
         # If version lookup fails, log error and skip this version in summary
@@ -1835,7 +1809,6 @@ main() {
         fi
         
         # Determine installation prefix
-        local install_prefix
         if [[ -z "$user_prefix" ]]; then
             install_prefix="/usr/local/programs/gcc-$full_version_string"
         else
@@ -1843,9 +1816,9 @@ main() {
         fi
         
         # Check build status indicators
-        local build_status="UNKNOWN"
-        local status_indicator="[UNKNOWN]"
-        local status_color="$YELLOW"
+        build_status="UNKNOWN"
+        status_indicator="[UNKNOWN]"
+        status_color="$YELLOW"
         
         if [[ "$dry_run" -eq 1 ]]; then
             build_status="DRY_RUN_COMPLETED"
@@ -1861,7 +1834,6 @@ main() {
                 ((successful_builds += 1))
                 
                 # Get installed GCC version
-                local installed_version
                 installed_version=$("$install_prefix/bin/gcc-$major_ver" --version 2>/dev/null | grep -oP '\d+\.\d+\.\d+' | sed -n '1p' || true)
                 if [[ -n "$installed_version" ]]; then
                     full_version_string="$installed_version"
@@ -1894,22 +1866,20 @@ main() {
         log "INFO" "   Location: $install_prefix"
         if [[ "$build_status" == "SUCCESS" ]]; then
             # Show compiler capabilities for successful builds
-            local gcc_features
             gcc_features=$("$install_prefix/bin/gcc-$major_ver" -v 2>&1 | sed -n 's/^Configured with: //p' || true)
             gcc_features="${gcc_features:0:60}"
             [[ -n "$gcc_features" ]] && log "INFO" "   Features: ${gcc_features}..."
             
             # Show target architecture
-            local gcc_target
             gcc_target=$("$install_prefix/bin/gcc-$major_ver" -dumpmachine 2>/dev/null)
             [[ -n "$gcc_target" ]] && log "INFO" "   Target: $gcc_target"
         fi
         log "INFO" ""
     done
     
-    # ═══════════════════════════════════════════════════════════════════════════════════
+    # ==========================================================================
     # SUMMARY STATISTICS
-    # ═══════════════════════════════════════════════════════════════════════════════════
+    # ==========================================================================
     
     log "INFO" "┌─────────────────────────────────────────────────────────────────────────────────┐"
     log "INFO" "│                            BUILD STATISTICS                                    │"
@@ -1925,7 +1895,6 @@ main() {
     
     # Success Rate Calculation
     if [[ $total_builds -gt 0 ]]; then
-        local success_rate
         if [[ "$dry_run" -eq 1 ]]; then
             log "INFO" "Success Rate: N/A (Dry Run Mode)"
         else
@@ -1940,9 +1909,9 @@ main() {
         fi
     fi
     
-    # ═══════════════════════════════════════════════════════════════════════════════════
+    # ==========================================================================
     # RESOURCE USAGE SUMMARY
-    # ═══════════════════════════════════════════════════════════════════════════════════
+    # ==========================================================================
     
     log "INFO" ""
     log "INFO" "┌─────────────────────────────────────────────────────────────────────────────────┐"
@@ -1955,7 +1924,6 @@ main() {
     
     # Disk Space Usage
     if [[ -d "$build_dir" ]]; then
-        local build_dir_size
         build_dir_size=$(du -sh "$build_dir" 2>/dev/null | cut -f1)
         [[ -n "$build_dir_size" ]] && log "INFO" "Build Directory Size: $build_dir_size"
         log "INFO" "Build Directory: $build_dir"
@@ -1963,15 +1931,14 @@ main() {
     
     # Log File Location
     if [[ -n "$log_file" ]]; then
-        local log_size
         log_size=$(du -sh "$log_file" 2>/dev/null | cut -f1)
         [[ -n "$log_size" ]] && log "INFO" "Log File Size: $log_size"
         log "INFO" "Detailed Log: $log_file"
     fi
     
-    # ═══════════════════════════════════════════════════════════════════════════════════
+    # ==========================================================================
     # NEXT STEPS & RECOMMENDATIONS
-    # ═══════════════════════════════════════════════════════════════════════════════════
+    # ==========================================================================
     
     log "INFO" ""
     log "INFO" "┌─────────────────────────────────────────────────────────────────────────────────┐"
@@ -1985,10 +1952,9 @@ main() {
         log "INFO" "To use your new GCC installations:"
         for i in "${!build_results[@]}"; do
             if [[ "${build_results[i]}" == *" - SUCCESS" ]]; then
-                local install_path="${installation_paths[i]}"
-                local version_num
+                install_path="${installation_paths[i]}"
                 version_num=$(echo "${build_results[i]}" | grep -oP 'GCC \K\d+\.\d+\.\d+')
-                log "INFO" "   • GCC $version_num: export PATH=\"$install_path/bin:\$PATH\""
+                log "INFO" "   - GCC $version_num: export PATH=\"$install_path/bin:\$PATH\""
             fi
         done
         log "INFO" ""
@@ -1997,26 +1963,26 @@ main() {
     
     if [[ $failed_builds -gt 0 ]]; then
         log "INFO" "For failed builds:"
-        log "INFO" "   • Check the detailed log above for error messages"
-        log "INFO" "   • Verify system dependencies are installed"
-        log "INFO" "   • Ensure sufficient disk space and memory"
-        log "INFO" "   • Try building individual versions to isolate issues"
+        log "INFO" "   - Check the detailed log above for error messages"
+        log "INFO" "   - Verify system dependencies are installed"
+        log "INFO" "   - Ensure sufficient disk space and memory"
+        log "INFO" "   - Try building individual versions to isolate issues"
         if [[ -n "$log_file" ]]; then
-            log "INFO" "   • Review detailed logs in: $log_file"
+            log "INFO" "   - Review detailed logs in: $log_file"
         fi
     fi
     
     if [[ "$dry_run" -eq 1 ]]; then
         log "INFO" "Dry run completed successfully!"
-        log "INFO" "   • Remove --dry-run flag to perform actual builds"
-        log "INFO" "   • All prerequisites and configurations look good"
+        log "INFO" "   - Remove --dry-run flag to perform actual builds"
+        log "INFO" "   - All prerequisites and configurations look good"
     fi
     
     log "INFO" ""
     log "INFO" "For support and bug reports:"
     log "INFO" "   ${CYAN}https://github.com/slyfox1186/script-repo/issues${NC}"
     log "INFO" ""
-    log "INFO" "═══════════════════════════════════════════════════════════════════════════════════"
+    log "INFO" "=========================================================================="
 
 
     cleanup_temporary_folders

@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 
+TMPDIR=/tmp
+TMP=/tmp
+TEMP=/tmp
+export TMPDIR TMP TEMP
+
 gnu_curl() {
     command curl -q --fail --location --show-error --retry 3 --retry-delay 2 \
         --connect-timeout 15 --max-time 600 --proto '=https' --proto-redir '=https' \
-        --user-agent 'Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0' "$@"
+        ${USER_AGENT:+--user-agent "$USER_AGENT"} "$@"
 }
 
 # Purpose: build the latest stable release of GNU Wget from source
@@ -25,7 +30,7 @@ gnu_curl() {
 #      is tried again with the next newest compiler.
 #   6. Checks the new binary (version, features, hardening) before installing.
 #   7. Installs through a staging directory and records every installed path
-#      in a manifest, so --uninstall removes exactly what was installed.
+#      in a manifest, so --remove removes exactly what was installed.
 
 set -Eeuo pipefail
 
@@ -49,7 +54,7 @@ metalink_sha256="86312620c5b64c694b91f9cc355eabbd358fa92195b3e99517504076bf9fe33
 # Defaults (all can be changed with command line options)
 install_dir="/usr/local" compiler="gcc" ssl_backend="openssl" opt_level="2" action="install"
 jobs="$(nproc 2>/dev/null || echo 2)"
-version="" build_base="" mirror="" keyring_file=""
+version="" build_base=/tmp mirror="" keyring_file=""
 portable=false use_nls=false run_tests=false keep_build=false force=false dry_run=false assume_yes=false
 use_lto=true use_hardening=true use_metalink=true verify_sig=true install_deps=true verbose=false
 
@@ -60,7 +65,7 @@ compiler_dirs=(/usr/bin /usr/local/bin)
 # Working state
 manifest_file="" work_dir="" src_dir="" deps_dir="" stage_dir="" probe_dir="" tmp_manifest=""
 built_binary="" last_url="" user_path="$PATH" log_dir=""
-made_temp_base=false created_build_base=false deps_checked=false needs_root=false
+deps_checked=false needs_root=false
 packages_installed=false packages_missing=false
 pkg_config="" pkg_config_path=""
 cppflags="" cflags="" ldflags="" opt_cflags="" hard_cflags="" sys_cppflags="" fortify_flags=""
@@ -78,8 +83,8 @@ failed_step="" failed_status=0 failed_log=""
 # Real escape characters, so messages can be printed with printf '%s' and
 # backslashes inside paths are never interpreted. Color is used only on a
 # terminal and is switched off by the NO_COLOR convention (https://no-color.org).
-if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
-    CYAN=$'\033[0;36m' GREEN=$'\033[0;32m' RED=$'\033[0;31m' YELLOW=$'\033[0;33m'
+if [[ -t 1 && -z "${NO_COLOR:-}" && ${TERM:-} != dumb ]]; then
+    CYAN=$'\033[1;36m' GREEN=$'\033[1;32m' RED=$'\033[0;31m' YELLOW=$'\033[1;33m'
     BOLD=$'\033[1m' DIM=$'\033[2m' NC=$'\033[0m'
 else
     CYAN='' GREEN='' RED='' YELLOW='' BOLD='' DIM='' NC=''
@@ -121,7 +126,8 @@ trap 'on_signal TERM' TERM
 # item_wrapped LABEL TEXT prints a long value across several lines, with the
 # continuation lines lined up under the first
 item_wrapped() {
-    local label="$1" line
+    local label line
+    label="$1"
     while IFS= read -r line; do
         if [[ -n "$label" ]]; then item "$label" "$line"; else printf '%18s%s\n' "" "$line"; fi
         label=""
@@ -134,8 +140,11 @@ item_wrapped() {
 # as a condition, which switches off set -e inside it, so every step in here
 # that can fail is checked by hand.
 try_task() {
-    local label="$1" logfile="$2" start="$SECONDS" status
-    local -a statuses
+    local label logfile start status
+    label="$1"
+    logfile="$2"
+    start="$SECONDS"
+    local -a statuses=()
     shift 2
     # Checked first, so that a log that cannot be written is never taken
     # for a failure of the command
@@ -203,7 +212,7 @@ opt_table="$(cat <<EOF
 |--nls||use_nls=true|Include translations. The default build is|English only.
 -j|--jobs|N|jobs|Parallel build jobs.|@$jobs
 -t|--run-tests||run_tests=true|Run the upstream test suite and install only|if it passes. Adds several minutes.
--b|--build-directory|DIR|build_base|Where to download and compile.|@a new temporary directory
+-b|--build-directory|DIR|build_base|Parent for a private build under /tmp.|@/tmp
 -k|--keep-build||keep_build=true|Keep the build directory when finished.
 #DOWNLOAD
 -m|--mirror|URL|mirror|GNU mirror to try first, for example|https://mirrors.kernel.org/gnu|@$gnu_mirror
@@ -215,49 +224,47 @@ opt_table="$(cat <<EOF
 |--no-deps||install_deps=false|Do not check for or install APT packages.
 |--dry-run||dry_run=true|Show what would be done and change nothing.
 |--verbose||verbose=true|Show the full configure and make output|and how the compiler and flags were chosen.
--u|--uninstall||action=uninstall|Remove a previous install from DIR, using|the manifest it left behind.
+-u|--remove||action=uninstall|Remove a previous install from DIR, using|the manifest it left behind.
 -h|--help||action=help|Show this help.
 EOF
 )"
 
-# Help output is kept within 80 columns. Option names are green, the values
-# they take are cyan, section titles are bold yellow (color first, because the
-# color code resets bold), and defaults are dim.
+# Keep option descriptions aligned within 80 columns.
 print_usage() {
-    local -a f
+    local -a f=()
     local flags pad line desc args
-    printf '%s%s%s %sv%s%s\n%s\n' "$CYAN$BOLD" "build-wget.sh" "$NC" "$DIM" "$script_ver" "$NC" \
+    printf '%s%s%s %sv%s%s\n%s\n' "$CYAN$BOLD" "GNU WGET INSTALLER" "$NC" "$DIM" "$script_ver" "$NC" \
         "Build and install GNU Wget from source."
-    printf '\n%sUSAGE%s\n  %s%s%s [%sOPTIONS%s]\n' "$YELLOW$BOLD" "$NC" "$BOLD" "${0##*/}" "$NC" "$CYAN" "$NC"
+    printf '\n%sUSAGE%s\n  %s%s%s [%sOPTIONS%s]\n' "$CYAN$BOLD" "$NC" "$GREEN" "./${0##*/}" "$NC" "$YELLOW" "$NC"
 
     while IFS='|' read -ra f; do
         if [[ "${f[0]}" == "#"* ]]; then
-            printf '\n%s%s%s\n' "$YELLOW$BOLD" "${f[0]#"#"}" "$NC"
+            printf '\n%s%s%s\n' "$CYAN$BOLD" "${f[0]#"#"}" "$NC"
             continue
         fi
         if [[ -n "${f[0]}" ]]; then flags="${f[0]}, ${f[1]}"; else flags="    ${f[1]}"; fi
         pad=$(( 30 - ${#flags} - ${#f[2]} ))
         [[ -n "${f[2]}" ]] && pad=$(( pad - 1 ))
         (( pad < 2 )) && pad=2
-        printf '  %s%s%s%s%*s%s\n' "$GREEN" "$flags" "$NC" "${f[2]:+ $CYAN${f[2]}$NC}" "$pad" "" "${f[4]}"
+        printf '  %s%s%s%s%*s%s\n' "$GREEN" "$flags" "$NC" "${f[2]:+ $YELLOW${f[2]}$NC}" "$pad" "" "${f[4]}"
         for line in "${f[@]:5}"; do
             [[ "$line" == "@"* ]] && line="${DIM}[default: ${line#@}]${NC}"
             printf '%32s%s\n' "" "$line"
         done
     done <<<"$opt_table"
 
-    printf '\n%sEXAMPLES%s\n' "$YELLOW$BOLD" "$NC"
+    printf '\n%sEXAMPLES%s\n' "$CYAN$BOLD" "$NC"
     while IFS='|' read -r desc args; do
-        printf '  %s# %s%s\n  %s%s%s%s\n\n' "$DIM" "$desc" "$NC" "$BOLD" "${0##*/}" "$NC" "${args:+ $args}"
+        printf '  %s%s%s\n  %s%s%s%s\n\n' "$CYAN" "$desc" "$NC" "$GREEN" "./${0##*/}" "${args:+ $args}" "$NC"
     done <<'EOF'
 Latest release into /usr/local|
 Per-user install, no sudo needed|-i "$HOME/.local"
 Build with clang and GnuTLS, then run the tests|-c clang -S gnutls -t
 A binary you can copy to other PCs|-p -i ./wget-portable
-See whether an update is available|--check -i /usr/local
-Uninstall|-u -i /usr/local
+See whether an update is available|--check
+Remove the installed files|--remove
 EOF
-    printf '%sColor is disabled when output is not a terminal or NO_COLOR is set.%s\n' "$DIM" "$NC"
+    printf '%sUse NO_COLOR to turn off terminal colors.%s\n' "$DIM" "$NC"
 }
 
 parse_args() {
@@ -281,6 +288,7 @@ parse_args() {
         fi
         case "$1" in
             -h|--help) print_usage; exit 0 ;;
+            --uninstall) action=uninstall; shift; continue ;;
             -O[23s])   opt_level="${1#-O}"; shift; continue ;;
             -j[0-9]*)  jobs="${1#-j}"; shift; continue ;;
             *)         ;;
@@ -289,10 +297,11 @@ parse_args() {
         if [[ -n "${takes[$1]}" ]]; then
             [[ $# -ge 2 && -n "$2" ]] || fail "Option $1 requires a value."
             [[ "$2" != -* ]] || fail "Option $1 requires a value, but got another option: $2"
-            declare -g "${sets[$1]}=$2"
+            printf -v "${sets[$1]}" '%s' "$2"
             shift 2
         else
-            declare -g "${sets[$1]}"
+            target=${sets[$1]}
+            printf -v "${target%%=*}" '%s' "${target#*=}"
             shift
         fi
     done
@@ -316,6 +325,8 @@ parse_args() {
     install_dir="$(realpath -m -- "$install_dir")"
     [[ "$install_dir" != "/" ]] || fail "Refusing to use / as the install prefix. Use /usr or /usr/local."
     [[ "$install_dir" != *[[:space:]]* ]] || fail "The install prefix cannot contain whitespace (a limit of the GNU build system)."
+    build_base=$(realpath -m -- "$build_base")
+    [[ $build_base == /tmp || $build_base == /tmp/* ]] || fail "--build-directory must be /tmp or a directory under /tmp."
     manifest_file="$install_dir/share/$prog_name/install_manifest.txt"
     # Automake's switch for printing every compiler command line
     [[ "$verbose" == true ]] && make_verbose=(V=1)
@@ -349,7 +360,10 @@ setup_toolchain() {
 # line ahead of the result, so blank lines are skipped, and anything other
 # than exactly one well formed line is refused.
 compiler_version() {
-    local out line family="" ver="" records=0
+    local out line family ver records
+    family=""
+    ver=""
+    records=0
     out="$("$1" -E -P -x c - 2>/dev/null <<'EOF'
 #if defined(__clang__)
 clang __clang_major__ __clang_minor__ __clang_patchlevel__
@@ -440,7 +454,8 @@ discover_compilers() {
 # the directory of the real compiler file, never from PATH, so they always
 # belong to the same installation. select_flags checks that they exist.
 use_compiler() {
-    local dir base prev="$CC"
+    local dir base prev
+    prev="$CC"
     CC="${cc_paths[$1]}" cc_name="${cc_names[$1]}" cc_version="${cc_versions[$1]}" cc_canon="${cc_canons[$1]}"
     dir="${cc_canon%/*}" base="${cc_canon##*/}"
     if [[ "$compiler" == clang ]]; then
@@ -483,7 +498,8 @@ require_root() {
 # check_prefix_access MESSAGE: root is only needed when the prefix is not
 # writable by the current user. A dry run notes it and carries on.
 check_prefix_access() {
-    local probe="$install_dir"
+    local probe
+    probe="$install_dir"
     while [[ ! -e "$probe" ]]; do
         probe="$(dirname "$probe")"
     done
@@ -542,7 +558,7 @@ installed_version() {
 }
 
 required_packages() {
-    local -a pkgs missing=() apt_opts=()
+    local -a pkgs=() missing=() apt_opts=()
     local pkg owner
 
     [[ "$install_deps" == true && "$deps_checked" == false ]] || return 0
@@ -594,7 +610,8 @@ required_packages() {
 # Fail early with a clear message instead of halfway through the build
 require_commands() {
     local cmd arch
-    local -a cmds=("$CC" make curl tar strip pod2man)
+    local -a cmds=()
+    cmds=("$CC" make curl tar strip pod2man)
     [[ "$verify_sig" == true ]] && cmds+=(gpgv)
     [[ "$use_metalink" == true ]] && cmds+=(xz sha256sum)
     for cmd in "${cmds[@]}"; do
@@ -619,7 +636,9 @@ require_commands() {
 # The test program every flag is checked with. Created once per run and
 # removed by cleanup.
 make_probe_dir() {
-    probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/wget-flag-probe.XXXXXX")"
+    probe_dir=$(mktemp -d -- /tmp/wget-flag-probe.XXXXXX)
+    CCACHE_TEMPDIR="$probe_dir/ccache-tmp"
+    export CCACHE_TEMPDIR
     printf '#include <stdlib.h>\n#include <limits.h>\n#include <stdio.h>\nint main(void) { return 0; }\n' >"$probe_dir/probe.c"
 }
 
@@ -628,8 +647,10 @@ make_probe_dir() {
 # which is how clang and the linkers report options they do not support.
 # With --verbose every command is shown, with the reason when it fails.
 probe() {
-    local out status=0
-    local -a cmd=("$CC" -O2 -Werror "-Wl,--fatal-warnings" "$@" -o "$probe_dir/probe" "$probe_dir/probe.c")
+    local out status
+    status=0
+    local -a cmd=()
+    cmd=("$CC" -O2 -Werror "-Wl,--fatal-warnings" "$@" -o "$probe_dir/probe" "$probe_dir/probe.c")
     out="$("${cmd[@]}" 2>&1)" || status=$?
     if [[ "$verbose" == true ]]; then
         if (( status == 0 )); then
@@ -648,9 +669,11 @@ probe() {
 # Each GROUP is one flag, or several that only make sense together. A group
 # that passes the probe is appended to VARIABLE, the rest are remembered.
 add_flags() {
-    local -n target="$1"
-    local extra="$2" group
-    local -a words extra_words=()
+    local extra group
+    local -n target
+    local -a words=() extra_words=()
+    target="$1"
+    extra="$2"
     shift 2
     [[ -n "$extra" ]] && read -ra extra_words <<<"$extra"
     for group in "$@"; do
@@ -664,7 +687,9 @@ add_flags() {
 }
 
 select_flags() {
-    local lto="" linker="" arch dir tool
+    local lto linker arch dir tool
+    lto=""
+    linker=""
     local -a link_words=() lto_tools=() missing=()
 
     cppflags="" cflags="" ldflags="" opt_cflags="" hard_cflags="" sys_cppflags="" fortify_flags=""
@@ -758,7 +783,8 @@ select_flags() {
 
 show_flags() {
     local i
-    local -a groups=(
+    local -a groups=()
+    groups=(
         "Optimization"         "$opt_cflags"
         "Hardening"            "$fortify_flags${hard_cflags:+ $hard_cflags}"
         "System headers first" "$sys_cppflags"
@@ -783,7 +809,9 @@ show_flags() {
 # download_gnu FILE DESTINATION tries the chosen mirror, then the GNU mirror
 # redirector, then the master site.
 download_gnu() {
-    local file="$1" dest="$2" base
+    local file dest base
+    file="$1"
+    dest="$2"
     for base in ${mirror:+"$mirror"} "$gnu_mirror" "$gnu_master"; do
         if try_fetch -o "$dest" "$base/$prog_name/$file"; then
             last_url="$base/$prog_name/$file"
@@ -795,8 +823,10 @@ download_gnu() {
 }
 
 download_wget() {
-    local name="$prog_name-$version.tar.gz"
-    local tarball="$work_dir/$name" keyring="${keyring_file:-$work_dir/gnu-keyring.gpg}"
+    local name tarball keyring
+    name="$prog_name-$version.tar.gz"
+    tarball="$work_dir/$name"
+    keyring="${keyring_file:-$work_dir/gnu-keyring.gpg}"
 
     step "Download and verify"
     download_gnu "$name" "$tarball" \
@@ -844,7 +874,8 @@ configure_vars() {
 
 # Downloaded and checked once. Each build attempt unpacks a fresh copy.
 download_libmetalink() {
-    local tarball="$work_dir/libmetalink-$metalink_ver.tar.xz" sum
+    local tarball sum
+    tarball="$work_dir/libmetalink-$metalink_ver.tar.xz"
     fetch -o "$tarball" "$metalink_url" || fail "Could not download $metalink_url"
     sum="$(sha256 "$tarball")"
     [[ "$sum" == "$metalink_sha256" ]] || fail "Checksum mismatch for libmetalink. Expected $metalink_sha256, got $sum."
@@ -862,8 +893,10 @@ compile_step() {
 }
 
 build_libmetalink() {
-    local tarball="$work_dir/libmetalink-$metalink_ver.tar.xz" dir="$work_dir/libmetalink"
-    local -a vars
+    local tarball dir
+    tarball="$work_dir/libmetalink-$metalink_ver.tar.xz"
+    dir="$work_dir/libmetalink"
+    local -a vars=()
 
     mkdir -p "$dir"
     tar -xJf "$tarball" -C "$dir" --strip-components 1 || fail "Failed to extract $tarball"
@@ -882,8 +915,9 @@ build_libmetalink() {
 }
 
 build_wget() {
-    local pc_path="$deps_dir/lib/pkgconfig:$pkg_config_path" metalink_cflags metalink_libs
-    local -a vars args
+    local pc_path metalink_cflags metalink_libs
+    pc_path="$deps_dir/lib/pkgconfig:$pkg_config_path"
+    local -a vars=() args=()
 
     mapfile -t vars < <(configure_vars)
     args=(
@@ -930,7 +964,8 @@ build_wget() {
 # from /usr/local or similar.
 verify_binary() {
     local out flat feature outside runpath lib
-    local -a expected=("+https" "+ssl/$ssl_backend" "+ipv6" "+iri" "+psl" "+cares" "+large-file" "+digest")
+    local -a expected=()
+    expected=("+https" "+ssl/$ssl_backend" "+ipv6" "+iri" "+psl" "+cares" "+large-file" "+digest")
     [[ "$use_metalink" == true ]] && expected+=("+metalink")
     [[ "$use_nls" == true ]] && expected+=("+nls")
 
@@ -1001,21 +1036,28 @@ run_test_suite() {
 # Install and uninstall
 # ---------------------------------------------------------------------------
 
-# Manifest entries are only trusted if they sit under the prefix and contain no ".." component
+# Reject shared paths redirected by symlinks, including parent directories.
 safe_entry() {
-    [[ "$1" == "$install_dir/"* && "$1" != *"/../"* && "$1" != *"/.." ]]
+    local parent
+    [[ $1 == "$install_dir/"* && $1 != */../* && $1 != */.. && ! -L $1 ]] || return 1
+    parent=${1%/*}
+    [[ $(realpath -m -- "$parent") == "$parent" ]]
 }
 
 # info_index [--delete] adds wget to, or removes it from, the shared index of info pages
 info_index() {
-    local info="$install_dir/share/info/$prog_name.info"
+    local info
+    info="$install_dir/share/info/$prog_name.info"
     if [[ -f "$info" ]] && command -v install-info >/dev/null; then
         install-info "$@" --info-dir="${info%/*}" "$info" 2>/dev/null || true
     fi
 }
 
 install_wget() {
-    local root="$stage_dir$install_dir" src rel dest mode file stale=0 config_note=""
+    local root src rel dest mode file stale config_note
+    root="$stage_dir$install_dir"
+    stale=0
+    config_note=""
     local -a old_files=()
     local -A new_set=()
 
@@ -1038,11 +1080,13 @@ install_wget() {
                 continue
                 ;;
             etc/wgetrc)
-                # A config file belongs to the admin: never overwrite it, never uninstall it
-                if [[ -e "$dest" ]]; then
+                # Only an unchanged sample installed by this script is removable.
+                if [[ -e "$dest" || -L "$dest" ]]; then
                     config_note="kept your existing $dest"
                 else
                     install -D -m 0644 "$src" "$dest"
+                    sha256sum -- "$dest" > "$work_dir/wgetrc.sha256"
+                    install -D -m 0644 "$work_dir/wgetrc.sha256" "$install_dir/share/wget/wgetrc.sha256"
                     config_note="installed the sample $dest"
                 fi
                 continue
@@ -1076,21 +1120,39 @@ install_wget() {
     [[ -n "$config_note" ]] && item "Config" "$config_note"
     (( stale > 0 )) && item "Cleaned up" "$stale files from the previous install that this one does not provide"
 
-    tmp_manifest="$(mktemp)"
+    tmp_manifest=$(mktemp -- "$work_dir/manifest.XXXXXX")
     printf '%s\n' "${manifest[@]}" >"$tmp_manifest"
     install -D -m 0644 "$tmp_manifest" "$manifest_file"
 }
 
 uninstall_wget() {
-    local file dir="$install_dir/share/$prog_name"
+    local file dir sample digest
+    dir="$install_dir/share/$prog_name"
     local -a files=()
 
-    [[ -f "$manifest_file" ]] || fail "No manifest at $manifest_file. This script did not install wget into $install_dir, so nothing was removed."
+    safe_entry "$manifest_file" || fail "Refusing redirected manifest: $manifest_file"
+    if [[ $install_dir == /usr/local ]]; then
+        remove_legacy_wget
+    fi
+    if [[ ! -f $manifest_file ]]; then
+        log "No Wget manifest at $manifest_file."
+        return 0
+    fi
     check_prefix_access "Removing files from $install_dir needs root."
     mapfile -t files <"$manifest_file"
     step "Uninstall from $install_dir"
 
-    [[ "$dry_run" == true ]] || info_index --delete
+    if [[ $dry_run != true ]]; then
+        info_index --delete
+        sample="$install_dir/etc/wgetrc"
+        digest="$install_dir/share/wget/wgetrc.sha256"
+        if [[ -f $digest ]] && safe_entry "$digest"; then
+            if [[ -f $sample ]] && safe_entry "$sample" && [[ $(sha256sum -- "$sample") == "$(<"$digest")" ]]; then
+                rm -f -- "$sample"
+            fi
+            rm -f -- "$digest"
+        fi
+    fi
     for file in "${files[@]}"; do
         safe_entry "$file" || { warn "Ignoring unexpected manifest entry: $file"; continue; }
         if [[ "$dry_run" == true ]]; then
@@ -1130,7 +1192,8 @@ check_version() {
 # Other copies of wget earlier in PATH (conda, apt) will hide the new one.
 # This looks at the PATH the script was started with, not the cleaned one.
 path_report() {
-    local first path ver target="$install_dir/bin/$prog_name"
+    local first path ver target
+    target="$install_dir/bin/$prog_name"
 
     first="$(PATH="$user_path"; type -P "$prog_name" || true)"
     step "wget in your PATH, in lookup order"
@@ -1158,49 +1221,108 @@ path_report() {
 }
 
 # Versions 1.x of this script installed into /usr/local/programs/wget-VERSION
-# with symlinks and an ld.so.conf.d entry. Point those out, but leave the
-# decision to remove them to the user.
-legacy_notice() {
-    local -a found=()
-    local path
-    for path in /usr/local/programs/wget-* /etc/ld.so.conf.d/custom_wget.conf; do
-        [[ -e "$path" ]] && found+=("$path")
+# with symlinks and an ld.so.conf.d entry.
+remove_legacy_wget() {
+    local base pkg dir entry answer folder link dest name orphan config line changed refresh
+    local -a roots=() links=() destinations=() lines=()
+    base=/usr/local/programs
+
+    pkg="wget"
+    for dir in "$base/$pkg-"*; do
+        [[ -d $dir && ! -L $dir ]] || continue
+        entry="$dir/.gnu-installer"
+        [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
+        if [[ -e $entry || -L $entry ]]; then
+            [[ -f $entry && ! -L $entry && $(head -n 1 -- "$entry") == build-wget.sh ]] || continue
+        fi
+        roots+=("$dir")
     done
-    [[ "${#found[@]}" -eq 0 ]] && return 0
-    step "Leftovers from the old script"
-    warn "Files from the old version of this script are still present:"
-    for path in "${found[@]}"; do
-        warn "    $path"
+    for folder in "/usr/local/bin" "/usr/local/include" "/usr/local/lib/pkgconfig"; do
+        [[ -d $folder ]] || continue
+        while IFS= read -r -d '' link && IFS= read -r -d '' dest; do
+            [[ ${link##*/} == "${dest##*/}" ]] || continue
+            [[ $dest == "$base/"* && $dest != */../* && $dest != */.. ]] || continue
+            name=${dest#"$base/"}
+            name=${name%%/*}
+            orphan="$base/$name"
+            [[ $dest == "$orphan/${link#/usr/local/}" ]] || continue
+            if [[ ! -e $orphan && ! -L $orphan ]]; then
+                if [[ $name == "$pkg-"* && ${name#"$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]]; then
+                    links+=("$link")
+                    destinations+=("$dest")
+                fi
+                continue
+            fi
+            for dir in "${roots[@]}"; do
+                [[ $dest == "$dir/"* ]] || continue
+                links+=("$link")
+                destinations+=("$dest")
+                break
+            done
+        done < <(find -H "$folder" -maxdepth 1 -type l -printf '%p\0%l\0')
     done
-    warn "They are no longer used. To remove them:"
-    warn "    sudo rm -rf ${found[*]} && sudo ldconfig"
+    if (( ${#roots[@]} == 0 && ${#links[@]} == 0 )); then
+        return 0
+    fi
+    printf 'Remove the following release directories and matching links?\n'
+    if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
+    if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
+    if [[ $dry_run == true ]]; then return 0; fi
+    printf 'Type yes to remove, or press Enter to cancel. '
+    if ! read -r answer || [[ $answer != yes && $answer != y ]]; then
+        printf 'Cancelled.\n'
+        exit 0
+    fi
+    check_prefix_access "Removing files from $install_dir needs root."
+    for entry in "${!links[@]}"; do
+        link=${links[entry]}
+        if [[ -L $link && $(readlink -- "$link") == "${destinations[entry]}" ]]; then
+            unlink -- "$link"
+        fi
+    done
+    refresh=false
+    for dir in "${roots[@]}"; do
+        config="/etc/ld.so.conf.d/custom_wget.conf"
+        if [[ -f $config && ! -L $config ]]; then
+            changed=false
+            lines=()
+            while IFS= read -r line || [[ -n $line ]]; do
+                if [[ $line == "$dir/lib" || $line == "$dir/lib64" || $line == "$dir/lib/"* ]]; then
+                    changed=true
+                else
+                    lines+=("$line")
+                fi
+            done < "$config"
+            if [[ $changed == true ]]; then
+                if (( ${#lines[@]} )); then
+                    printf '%s\n' "${lines[@]}" | tee "$config" >/dev/null
+                else
+                    unlink -- "$config"
+                fi
+                refresh=true
+            fi
+        fi
+        rm -rf -- "$dir"
+        printf 'Removed %s\n' "$dir"
+    done
+    if [[ $refresh == true ]]; then ldconfig; fi
 }
 
 cleanup() {
     [[ -n "$tmp_manifest" ]] && rm -f -- "$tmp_manifest"
     [[ -n "$probe_dir" ]] && rm -rf -- "$probe_dir"
-    [[ "$keep_build" == true || -z "$work_dir" ]] && return 0
-    # Leave the directory first, since it may be the one being removed
-    cd / 2>/dev/null || true
-    if [[ "$made_temp_base" == true ]]; then
-        rm -rf -- "$build_base"
-    else
-        rm -rf -- "$work_dir"
-        # A --build-directory that this run created is removed too, but only
-        # if nothing else is in it. One that already existed is left alone.
-        if [[ "$created_build_base" == true ]]; then
-            rmdir -- "$build_base" 2>/dev/null || true
-        fi
-    fi
-    [[ -e "$work_dir" ]] || item "Build files" "removed"
-    return 0
+    [[ $keep_build == true || -z $work_dir ]] && return 0
+    cd / || return 1
+    rm -rf -- "$work_dir"
+    item "Build files" "removed"
 }
 
 # Build with the newest compiler, and when a compile step fails, start over
 # with the next one. A failed configure, or anything else going wrong, stops
 # the run as before: only a compile failure is a reason to change compilers.
 build_with_compilers() {
-    local i last_failure=""
+    local i last_failure
+    last_failure=""
     for (( i = 0; i < ${#cc_paths[@]}; i++ )); do
         use_compiler "$i"
         if ! compiler_works; then
@@ -1241,10 +1363,19 @@ build_with_compilers() {
 }
 
 main() {
-    local current versions i first_ok=false
+    local current versions i first_ok
+    first_ok=false
 
     orig_args=("$@")
     parse_args "$@"
+    if [[ $action == uninstall ]]; then
+        trap - ERR
+        uninstall_wget
+        exit 0
+    fi
+    if [[ -z ${USER_AGENT:-} ]]; then
+        USER_AGENT=$(setsid -w bash -ic "printf '%s' \"\${USER_AGENT:-}\" >&3" 3>&1 </dev/null >/dev/null 2>&1)
+    fi
 
     case "$action" in
         list)
@@ -1254,7 +1385,6 @@ main() {
             exit 0
             ;;
         check)     check_version || exit "$?"; exit 0 ;;
-        uninstall) uninstall_wget; exit 0 ;;
         *)         ;;
     esac
 
@@ -1340,18 +1470,9 @@ main() {
 
     require_commands
 
-    if [[ -z "$build_base" ]]; then
-        build_base="$(mktemp -d "${TMPDIR:-/tmp}/wget-build-script.XXXXXX")"
-        made_temp_base=true
-    else
-        build_base="$(realpath -m -- "$build_base")"
-        [[ -d "$build_base" ]] || created_build_base=true
-        mkdir -p "$build_base"
-    fi
-    work_dir="$build_base/$prog_name-$version-build"
+    mkdir -p -- "$build_base"
+    work_dir=$(mktemp -d -- "$build_base/wget-build-script.XXXXXX")
     src_dir="$work_dir/src" deps_dir="$work_dir/deps" stage_dir="$work_dir/stage"
-    rm -rf -- "$work_dir"
-    mkdir -p "$work_dir"
 
     download_wget
     if [[ "$use_metalink" == true ]]; then download_libmetalink; fi
@@ -1362,11 +1483,10 @@ main() {
     [[ "$run_tests" == true ]] && run_test_suite
     install_wget
     path_report
-    legacy_notice
 
     step "Done"
     item "Result" "${GREEN}wget $version installed${NC}${current:+ (replaced $current)} in ${SECONDS}s"
-    item "Uninstall" "${0##*/} --uninstall -i $install_dir"
+    item "Uninstall" "${0##*/} --remove -i $install_dir"
     if [[ "$keep_build" == true ]]; then
         item "Build files" "kept at $work_dir"
     fi

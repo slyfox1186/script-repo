@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 
+TMPDIR=/tmp
+TMP=/tmp
+TEMP=/tmp
+export TMPDIR TMP TEMP
+
 # Keep these helpers local so a downloaded installer remains standalone.
 set -Ee -o pipefail
 trap 'printf "Build failed at line %s. Build files were retained for inspection.\n" "$LINENO" >&2; exit 1' ERR
@@ -7,17 +12,133 @@ trap 'printf "Build failed at line %s. Build files were retained for inspection.
 gnu_curl() {
     command curl -q --fail --location --show-error --retry 3 --retry-delay 2 \
         --connect-timeout 15 --max-time 600 --proto '=https' --proto-redir '=https' \
-        --user-agent 'Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0' "$@"
+        ${USER_AGENT:+--user-agent "$USER_AGENT"} "$@"
 }
 
-gnu_new_workdir() {
-    local base="${TMPDIR:-/tmp}"
-    [[ "$base" == /* && -d "$base" ]] || { printf 'TMPDIR must be an existing absolute directory.\n' >&2; return 1; }
-    mktemp -d -- "$base/${0##*/}.XXXXXX"
+show_usage() {
+    local heading command value reset
+    heading=''
+    command=''
+    value=''
+    reset=''
+    if [[ -t 1 && -z ${NO_COLOR:-} && ${TERM:-} != dumb ]]; then
+        heading=$'\033[1;36m'
+        command=$'\033[1;32m'
+        value=$'\033[1;33m'
+        reset=$'\033[0m'
+    fi
+
+    cat <<EOF
+${heading}GNU M4 INSTALLER${reset}
+  ${heading}Usage${reset}  ${command}./build-m4.sh${reset} [OPTIONS]
+
+${heading}OPTIONS${reset}
+  ${command}-v, --verbose${reset}      Show detailed build output.
+  ${command}-s, --silent${reset}       Reduce progress messages.
+      ${command}--remove${reset}       Remove installed releases and links after confirmation.
+  ${command}-h, --help${reset}         Show this menu and exit.
+
+${heading}BUILD SETTINGS${reset}
+  ${value}JOBS${reset}     Maximum build jobs (default: available processors).
+  Build files go in a private directory under ${value}/tmp${reset}.
+
+${heading}EXAMPLES${reset}
+  ${command}./build-m4.sh${reset}            Install the latest M4 release.
+  ${command}./build-m4.sh --verbose${reset}  Show build details.
+
+Run as a normal user. The installer uses sudo when needed.
+Install path   ${value}/usr/local/programs/m4-latest${reset}
+EOF
 }
+
+# Only dedicated release directories may be removed as a unit.
+remove_installs() {
+    local base pkg dir entry answer folder link dest name orphan
+    local -a roots=() admin=() links=() destinations=()
+    base=/usr/local/programs
+    while (( $# )); do
+        case $1 in
+            --remove) shift ;;
+            -h|--help) show_usage; return 0 ;;
+            *) printf 'Cannot combine --remove with %s.\n' "$1" >&2; return 2 ;;
+        esac
+    done
+
+    pkg="m4"
+    for dir in "$base/$pkg-"*; do
+        [[ -d $dir && ! -L $dir ]] || continue
+        entry="$dir/.gnu-installer"
+        [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
+        if [[ -e $entry || -L $entry ]]; then
+            [[ -f $entry && ! -L $entry && $(head -n 1 -- "$entry") == build-m4.sh ]] || continue
+        fi
+        roots+=("$dir")
+    done
+    folder=/usr/local/bin
+    if [[ -d $folder ]]; then
+        while IFS= read -r -d '' link && IFS= read -r -d '' dest; do
+            [[ ${link##*/} == "${dest##*/}" ]] || continue
+            [[ $dest == "$base/"* && $dest != */../* && $dest != */.. ]] || continue
+            name=${dest#"$base/"}
+            name=${name%%/*}
+            orphan="$base/$name"
+            [[ $dest == "$orphan/${link#/usr/local/}" ]] || continue
+            if [[ ! -e $orphan && ! -L $orphan ]]; then
+                if [[ $name == "$pkg-"* && ${name#"$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]]; then
+                    links+=("$link")
+                    destinations+=("$dest")
+                fi
+                continue
+            fi
+            for dir in "${roots[@]}"; do
+                [[ $dest == "$dir/"* ]] || continue
+                links+=("$link")
+                destinations+=("$dest")
+                break
+            done
+        done < <(find -H "$folder" -maxdepth 1 -type l -printf '%p\0%l\0')
+    fi
+    if (( ${#roots[@]} == 0 && ${#links[@]} == 0 )); then
+        printf 'No matching installation found.\n'
+        return 0
+    fi
+    printf 'Remove the following release directories and matching links?\n'
+    if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
+    if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
+    printf 'Type yes to remove, or press Enter to cancel. '
+    if ! read -r answer || [[ $answer != yes && $answer != y ]]; then
+        printf 'Cancelled.\n'
+        return 0
+    fi
+    if (( EUID != 0 )); then admin=(sudo); fi
+    for entry in "${!links[@]}"; do
+        link=${links[entry]}
+        if [[ -L $link && $(readlink -- "$link") == "${destinations[entry]}" ]]; then
+            "${admin[@]}" unlink -- "$link"
+        fi
+    done
+    for dir in "${roots[@]}"; do
+        "${admin[@]}" rm -rf -- "$dir"
+        printf 'Removed %s\n' "$dir"
+    done
+}
+
+for option in "$@"; do
+    case $option in
+        --remove) trap - ERR; remove_installs "$@"; exit 0 ;;
+    esac
+done
+
+case ${1:-} in
+    -h|--help) show_usage; exit 0 ;;
+esac
 
 gnu_jobs="${JOBS:-$(nproc)}"
 [[ "$gnu_jobs" =~ ^[1-9][0-9]*$ ]] || { printf 'JOBS must be a positive integer.\n' >&2; exit 1; }
+
+if [[ -z ${USER_AGENT:-} ]]; then
+    USER_AGENT=$(setsid -w bash -ic "printf '%s' \"\${USER_AGENT:-}\" >&3" 3>&1 </dev/null >/dev/null 2>&1)
+fi
 
 ##  Github Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-m4.sh
 ##  Purpose: build gnu m4
@@ -28,16 +149,16 @@ gnu_jobs="${JOBS:-$(nproc)}"
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
 NC='\033[0m'
 
 # Variables
+verbose=false
+silent=false
 script_ver="2.0"
 archive_dir="m4-latest"
 archive_url="https://ftp.gnu.org/gnu/m4/m4-latest.tar.xz"
 archive_ext="${archive_url##*.}"
 archive_name="$archive_dir.tar.$archive_ext"
-cwd="$PWD/m4-build-script"
 install_dir="/usr/local/programs/m4-latest"
 
 # Functions
@@ -71,15 +192,16 @@ cleanup() {
 }
 
 install_dependencies() {
+    local pkg
+    local -a pkgs=() missing_pkgs=()
     log "Installing dependencies..."
-    local pkgs=(
+    pkgs=(
             autoconf autoconf-archive autogen automake binutils bison build-essential bzip2
             ccache curl libc6-dev libpth-dev libtool libtool-bin lzip lzma-dev m4 nasm texinfo zlib1g-dev yasm
         )
-    local missing_pkgs=()
 
     for pkg in "${pkgs[@]}"; do
-        if ! dpkg -s "$pkg"; then
+        if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
             missing_pkgs+=("$pkg")
         fi
     done
@@ -90,19 +212,9 @@ install_dependencies() {
     fi
 }
 
-show_usage() {
-    echo "Usage: $0 [OPTIONS]"
-    echo "Build GNU m4 from source."
-    echo
-    echo "Options:"
-    echo "  -h, --help       Show this help message and exit"
-    echo "  -v, --verbose    Enable verbose output"
-    echo "  -s, --silent     Run silently (no output)"
-}
-
 # Check if running as root
 if [ "$EUID" -eq 0 ]; then
-    fail "You must run this script without root or with sudo."
+    fail "You must run this script without root or sudo."
 fi
 
 # Parse command-line options
@@ -154,8 +266,9 @@ install_dependencies
 if [ "$verbose" = true ]; then
     log "Creating working directory..."
 fi
-cwd=$(gnu_new_workdir)
-mkdir -p "$cwd"
+cwd=$(mktemp -d -- "/tmp/${0##*/}.XXXXXX")
+CCACHE_TEMPDIR="$cwd/ccache-tmp"
+export CCACHE_TEMPDIR
 
 # Download archive
 if [ ! -f "$cwd/$archive_name" ]; then
@@ -178,27 +291,22 @@ tar -xf "$cwd/$archive_name" -C "$cwd/$archive_dir" --strip-components 1 || fail
 
 # Build and install
 cd "$cwd/$archive_dir/build" || fail "Failed to change directory to $cwd/$archive_dir/build"
-if [ "$verbose" = true ]; then
+if [[ $verbose == true ]]; then
     log "Building m4..."
-    ../configure --prefix="$install_dir" \
-                 --disable-nls \
-                 --disable-gcc-warnings \
-                 --enable-c++ \
-                 --enable-threads=posix \
-                 --with-dmalloc
-    make "-j$gnu_jobs" || fail "Failed to build m4"
-    log "Installing m4..."
-    sudo make install || fail "Failed to install m4"
-else
-    ../configure --prefix="$install_dir" \
-                 --disable-nls \
-                 --disable-gcc-warnings \
-                 --enable-c++ \
-                 --enable-threads=posix \
-                 --with-dmalloc
-    make "-j$gnu_jobs" || fail "Failed to build m4"
-    sudo make install || fail "Failed to install m4"
 fi
+../configure --prefix="$install_dir" \
+             --disable-nls \
+             --disable-gcc-warnings \
+             --enable-c++ \
+             --enable-threads=posix \
+             --with-dmalloc
+make "-j$gnu_jobs" || fail "Failed to build m4"
+if [[ $verbose == true ]]; then
+    log "Installing m4..."
+fi
+sudo make install || fail "Failed to install m4"
+printf '%s\n' 'build-m4.sh' > "$cwd/installer-record"
+sudo install -m 0644 "$cwd/installer-record" "$install_dir/.gnu-installer"
 
 # Create symlinks
 if [ "$verbose" = true ]; then
@@ -206,9 +314,9 @@ if [ "$verbose" = true ]; then
 fi
 for file in "$install_dir"/bin/*; do
     [[ -e "$file" || -L "$file" ]] || continue
-    filename=$(basename "$file")
-    linkname=$filename
-    sudo ln -sf "$file" "/usr/local/bin/$linkname" || warn "Failed to create symlink for $filename"
+    target="/usr/local/bin/${file##*/}"
+    [[ ! -e $target || -L $target ]] || fail "Refusing to replace $target."
+    sudo ln -sfnT -- "$file" "$target" || fail "Could not link $target."
 done
 
 # Cleanup if requested

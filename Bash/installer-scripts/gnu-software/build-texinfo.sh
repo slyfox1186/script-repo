@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 
+TMPDIR=/tmp
+TMP=/tmp
+TEMP=/tmp
+export TMPDIR TMP TEMP
+
 # Keep these helpers local so a downloaded installer remains standalone.
 set -Eeo pipefail
 trap 'printf "Build failed at line %s. Build files were retained for inspection.\n" "$LINENO" >&2; exit 1' ERR
@@ -7,17 +12,122 @@ trap 'printf "Build failed at line %s. Build files were retained for inspection.
 gnu_curl() {
     command curl -q --fail --location --show-error --retry 3 --retry-delay 2 \
         --connect-timeout 15 --max-time 600 --proto '=https' --proto-redir '=https' \
-        --user-agent 'Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0' "$@"
+        ${USER_AGENT:+--user-agent "$USER_AGENT"} "$@"
 }
 
-gnu_new_workdir() {
-    local base="${TMPDIR:-/tmp}"
-    [[ "$base" == /* && -d "$base" ]] || { printf 'TMPDIR must be an existing absolute directory.\n' >&2; return 1; }
-    mktemp -d -- "$base/${0##*/}.XXXXXX"
+usage() {
+    local heading command value reset
+    heading=''
+    command=''
+    value=''
+    reset=''
+    if [[ -t 1 && -z ${NO_COLOR:-} && ${TERM:-} != dumb ]]; then
+        heading=$'\033[1;36m'
+        command=$'\033[1;32m'
+        value=$'\033[1;33m'
+        reset=$'\033[0m'
+    fi
+
+    cat <<EOF
+${heading}GNU TEXINFO INSTALLER${reset}
+  ${heading}Usage${reset}  ${command}./build-texinfo.sh${reset} [OPTIONS]
+
+${heading}OPTIONS${reset}
+  ${command}-d${reset}                 Disable dmalloc support.
+  ${command}-s${reset}                 Request shared libraries.
+      ${command}--remove${reset}       Remove installed releases and links after confirmation.
+  ${command}-h, --help${reset}         Show this menu and exit.
+
+${heading}BUILD SETTINGS${reset}
+  ${value}JOBS${reset}     Maximum build jobs (default: available processors).
+  Build files go in a private directory under ${value}/tmp${reset}.
+
+${heading}EXAMPLES${reset}
+  ${command}./build-texinfo.sh${reset}     Install texinfo-7.3.
+  ${command}./build-texinfo.sh -d${reset}  Build without dmalloc.
+
+Run as a normal user. The installer uses sudo when needed.
+Install path   ${value}/usr/local/programs/texinfo-7.3${reset}
+EOF
 }
 
-gnu_jobs="${JOBS:-$(nproc)}"
-[[ "$gnu_jobs" =~ ^[1-9][0-9]*$ ]] || { printf 'JOBS must be a positive integer.\n' >&2; exit 1; }
+# Only dedicated release directories may be removed as a unit.
+remove_installs() {
+    local base pkg dir entry answer folder link dest name orphan
+    local -a roots=() admin=() links=() destinations=()
+    base=/usr/local/programs
+    while (( $# )); do
+        case $1 in
+            --remove) shift ;;
+            -h|--help) usage; return 0 ;;
+            *) printf 'Cannot combine --remove with %s.\n' "$1" >&2; return 2 ;;
+        esac
+    done
+
+    pkg="texinfo"
+    for dir in "$base/$pkg-"*; do
+        [[ -d $dir && ! -L $dir ]] || continue
+        entry="$dir/.gnu-installer"
+        [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
+        if [[ -e $entry || -L $entry ]]; then
+            [[ -f $entry && ! -L $entry && $(head -n 1 -- "$entry") == build-texinfo.sh ]] || continue
+        fi
+        roots+=("$dir")
+    done
+    folder=/usr/local/bin
+    if [[ -d $folder ]]; then
+        while IFS= read -r -d '' link && IFS= read -r -d '' dest; do
+            [[ ${link##*/} == "${dest##*/}" ]] || continue
+            [[ $dest == "$base/"* && $dest != */../* && $dest != */.. ]] || continue
+            name=${dest#"$base/"}
+            name=${name%%/*}
+            orphan="$base/$name"
+            [[ $dest == "$orphan/${link#/usr/local/}" ]] || continue
+            if [[ ! -e $orphan && ! -L $orphan ]]; then
+                if [[ $name == "$pkg-"* && ${name#"$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]]; then
+                    links+=("$link")
+                    destinations+=("$dest")
+                fi
+                continue
+            fi
+            for dir in "${roots[@]}"; do
+                [[ $dest == "$dir/"* ]] || continue
+                links+=("$link")
+                destinations+=("$dest")
+                break
+            done
+        done < <(find -H "$folder" -maxdepth 1 -type l -printf '%p\0%l\0')
+    fi
+    if (( ${#roots[@]} == 0 && ${#links[@]} == 0 )); then
+        printf 'No matching installation found.\n'
+        return 0
+    fi
+    printf 'Remove the following release directories and matching links?\n'
+    if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
+    if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
+    printf 'Type yes to remove, or press Enter to cancel. '
+    if ! read -r answer || [[ $answer != yes && $answer != y ]]; then
+        printf 'Cancelled.\n'
+        return 0
+    fi
+    if (( EUID != 0 )); then admin=(sudo); fi
+    for entry in "${!links[@]}"; do
+        link=${links[entry]}
+        if [[ -L $link && $(readlink -- "$link") == "${destinations[entry]}" ]]; then
+            "${admin[@]}" unlink -- "$link"
+        fi
+    done
+    for dir in "${roots[@]}"; do
+        "${admin[@]}" rm -rf -- "$dir"
+        printf 'Removed %s\n' "$dir"
+    done
+}
+
+for option in "$@"; do
+    case $option in
+        --remove) trap - ERR; remove_installs "$@"; exit 0 ;;
+    esac
+done
 
 ##  Github Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-texinfo.sh
 ##  Purpose: build gnu texinfo
@@ -27,7 +137,6 @@ gnu_jobs="${JOBS:-$(nproc)}"
 # Set color variables
 RED='\033[0;31m'
 GREEN='\033[0;32m'
-YELLOW='\033[0;33m'
 NC='\033[0m'
 
 # Set variables
@@ -35,16 +144,11 @@ script_ver="1.3"
 archive_dir="texinfo-7.3"
 archive_url="https://ftp.gnu.org/gnu/texinfo/$archive_dir.tar.xz"
 archive_name="$archive_dir.tar.${archive_url##*.}"
-cwd="$PWD/texinfo-build-script"
 install_dir="/usr/local/programs/$archive_dir"
 
 # Create logging functions
 log() {
     echo -e "${GREEN}[INFO] $1${NC}"
-}
-
-warn() {
-    echo -e "${YELLOW}[WARNING] $1${NC}"
 }
 
 fail() {
@@ -113,10 +217,11 @@ cleanup() {
 
 # Install required apt packages
 install_dependencies() {
+    local pkg
+    local -a pkgs=() missing_pkgs=()
     pkgs=(autoconf automake curl build-essential libtool libtool-bin m4 tar xz-utils)
-    missing_pkgs=()
     for pkg in "${pkgs[@]}"; do
-        if ! dpkg -s "$pkg" &> /dev/null; then
+        if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
             missing_pkgs+=("$pkg")
         fi
     done
@@ -146,7 +251,8 @@ build_program() {
     set_compiler_flags
     set_path_variables
 
-    mkdir -p build && cd build || fail "Failed to change directory to: build"
+    mkdir -p build
+    cd build || fail "Failed to change directory to: build"
     ../configure --prefix="$install_dir" \
                  --disable-nls \
                  --enable-perl-xs \
@@ -157,14 +263,38 @@ build_program() {
     if ! sudo make install; then
         fail "Failed to execute: sudo make install. Line: ${LINENO}"
     fi
+    printf '%s\n' 'build-texinfo.sh' > "$cwd/installer-record"
+    sudo install -m 0644 "$cwd/installer-record" "$install_dir/.gnu-installer"
 }
 
 # Create soft links
 create_soft_links() {
-    for file in "$install_dir"/bin/*; do
-        [[ -e "$file" || -L "$file" ]] || continue
-        sudo mkdir -p /usr/local/bin/
-        sudo ln -sfn -- "$file" /usr/local/bin/
+    local prefix file relative target old prior
+    local -a updates=()
+    prefix=$1
+
+    # Check the entire release before switching the first link.
+    for file in "$prefix"/bin/*; do
+        [[ -e $file || -L $file ]] || continue
+        relative=${file#"$prefix"/}
+        target="/usr/local/$relative"
+        if [[ -L $target ]]; then
+            old=$(readlink -- "$target")
+            [[ $old != "$file" ]] || continue
+            prior=${old%/"$relative"}
+            [[ $old == "$prior/$relative" && ${prior%-*} == "${prefix%-*}" &&
+               ${prior##*-} =~ ^(v?[0-9]+(\.[0-9]+)*|latest)$ ]] \
+                || fail "Unrelated link at $target points to $old."
+        elif [[ -e $target ]]; then
+            fail "Refusing to replace $target."
+        fi
+        updates+=("$relative")
+    done
+
+    for relative in "${updates[@]}"; do
+        target="/usr/local/$relative"
+        [[ -d ${target%/*} ]] || sudo mkdir -p -- "${target%/*}"
+        sudo ln -sfnT -- "$prefix/$relative" "$target"
     done
 }
 
@@ -174,26 +304,25 @@ main() {
     display_info
     install_dependencies
 
-    cwd=$(gnu_new_workdir)
+    cwd=$(mktemp -d -- "/tmp/${0##*/}.XXXXXX")
+    CCACHE_TEMPDIR="$cwd/ccache-tmp"
+    export CCACHE_TEMPDIR
 
     mkdir -p "$cwd/$archive_dir"
     download_archive
     extract_archive
     build_program
-    create_soft_links
+    create_soft_links "$install_dir"
     cleanup
     exit_fn
 }
 
 # Parse command line arguments
-while getopts ":hds" opt; do
+while getopts ":hds-:" opt; do
     case "$opt" in
-        h) echo "Usage: $0 [OPTIONS]"
-           echo "  -h      Show this help message and exit"
-           echo "  -d      Disable building with dmalloc"
-           echo "  -s      Enable building shared libraries"
-           exit 0
-           ;;
+        -) [[ $OPTARG == help ]] || { printf 'Unknown option: --%s\n' "$OPTARG" >&2; exit 2; }
+           usage; exit 0 ;;
+        h) usage; exit 0 ;;
         d) dmalloc_opt="--without-dmalloc" ;;
         s) shared_opt="--enable-shared" ;;
         \?) echo "Invalid option: -$OPTARG" >&2
@@ -201,5 +330,13 @@ while getopts ":hds" opt; do
             ;;
     esac
 done
+(( OPTIND > $# )) || { printf 'Unexpected argument: %s\n' "${!OPTIND}" >&2; exit 2; }
+
+gnu_jobs="${JOBS:-$(nproc)}"
+[[ "$gnu_jobs" =~ ^[1-9][0-9]*$ ]] || { printf 'JOBS must be a positive integer.\n' >&2; exit 1; }
+
+if [[ -z ${USER_AGENT:-} ]]; then
+    USER_AGENT=$(setsid -w bash -ic "printf '%s' \"\${USER_AGENT:-}\" >&3" 3>&1 </dev/null >/dev/null 2>&1)
+fi
 
 main "$@"

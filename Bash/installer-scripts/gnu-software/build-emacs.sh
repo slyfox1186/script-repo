@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 
+TMPDIR=/tmp
+TMP=/tmp
+TEMP=/tmp
+export TMPDIR TMP TEMP
+
 # Keep these helpers local so a downloaded installer remains standalone.
 set -Ee -o pipefail
 trap 'printf "Build failed at line %s. Build files were retained for inspection.\n" "$LINENO" >&2; exit 1' ERR
@@ -7,17 +12,161 @@ trap 'printf "Build failed at line %s. Build files were retained for inspection.
 gnu_curl() {
     command curl -q --fail --location --show-error --retry 3 --retry-delay 2 \
         --connect-timeout 15 --max-time 600 --proto '=https' --proto-redir '=https' \
-        --user-agent 'Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0' "$@"
+        ${USER_AGENT:+--user-agent "$USER_AGENT"} "$@"
 }
 
-gnu_new_workdir() {
-    local base="${TMPDIR:-/tmp}"
-    [[ "$base" == /* && -d "$base" ]] || { printf 'TMPDIR must be an existing absolute directory.\n' >&2; return 1; }
-    mktemp -d -- "$base/${0##*/}.XXXXXX"
+usage() {
+    local heading command value reset
+    heading=''
+    command=''
+    value=''
+    reset=''
+    if [[ -t 1 && -z ${NO_COLOR:-} && ${TERM:-} != dumb ]]; then
+        heading=$'\033[1;36m'
+        command=$'\033[1;32m'
+        value=$'\033[1;33m'
+        reset=$'\033[0m'
+    fi
+
+    cat <<EOF
+${heading}GNU EMACS INSTALLER${reset}
+  ${heading}Usage${reset}  ${command}./build-emacs.sh${reset} [OPTIONS]
+
+${heading}OPTIONS${reset}
+  ${command}-v${reset} ${value}VERSION${reset}         Choose an Emacs release.
+  ${command}-p${reset} ${value}DIR${reset}             Set an absolute installation path.
+  ${command}-V${reset}                 Show debug messages.
+      ${command}--remove${reset}       Remove installs and links. Use -p for a custom path.
+  ${command}-h, --help${reset}         Show this menu and exit.
+
+${heading}BUILD SETTINGS${reset}
+  ${value}JOBS${reset}     Maximum build jobs (default: available processors).
+  Build files go in a private directory under ${value}/tmp${reset}.
+
+${heading}EXAMPLES${reset}
+  ${command}./build-emacs.sh${reset}                Install Emacs 29.1.
+  ${command}./build-emacs.sh -p /opt/emacs${reset}  Use a custom prefix.
+
+Run as a normal user. The installer uses sudo when needed.
+Default install path   ${value}/usr/local/programs/emacs-VERSION${reset}
+EOF
 }
 
-gnu_jobs="${JOBS:-$(nproc)}"
-[[ "$gnu_jobs" =~ ^[1-9][0-9]*$ ]] || { printf 'JOBS must be a positive integer.\n' >&2; exit 1; }
+# Only dedicated release directories may be removed as a unit.
+remove_installs() {
+    local base pkg dir entry answer version custom folder link dest file parent orphan
+    local -a files=() roots=() admin=() links=() destinations=()
+    base=/usr/local/programs
+    version=""
+    custom=""
+    while (( $# )); do
+        case $1 in
+            --remove) shift ;;
+            -h|--help) usage; return 0 ;;
+            -v)
+                [[ ${2:-} =~ ^[0-9]+(\.[0-9]+)+$ ]] || { printf 'Invalid release number.\n' >&2; return 2; }
+                version=$2
+                shift 2 ;;
+            -p)
+                [[ ${2:-} == /* && $2 != / ]] || { printf 'Use an absolute prefix other than /.\n' >&2; return 2; }
+                [[ -z $custom ]] || { printf 'Specify -p once.\n' >&2; return 2; }
+                custom=$(realpath -m -- "$2")
+                [[ $custom != / ]] || return 2
+                shift 2 ;;
+            *) printf 'Cannot combine --remove with %s.\n' "$1" >&2; return 2 ;;
+        esac
+    done
+
+    pkg="emacs"
+    for dir in "${custom:-$base/emacs-}"*; do
+        [[ -d $dir && ! -L $dir ]] || continue
+        entry="$dir/.gnu-installer"
+        if [[ -n $custom ]]; then
+            [[ $dir == "$custom" && -f $entry && ! -L $entry ]] || continue
+        else
+            [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
+            [[ -z $version || $dir == "$base/$pkg-$version" ]] || continue
+        fi
+        if [[ -e $entry || -L $entry ]]; then
+            [[ -f $entry && ! -L $entry && $(head -n 1 -- "$entry") == build-emacs.sh ]] || continue
+        fi
+        roots+=("$dir")
+    done
+    if [[ -n $custom && ${#roots[@]} -eq 0 ]]; then
+        printf 'No matching Emacs inventory in %s. Nothing removed.\n' "$custom"
+        return 0
+    fi
+    if [[ -n $custom ]]; then
+        while IFS= read -r file; do
+            [[ $file == build-emacs.sh || $file == share/info/dir ]] && continue
+            [[ -n $file && $file != /* && /$file/ != */../* ]] ||
+                { printf 'Invalid inventory entry: %s\n' "$file" >&2; return 1; }
+            parent=$(dirname -- "$custom/$file")
+            [[ $(realpath -m -- "$parent") == "$parent" ]] ||
+                { printf 'Refusing a redirected inventory path: %s\n' "$parent" >&2; return 1; }
+            files+=("$file")
+        done < "$custom/.gnu-installer"
+    fi
+    folder=/usr/local/bin
+    if [[ -d $folder ]]; then
+        while IFS= read -r -d '' link && IFS= read -r -d '' dest; do
+            [[ ${link##*/} == "${dest##*/}" ]] || continue
+            if [[ -z $custom && $dest == "$base/emacs-"*"/bin/${link##*/}" ]]; then
+                orphan=${dest%/bin/*}
+                if [[ ! -e $orphan && ! -L $orphan && ${orphan#"$base/emacs-"} =~ ^[0-9]+(\.[0-9]+)+$ &&
+                      ( -z $version || $orphan == "$base/emacs-$version" ) ]]; then
+                    links+=("$link")
+                    destinations+=("$dest")
+                fi
+            fi
+            for dir in "${roots[@]}"; do
+                [[ $dest == "$dir/bin/${link##*/}" ]] || continue
+                if [[ -n $custom ]]; then
+                    grep -Fxq -- "${dest#"$custom"/}" "$custom/.gnu-installer" || continue
+                fi
+                links+=("$link")
+                destinations+=("$dest")
+                break
+            done
+        done < <(find -H "$folder" -maxdepth 1 -type l -printf '%p\0%l\0')
+    fi
+    if (( ${#roots[@]} == 0 && ${#links[@]} == 0 )); then
+        printf 'No matching installation found.\n'
+        return 0
+    fi
+    printf 'Remove these installations and their links?\n'
+    if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
+    if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
+    printf 'Type yes to remove, or press Enter to cancel. '
+    if ! read -r answer || [[ $answer != yes && $answer != y ]]; then
+        printf 'Cancelled.\n'
+        return 0
+    fi
+    if (( EUID != 0 )); then admin=(sudo); fi
+    for entry in "${!links[@]}"; do
+        link=${links[entry]}
+        if [[ -L $link && $(readlink -- "$link") == "${destinations[entry]}" ]]; then
+            "${admin[@]}" unlink -- "$link"
+        fi
+    done
+    for dir in "${roots[@]}"; do
+        if [[ -n $custom ]]; then
+            for file in "${files[@]}"; do
+                "${admin[@]}" rm -f -- "$custom/$file"
+            done
+            "${admin[@]}" unlink -- "$custom/.gnu-installer"
+        else
+            "${admin[@]}" rm -rf -- "$dir"
+        fi
+        printf 'Removed %s\n' "$dir"
+    done
+}
+
+for option in "$@"; do
+    case $option in
+        --remove) trap - ERR; remove_installs "$@"; exit 0 ;;
+    esac
+done
 
 ##  GitHub Script: https://github.com/slyfox1186/script-repo/edit/main/Bash/installer-scripts/gnu-software/build-emacs
 ##  Purpose: Build GNU Emacs from source
@@ -34,11 +183,6 @@ NC='\033[0m'
 # Variables
 PROGRAM="emacs"
 VERSION="29.1"
-ARCHIVE_DIR="${PROGRAM}-${VERSION}"
-ARCHIVE_URL="https://ftp.gnu.org/gnu/${PROGRAM}/${ARCHIVE_DIR}.tar.xz"
-ARCHIVE_EXT="${ARCHIVE_URL##*.}"
-ARCHIVE_NAME="${ARCHIVE_DIR}.tar.${ARCHIVE_EXT}"
-CWD="${PWD}/${PROGRAM}-build-script"
 INSTALL_DIR=""
 LOG_FILE=/dev/null
 VERBOSE=0
@@ -62,25 +206,20 @@ debug() {
     fi
 }
 
-usage() {
-    echo -e "${GREEN}Usage:${NC} $0 [OPTIONS]"
-    echo " -v    Specify ${PROGRAM} version (default: ${VERSION})"
-    echo " -p    Specify installation prefix (default: ${INSTALL_DIR:-/usr/local/programs/$PROGRAM-$VERSION})"
-    echo " -V    Enable verbose logging"
-    echo " -h    Display this help message"
-}
-
 parse_arguments() {
-    while getopts ":v:p:Vh" opt; do
+    while getopts ":v:p:Vh-:" opt; do
         case $opt in
             v) VERSION="$OPTARG" ;;
             p) INSTALL_DIR="$OPTARG" ;;
             V) VERBOSE=1 ;;
+            -) [[ $OPTARG == help ]] || { printf 'Unknown option: --%s\n' "$OPTARG" >&2; exit 2; }
+               usage; exit 0 ;;
             h) usage; exit 0 ;;
             \?) fail "Invalid option: $OPTARG" ;;
             :) fail "Option -$OPTARG requires an argument." ;;
         esac
     done
+    (( OPTIND > $# )) || { printf 'Unexpected argument: %s\n' "${!OPTIND}" >&2; exit 2; }
 }
 
 set_env_vars() {
@@ -108,13 +247,12 @@ check_dependencies() {
         fail "Unsupported package manager. Please install the required dependencies manually."
     fi
 
-    local pkgs=(
+    local -a pkgs=() missing_pkgs=()
+    pkgs=(
         autoconf autoconf-archive autogen automake binutils build-essential ccache
         curl git guile-3.0-dev libdmalloc-dev libdmalloc5 libmpfr-dev libreadline-dev
         libtool libtool-bin libgif-dev lzip m4 nasm ninja-build texinfo zlib1g-dev yasm
     )
-
-    local missing_pkgs=()
     for pkg in "${pkgs[@]}"; do
         if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
             missing_pkgs+=("$pkg")
@@ -148,10 +286,13 @@ build_emacs() {
         fail "You must run this script without root or sudo."
     fi
 
-    CWD=$(gnu_new_workdir)
+    CWD=$(mktemp -d -- "/tmp/${0##*/}.XXXXXX")
+    CCACHE_TEMPDIR="$CWD/ccache-tmp"
+    export CCACHE_TEMPDIR
 
-    mkdir -p "$CWD"
-
+    debug "Build directory: $CWD"
+    debug "Install prefix: $INSTALL_DIR"
+    debug "Build jobs: $gnu_jobs"
     set_env_vars
     check_dependencies
 
@@ -166,39 +307,69 @@ build_emacs() {
         fail "Failed to extract: $CWD/$ARCHIVE_NAME"
     fi
 
-    cd "$CWD/$ARCHIVE_DIR" || exit 1
-    sed -i 's/-DPROFILING=1 -pg/-DPROFILING=0 -pg/g' configure.ac
-
-    cd build || exit 1
+    cd "$CWD/$ARCHIVE_DIR/build" || exit 1
     ../configure --prefix="$INSTALL_DIR"
 
     if ! make "-j$gnu_jobs"; then
         fail "Failed to execute: make -j$gnu_jobs. Line: $LINENO"
     fi
 
-    if ! sudo make install; then
-        fail "Failed to execute: sudo make install. Line: $LINENO"
+    # A custom prefix can be shared. Track the exact files from a staged install.
+    local stage
+    stage="$CWD/stage$INSTALL_DIR"
+    make install DESTDIR="$CWD/stage"
+    [[ -d $stage/bin ]] || fail "Missing staged Emacs binaries."
+    # The Info index belongs to all applications sharing this prefix.
+    rm -f -- "$stage/share/info/dir"
+    if [[ -e $INSTALL_DIR/.gnu-installer || -L $INSTALL_DIR/.gnu-installer ]]; then
+        [[ -f $INSTALL_DIR/.gnu-installer && ! -L $INSTALL_DIR/.gnu-installer &&
+           $(head -n 1 "$INSTALL_DIR/.gnu-installer") == build-emacs.sh ]] ||
+            fail "Unrelated installation record in $INSTALL_DIR."
+        tail -n +2 "$INSTALL_DIR/.gnu-installer" > "$CWD/old-files"
+    else
+        : > "$CWD/old-files"
     fi
+    find "$stage" \( -type f -o -type l \) -printf '%P\n' > "$CWD/new-files"
+    sudo mkdir -p -- "$INSTALL_DIR"
+    sudo cp -dR -- "$stage/." "$INSTALL_DIR/"
+    {
+        printf '%s\n' build-emacs.sh
+        sort -u "$CWD/old-files" "$CWD/new-files"
+    } > "$CWD/installer-record"
+    sudo install -m 0644 "$CWD/installer-record" "$INSTALL_DIR/.gnu-installer"
 
     log "$PROGRAM $VERSION has been installed to $INSTALL_DIR"
 }
 
 link_binaries() {
+    local file target
     log "Linking $PROGRAM binaries to /usr/local/bin..."
-    for file in "${INSTALL_DIR}/bin/"*; do
+    for file in "$CWD/stage$INSTALL_DIR/bin/"*; do
+        file="$INSTALL_DIR/bin/${file##*/}"
         [[ -e "$file" || -L "$file" ]] || continue
-        local binary="${file##*/}"
-        sudo ln -sf "$file" "/usr/local/bin/$binary"
+        target="/usr/local/bin/${file##*/}"
+        [[ $file != "$target" ]] || continue
+        [[ ! -e $target || -L $target ]] || fail "Refusing to replace $target."
+        sudo ln -sfnT -- "$file" "$target"
     done
 }
 
 parse_arguments "$@"
 [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+)+$ ]] || fail "Invalid Emacs version: $VERSION"
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/programs/$PROGRAM-$VERSION}"
-[[ "$INSTALL_DIR" == /* && "$INSTALL_DIR" != / ]] || fail "Prefix must be an absolute directory other than /."
+[[ $INSTALL_DIR == /* ]] || fail "Prefix must be an absolute path."
+INSTALL_DIR=$(realpath -m -- "$INSTALL_DIR")
+[[ "$INSTALL_DIR" != / ]] || fail "Prefix must be an absolute directory other than /."
 ARCHIVE_DIR="$PROGRAM-$VERSION"
 ARCHIVE_URL="https://ftp.gnu.org/gnu/$PROGRAM/$ARCHIVE_DIR.tar.xz"
 ARCHIVE_NAME="$ARCHIVE_DIR.tar.xz"
+gnu_jobs="${JOBS:-$(nproc)}"
+[[ "$gnu_jobs" =~ ^[1-9][0-9]*$ ]] || { printf 'JOBS must be a positive integer.\n' >&2; exit 1; }
+
+if [[ -z ${USER_AGENT:-} ]]; then
+    USER_AGENT=$(setsid -w bash -ic "printf '%s' \"\${USER_AGENT:-}\" >&3" 3>&1 </dev/null >/dev/null 2>&1)
+fi
+
 build_emacs
 link_binaries
 

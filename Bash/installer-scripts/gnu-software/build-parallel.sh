@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+
+TMPDIR=/tmp
+TMP=/tmp
+TEMP=/tmp
+export TMPDIR TMP TEMP
+
 # Install a dated GNU Parallel release and select it in /usr/local/bin.
 set -Eeuo pipefail
 
@@ -27,18 +33,18 @@ usage() {
 
     cat <<EOF
 ${heading}GNU PARALLEL INSTALLER${reset}
-  ${heading}Usage${reset}  ${command}./build-parallel.sh${reset} [--latest | --version ${value}YYYYMMDD${reset}] [--force]
-  If the release is installed, the script checks and repairs its links.
+  ${heading}Usage${reset}  ${command}./build-parallel.sh${reset} [--version ${value}YYYYMMDD${reset}] [--force | --remove]
+  A normal run repairs links if the selected release is installed.
 
 ${heading}OPTIONS${reset}
-  ${command}-l, --latest${reset}            Select the newest release (default).
   ${command}-v, --version${reset} ${value}YYYYMMDD${reset}  Install or switch to a dated release.
       ${command}--force${reset}             Rebuild even if already installed.
+      ${command}--remove${reset}            Remove all releases or select one by date.
   ${command}-h, --help${reset}              Show this menu and exit.
 
 ${heading}BUILD SETTINGS${reset}
   ${value}JOBS${reset}     Maximum make jobs (default: available processors).
-  ${value}TMPDIR${reset}   Existing absolute directory for builds (default: /tmp).
+  Build files go in a private directory under ${value}/tmp${reset}.
 
 ${heading}EXAMPLES${reset}
   ${command}./build-parallel.sh${reset}                     Use the newest release.
@@ -50,6 +56,91 @@ ${value}$INSTALL_ROOT/parallel-YYYYMMDD${reset} and update command and manual li
 If a build or install fails, the installer prints the saved log path.
 EOF
 }
+
+# Only dedicated release directories may be removed as a unit.
+remove_installs() {
+    local base pkg dir entry answer version folder link dest name orphan
+    local -a roots=() admin=() links=() destinations=()
+    base=/usr/local/programs
+    version=""
+    while (( $# )); do
+        case $1 in
+            --remove) shift ;;
+            -h|--help) usage; return 0 ;;
+            -v|--version)
+                [[ ${2:-} =~ ^[0-9]{8}$ ]] || { printf 'Invalid release number.\n' >&2; return 2; }
+                version=$2
+                shift 2 ;;
+            *) printf 'Cannot combine --remove with %s.\n' "$1" >&2; return 2 ;;
+        esac
+    done
+
+    pkg="parallel"
+    for dir in "$base/$pkg-"*; do
+        [[ -d $dir && ! -L $dir ]] || continue
+        entry="$dir/.gnu-installer"
+        [[ ${dir#"$base/$pkg-"} =~ ^([0-9]{8}|latest)$ ]] || continue
+        [[ -z $version || $dir == "$base/$pkg-$version" ]] || continue
+        if [[ -e $entry || -L $entry ]]; then
+            [[ -f $entry && ! -L $entry && $(head -n 1 -- "$entry") == build-parallel.sh ]] || continue
+        fi
+        roots+=("$dir")
+    done
+    for folder in "/usr/local/bin" "/usr/local/share/man/man1"; do
+        [[ -d $folder ]] || continue
+        while IFS= read -r -d '' link && IFS= read -r -d '' dest; do
+            [[ ${link##*/} == "${dest##*/}" ]] || continue
+            [[ $dest == "$base/"* && $dest != */../* && $dest != */.. ]] || continue
+            name=${dest#"$base/"}
+            name=${name%%/*}
+            orphan="$base/$name"
+            [[ $dest == "$orphan/${link#/usr/local/}" ]] || continue
+            if [[ ! -e $orphan && ! -L $orphan ]]; then
+                if [[ $name == "$pkg-"* && ${name#"$pkg-"} =~ ^([0-9]{8}|latest)$ ]]; then
+                    [[ -z $version || $name == "$pkg-$version" ]] || continue
+                    links+=("$link")
+                    destinations+=("$dest")
+                fi
+                continue
+            fi
+            for dir in "${roots[@]}"; do
+                [[ $dest == "$dir/"* ]] || continue
+                links+=("$link")
+                destinations+=("$dest")
+                break
+            done
+        done < <(find -H "$folder" -maxdepth 1 -type l -printf '%p\0%l\0')
+    done
+    if (( ${#roots[@]} == 0 && ${#links[@]} == 0 )); then
+        printf 'No matching installation found.\n'
+        return 0
+    fi
+    printf 'Remove the following release directories and matching links?\n'
+    if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
+    if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
+    printf 'Type yes to remove, or press Enter to cancel. '
+    if ! read -r answer || [[ $answer != yes && $answer != y ]]; then
+        printf 'Cancelled.\n'
+        return 0
+    fi
+    if (( EUID != 0 )); then admin=(sudo); fi
+    for entry in "${!links[@]}"; do
+        link=${links[entry]}
+        if [[ -L $link && $(readlink -- "$link") == "${destinations[entry]}" ]]; then
+            "${admin[@]}" unlink -- "$link"
+        fi
+    done
+    for dir in "${roots[@]}"; do
+        "${admin[@]}" rm -rf -- "$dir"
+        printf 'Removed %s\n' "$dir"
+    done
+}
+
+for option in "$@"; do
+    case $option in
+        --remove) remove_installs "$@"; exit 0 ;;
+    esac
+done
 
 require_tools() {
     local tool
@@ -64,16 +155,11 @@ FORCE=false
 requested=""
 while (( $# )); do
     case $1 in
-        -l|--latest|-v|--version)
-            [[ -z $requested ]] || die "Choose one release with --latest or --version."
-            if [[ $1 == -v || $1 == --version ]]; then
-                [[ ${2:-} =~ ^[0-9]{8}$ || ${2:-} == latest ]] \
-                    || die "--version requires an eight-digit release date or latest."
-                requested=$2
-                shift
-            else
-                requested=latest
-            fi
+        -v|--version)
+            [[ -z $requested ]] || die "Specify --version only once."
+            [[ ${2:-} =~ ^[0-9]{8}$ ]] || die "--version requires an eight-digit release date."
+            requested=$2
+            shift
             ;;
         --force) FORCE=true ;;
         -h|--help) usage; exit 0 ;;
@@ -105,7 +191,7 @@ reports_version() {
 }
 
 build_release() {
-    local archive compressor tmp_parent src_dir build_log
+    local archive compressor src_dir build_log
     archive="parallel-$version.tar.$ext"
     case $ext in
         bz2) compressor=bzip2 ;;
@@ -114,9 +200,7 @@ build_release() {
         *)   die "Unsupported archive type: $ext" ;;
     esac
     require_tools curl tar "$compressor" make awk install mktemp tee
-    tmp_parent=${TMPDIR:-/tmp}
-    [[ $tmp_parent == /* && -d $tmp_parent ]] || die "TMPDIR must be an existing absolute directory."
-    TMP_DIR=$(mktemp -d -- "$tmp_parent/build-parallel.XXXXXX")
+    TMP_DIR=$(mktemp -d -- /tmp/build-parallel.XXXXXX)
     trap 'rm -rf -- "$TMP_DIR"' EXIT
 
     log "Downloading $archive ..."
@@ -168,13 +252,13 @@ link_release() {
 
 curl_args=(-fsSL --connect-timeout 15 --max-time 120 --retry 3 --retry-delay 2)
 if [[ -z ${USER_AGENT:-} ]]; then
-    USER_AGENT=$(bash -ic 'printf "%s" "${USER_AGENT:-}"' 2>/dev/null) || die "Cannot read USER_AGENT."
+    USER_AGENT=$(setsid -w bash -ic "printf '%s' \"\${USER_AGENT:-}\" >&3" 3>&1 </dev/null >/dev/null 2>&1) || die "Cannot read USER_AGENT."
 fi
 if [[ -n $USER_AGENT ]]; then
     curl_args+=(-A "$USER_AGENT")
 fi
 
-if [[ ${requested:-latest} == latest ]]; then
+if [[ -z $requested ]]; then
     require_tools curl grep sed sort tail
     release=$(latest_release) || die "Could not find a dated release at $BASE_URL/"
     read -r version ext <<< "$release"
@@ -188,6 +272,8 @@ if [[ $FORCE == false && -f $prefix/share/man/man1/parallel.1 ]] && reports_vers
     log "GNU Parallel $version is installed. Checking links."
 else
     build_release
+    printf '%s\n' 'build-parallel.sh' > "$TMP_DIR/installer-record"
+    "${SUDO[@]}" install -m 0644 "$TMP_DIR/installer-record" "$prefix/.gnu-installer"
     reports_version "$prefix/bin/parallel" || die "Expected GNU Parallel $version in $prefix/bin."
     [[ -f $prefix/share/man/man1/parallel.1 ]] || die "Missing parallel.1 in $prefix."
 fi

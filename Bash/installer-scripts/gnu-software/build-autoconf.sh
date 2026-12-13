@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 
+TMPDIR=/tmp
+TMP=/tmp
+TEMP=/tmp
+export TMPDIR TMP TEMP
+
 # Keep these helpers local so a downloaded installer remains standalone.
 set -Eeuo pipefail
 trap 'printf "Build failed at line %s. Build files were retained for inspection.\n" "$LINENO" >&2; exit 1' ERR
@@ -7,17 +12,139 @@ trap 'printf "Build failed at line %s. Build files were retained for inspection.
 gnu_curl() {
     command curl -q --fail --location --show-error --retry 3 --retry-delay 2 \
         --connect-timeout 15 --max-time 600 --proto '=https' --proto-redir '=https' \
-        --user-agent 'Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0' "$@"
+        ${USER_AGENT:+--user-agent "$USER_AGENT"} "$@"
 }
 
-gnu_new_workdir() {
-    local base="${TMPDIR:-/tmp}"
-    [[ "$base" == /* && -d "$base" ]] || { printf 'TMPDIR must be an existing absolute directory.\n' >&2; return 1; }
-    mktemp -d -- "$base/${0##*/}.XXXXXX"
+usage() {
+    local heading command value reset
+    heading=''
+    command=''
+    value=''
+    reset=''
+    if [[ -t 1 && -z ${NO_COLOR:-} && ${TERM:-} != dumb ]]; then
+        heading=$'\033[1;36m'
+        command=$'\033[1;32m'
+        value=$'\033[1;33m'
+        reset=$'\033[0m'
+    fi
+
+    cat <<EOF
+${heading}GNU AUTOCONF INSTALLER${reset}
+  ${heading}Usage${reset}  ${command}./build-autoconf.sh${reset} [OPTIONS]
+
+${heading}OPTIONS${reset}
+  ${command}-v, --version${reset} ${value}VERSION${reset}  Build a specific release.
+      ${command}--remove${reset}           Remove all releases or the one selected by version.
+  ${command}-h, --help${reset}             Show this menu and exit.
+
+${heading}BUILD SETTINGS${reset}
+  ${value}JOBS${reset}     Maximum build jobs (default: available processors).
+  Build files go in a private directory under ${value}/tmp${reset}.
+
+${heading}EXAMPLES${reset}
+  ${command}./build-autoconf.sh${reset}                 Install Autoconf 2.71.
+  ${command}./build-autoconf.sh --version 2.72${reset}  Choose a release.
+
+Run as a normal user. The installer uses sudo when needed.
+Install path   ${value}/usr/local/programs/autoconf-VERSION${reset}
+EOF
 }
+
+# Only dedicated release directories may be removed as a unit.
+remove_installs() {
+    local base pkg dir entry answer version folder link dest name orphan
+    local -a roots=() admin=() links=() destinations=()
+    base=/usr/local/programs
+    version=""
+    while (( $# )); do
+        case $1 in
+            --remove) shift ;;
+            -h|--help) usage; return 0 ;;
+            -v|--version)
+                [[ ${2:-} =~ ^[0-9]+(\.[0-9]+)+$ ]] || { printf 'Invalid release number.\n' >&2; return 2; }
+                version=$2
+                shift 2 ;;
+            *) printf 'Cannot combine --remove with %s.\n' "$1" >&2; return 2 ;;
+        esac
+    done
+
+    pkg="autoconf"
+    for dir in "$base/$pkg-"*; do
+        [[ -d $dir && ! -L $dir ]] || continue
+        entry="$dir/.gnu-installer"
+        [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
+        [[ -z $version || $dir == "$base/$pkg-$version" ]] || continue
+        if [[ -e $entry || -L $entry ]]; then
+            [[ -f $entry && ! -L $entry && $(head -n 1 -- "$entry") == build-autoconf.sh ]] || continue
+        fi
+        roots+=("$dir")
+    done
+    folder=/usr/local/bin
+    if [[ -d $folder ]]; then
+        while IFS= read -r -d '' link && IFS= read -r -d '' dest; do
+            [[ ${dest##*/} == "${link##*/}" || ${dest##*/} == "${link##*/}-"[0-9]* ]] || continue
+            [[ $dest == "$base/"* && $dest != */../* && $dest != */.. ]] || continue
+            name=${dest#"$base/"}
+            name=${name%%/*}
+            orphan="$base/$name"
+            [[ $dest == "$orphan/bin/"* ]] || continue
+            if [[ ! -e $orphan && ! -L $orphan ]]; then
+                if [[ $name == "$pkg-"* && ${name#"$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]]; then
+                    [[ -z $version || $name == "$pkg-$version" ]] || continue
+                    links+=("$link")
+                    destinations+=("$dest")
+                fi
+                continue
+            fi
+            for dir in "${roots[@]}"; do
+                [[ $dest == "$dir/"* ]] || continue
+                links+=("$link")
+                destinations+=("$dest")
+                break
+            done
+        done < <(find -H "$folder" -maxdepth 1 -type l -printf '%p\0%l\0')
+    fi
+    if (( ${#roots[@]} == 0 && ${#links[@]} == 0 )); then
+        printf 'No matching installation found.\n'
+        return 0
+    fi
+    printf 'Remove the following release directories and matching links?\n'
+    if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
+    if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
+    printf 'Type yes to remove, or press Enter to cancel. '
+    if ! read -r answer || [[ $answer != yes && $answer != y ]]; then
+        printf 'Cancelled.\n'
+        return 0
+    fi
+    if (( EUID != 0 )); then admin=(sudo); fi
+    for entry in "${!links[@]}"; do
+        link=${links[entry]}
+        if [[ -L $link && $(readlink -- "$link") == "${destinations[entry]}" ]]; then
+            "${admin[@]}" unlink -- "$link"
+        fi
+    done
+    for dir in "${roots[@]}"; do
+        "${admin[@]}" rm -rf -- "$dir"
+        printf 'Removed %s\n' "$dir"
+    done
+}
+
+for option in "$@"; do
+    case $option in
+        --remove) trap - ERR; remove_installs "$@"; exit 0 ;;
+    esac
+done
+
+case ${1:-} in
+    -h|--help) usage; exit 0 ;;
+esac
 
 gnu_jobs="${JOBS:-$(nproc)}"
 [[ "$gnu_jobs" =~ ^[1-9][0-9]*$ ]] || { printf 'JOBS must be a positive integer.\n' >&2; exit 1; }
+
+if [[ -z ${USER_AGENT:-} ]]; then
+    USER_AGENT=$(setsid -w bash -ic "printf '%s' \"\${USER_AGENT:-}\" >&3" 3>&1 </dev/null >/dev/null 2>&1)
+fi
 
 # Build GNU Autoconf from source
 # You can set the version of autoconf by executing the
@@ -33,21 +160,6 @@ NC='\033[0m'
 version="2.71" # Default version
 program_name="autoconf"
 install_prefix="/usr/local/programs"
-verbose="0"
-build_dir=""
-
-usage() {
-    echo "Usage: $0 [OPTIONS]"
-    echo "This script downloads, builds, and installs GNU Autoconf from source."
-    echo
-    echo "Options:"
-    echo "  -v, --version VERSION    Specify the version of Autoconf to build (default: $version)"
-    echo "  -h, --help               Show this help message"
-    echo
-    echo "Example:"
-    echo "  $0 --version 2.72"
-    exit 0
-}
 
 # Parse command line arguments
 parse_args() {
@@ -60,6 +172,7 @@ parse_args() {
                 ;;
             -h|--help)
                 usage
+                exit 0
                 ;;
             *)
                 echo "Unknown option: $1"
@@ -105,16 +218,17 @@ install_deps() {
 # Preparing build environment
 prepare_build() {
 
-    build_dir=$(gnu_new_workdir)
-
-    mkdir -p "$build_dir"
+    build_dir=$(mktemp -d -- "/tmp/${0##*/}.XXXXXX")
+    CCACHE_TEMPDIR="$build_dir/ccache-tmp"
+    export CCACHE_TEMPDIR
     log "Preparing build directory at $build_dir"
 }
 
 # Download and extract source archive
 download_and_extract() {
-    local archive_url="https://ftp.gnu.org/gnu/autoconf/${program_name}-${program_version}.tar.xz"
-    local archive_name="${program_name}-${program_version}.tar.xz"
+    local archive_url archive_name
+    archive_url="https://ftp.gnu.org/gnu/autoconf/${program_name}-${program_version}.tar.xz"
+    archive_name="${program_name}-${program_version}.tar.xz"
     log "Downloading $archive_url"
     gnu_curl -fsSL "$archive_url" -o "$build_dir/$archive_name"
     log "Extracting archive..."
@@ -130,15 +244,20 @@ build_and_install() {
     make "-j$gnu_jobs"
     log "Installing..."
     sudo make install
+    printf '%s\n' 'build-autoconf.sh' > "$build_dir/installer-record"
+    sudo install -m 0644 "$build_dir/installer-record" "$install_prefix/$program_name-$program_version/.gnu-installer"
 }
 
 # Create symlinks in a common bin directory
 create_symlinks() {
+    local file base_name target
     log "Creating symlinks..."
     for file in "$install_prefix/${program_name}-${program_version}"/bin/*; do
         [[ -e "$file" || -L "$file" ]] || continue
         base_name=$(basename "$file" | sed 's/-[0-9].*$//') # Trim extra versioning if present
-        sudo ln -sfn "$file" "/usr/local/bin/$base_name"
+        target="/usr/local/bin/$base_name"
+        [[ ! -e $target || -L $target ]] || fail "Refusing to replace $target."
+        sudo ln -sfnT -- "$file" "$target"
     done
 }
 

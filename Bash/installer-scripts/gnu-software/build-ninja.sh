@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 
+TMPDIR=/tmp
+TMP=/tmp
+TEMP=/tmp
+export TMPDIR TMP TEMP
+
 gnu_curl() {
     command curl -q --fail --location --show-error --retry 3 --retry-delay 2 \
         --connect-timeout 15 --max-time 600 --proto '=https' --proto-redir '=https' \
-        --user-agent 'Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0' "$@"
+        ${USER_AGENT:+--user-agent "$USER_AGENT"} "$@"
 }
 
 # Purpose: build the latest stable release of the Ninja build system from source
@@ -14,7 +19,7 @@ gnu_curl() {
 # Ninja's upstream install rule only copies the binary, so this script also
 # installs the files from misc/ and doc/ (shell completions, vim syntax file,
 # manual, license) under the chosen prefix and records every installed path in
-# a manifest so that --uninstall removes exactly what was installed.
+# a manifest so that --remove removes exactly what was installed.
 
 set -Eeuo pipefail
 
@@ -28,7 +33,7 @@ install_dir="/usr/local"
 version=""
 compiler="gcc"
 build_method="cmake"
-build_base=""
+build_base=/tmp
 jobs="$(nproc 2>/dev/null || echo 2)"
 run_tests=false
 static_link=false
@@ -46,7 +51,7 @@ work_dir=""
 tar_file=""
 tmp_manifest=""
 built_binary=""
-made_temp_base=false
+build_root=""
 deps_checked=false
 SUDO=""
 manifest=()
@@ -54,8 +59,8 @@ manifest=()
 # Real escape characters, so messages can be printed with printf '%s' and
 # backslashes inside paths are never interpreted. Color is used only on a
 # terminal and is switched off by the NO_COLOR convention (https://no-color.org).
-if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
-    CYAN=$'\033[0;36m' GREEN=$'\033[0;32m' RED=$'\033[0;31m' YELLOW=$'\033[0;33m'
+if [[ -t 1 && -z "${NO_COLOR:-}" && ${TERM:-} != dumb ]]; then
+    CYAN=$'\033[1;36m' GREEN=$'\033[1;32m' RED=$'\033[0;31m' YELLOW=$'\033[1;33m'
     BOLD=$'\033[1m' DIM=$'\033[2m' NC=$'\033[0m'
 else
     CYAN='' GREEN='' RED='' YELLOW='' BOLD='' DIM='' NC=''
@@ -67,21 +72,23 @@ fail() { printf '%s[ERROR]%s %s\n' "$RED" "$NC" "$*" >&2; exit 1; }
 
 trap 'fail "Command failed on line $LINENO: $BASH_COMMAND"' ERR
 
-# Help output is kept within 80 columns. Option names are green, the values
-# they take are cyan, section titles are bold yellow (color first, because the color code resets bold), and defaults are dim.
+# Keep option descriptions aligned within 80 columns.
 help_section() {
-    printf '\n%s%s%s\n' "$YELLOW$BOLD" "$1" "$NC"
+    printf '\n%s%s%s\n' "$CYAN$BOLD" "$1" "$NC"
 }
 
 # help_opt SHORT LONG VALUE DESCRIPTION [MORE_LINES...]
 help_opt() {
-    local short="$1" long="$2" value="$3" flags pad line
+    local short long value flags pad line
+    short="$1"
+    long="$2"
+    value="$3"
     shift 3
     if [[ -n "$short" ]]; then flags="$short, $long"; else flags="    $long"; fi
     pad=$(( 30 - ${#flags} - ${#value} ))
     [[ -n "$value" ]] && pad=$(( pad - 1 ))
     (( pad < 2 )) && pad=2
-    printf '  %s%s%s%s%*s%s\n' "$GREEN" "$flags" "$NC" "${value:+ $CYAN$value$NC}" "$pad" "" "$1"
+    printf '  %s%s%s%s%*s%s\n' "$GREEN" "$flags" "$NC" "${value:+ $YELLOW$value$NC}" "$pad" "" "$1"
     shift
     for line in "$@"; do
         printf '%32s%s\n' "" "$line"
@@ -94,15 +101,15 @@ help_default() {
 
 # help_example DESCRIPTION ARGUMENTS
 help_example() {
-    printf '  %s# %s%s\n  %s%s%s%s\n\n' "$DIM" "$1" "$NC" "$BOLD" "${0##*/}" "$NC" "${2:+ $2}"
+    printf '  %s%s%s\n  %s%s%s%s\n\n' "$CYAN" "$1" "$NC" "$GREEN" "./${0##*/}" "${2:+ $2}" "$NC"
 }
 
 print_usage() {
-    printf '%s%s%s %sv%s%s\n' "$CYAN$BOLD" "build-ninja.sh" "$NC" "$DIM" "$script_ver" "$NC"
+    printf '%s%s%s %sv%s%s\n' "$CYAN$BOLD" "NINJA INSTALLER" "$NC" "$DIM" "$script_ver" "$NC"
     printf '%s\n' "Build and install the Ninja build system from source."
 
     help_section "USAGE"
-    printf '  %s%s%s [%sOPTIONS%s]\n' "$BOLD" "${0##*/}" "$NC" "$CYAN" "$NC"
+    printf '  %s%s%s [%sOPTIONS%s]\n' "$GREEN" "./${0##*/}" "$NC" "$YELLOW" "$NC"
 
     help_section "INSTALL LOCATION"
     help_opt "-i" "--install-directory" "DIR" \
@@ -146,8 +153,8 @@ print_usage() {
         "PC and may not run on others. Add --static" \
         "to also drop the system library dependency."
     help_opt "-b" "--build-directory" "DIR" \
-        "Where to download and compile." \
-        "$(help_default "a new temporary directory")"
+        "Parent for a private build under /tmp." \
+        "$(help_default "/tmp")"
     help_opt "-k" "--keep-build" "" \
         "Keep the build directory when finished."
 
@@ -164,7 +171,7 @@ print_usage() {
         "vim syntax, and docs."
     help_opt "" "--dry-run" "" \
         "Show what would be done and change nothing."
-    help_opt "-u" "--uninstall" "" \
+    help_opt "-u" "--remove" "" \
         "Remove a previous install from DIR, using" \
         "the manifest it left behind."
     help_opt "-h" "--help" "" \
@@ -174,12 +181,12 @@ print_usage() {
     help_example "Latest release into /usr/local" ""
     # shellcheck disable=SC2016
     help_example "Per-user install, no sudo needed" '-i "$HOME/.local"'
-    help_example "Build with clang and run the tests first" "-i /usr/local -c clang -t"
+    help_example "Build with clang and run the tests first" "-c clang -t"
     help_example "A specific release into a relative path" "-v 1.12.1 -i ./ninja-1.12.1"
-    help_example "See whether an update is available" "--check -i /usr/local"
-    help_example "Uninstall" "-u -i /usr/local"
+    help_example "See whether an update is available" "--check"
+    help_example "Remove the installed files" "--remove"
 
-    printf '%sColor is disabled when output is not a terminal or NO_COLOR is set.%s\n' "$DIM" "$NC"
+    printf '%sUse NO_COLOR to turn off terminal colors.%s\n' "$DIM" "$NC"
 }
 
 need_value() {
@@ -206,7 +213,7 @@ parse_args() {
             -b|--build-directory)   need_value "$@"; build_base="$2"; shift 2 ;;
             -l|--list)              action="list"; shift ;;
             --check)                action="check"; shift ;;
-            -u|--uninstall)         action="uninstall"; shift ;;
+            -u|--uninstall|--remove) action="uninstall"; shift ;;
             -t|--run-tests)         run_tests=true; shift ;;
             -s|--static)            static_link=true; shift ;;
             -p|--portable)          portable=true; shift ;;
@@ -237,6 +244,8 @@ parse_args() {
     [[ "$install_dir" == "~" || "$install_dir" == "~/"* ]] && install_dir="$HOME${install_dir:1}"
     install_dir="$(realpath -m -- "$install_dir")"
     [[ "$install_dir" != "/" ]] || fail "Refusing to use / as the install prefix. Use /usr or /usr/local."
+    build_base=$(realpath -m -- "$build_base")
+    [[ $build_base == /tmp || $build_base == /tmp/* ]] || fail "--build-directory must be /tmp or a directory under /tmp."
     manifest_file="$install_dir/share/$prog_name/install_manifest.txt"
 }
 
@@ -254,7 +263,8 @@ set_compiler() {
 
 # Use sudo only when the prefix is not writable by the current user
 set_sudo() {
-    local probe="$install_dir"
+    local probe
+    probe="$install_dir"
     while [[ ! -e "$probe" ]]; do
         probe="$(dirname "$probe")"
     done
@@ -275,7 +285,8 @@ as_root() {
 # Stable releases are tagged vMAJOR.MINOR.PATCH. Listing the tags with git
 # avoids the GitHub API rate limit. The API is the fallback when git is missing.
 list_versions() {
-    local out=""
+    local out
+    out=""
     if command -v git >/dev/null; then
         out="$(git ls-remote --tags --refs "$repo_url.git" 2>/dev/null | awk -F/ '{print $NF}')" || out=""
     fi
@@ -291,7 +302,9 @@ list_versions() {
 # marked as latest, which never points at a pre-release or a bare tag. Use
 # that first, and fall back to the highest stable tag if it cannot be reached.
 latest_version() {
-    local url="" tag="" versions
+    local url tag versions
+    url=""
+    tag=""
     if command -v curl >/dev/null; then
         url="$(gnu_curl -fsSLI --connect-timeout 15 -o /dev/null -w '%{url_effective}' "$repo_url/releases/latest" 2>/dev/null)" || url=""
         tag="${url##*/}"
@@ -311,8 +324,10 @@ installed_version() {
 }
 
 required_packages() {
-    local -a pkgs missing_pkgs=() apt_cmd=(apt-get) apt_opts=()
-    local pkg cxx_pkg=""
+    local -a pkgs=() missing_pkgs=() apt_cmd=() apt_opts=()
+    apt_cmd=(apt-get)
+    local pkg cxx_pkg
+    cxx_pkg=""
 
     [[ "$install_deps" == true && "$deps_checked" == false ]] || return 0
     deps_checked=true
@@ -352,7 +367,8 @@ required_packages() {
 # Fail early with a clear message instead of halfway through the build
 require_commands() {
     local cmd
-    local -a cmds=("$CXX" strip)
+    local -a cmds=()
+    cmds=("$CXX" strip)
     [[ "$build_method" == cmake ]] && cmds+=(cmake make)
     [[ "$build_method" == bootstrap ]] && cmds+=(python3)
     for cmd in "${cmds[@]}"; do
@@ -362,7 +378,8 @@ require_commands() {
 }
 
 download_and_extract() {
-    local url="$repo_url/archive/refs/tags/v$version.tar.gz"
+    local url
+    url="$repo_url/archive/refs/tags/v$version.tar.gz"
     log "Downloading $url"
     if command -v curl >/dev/null \
         && gnu_curl -fsSL --connect-timeout 15 --retry 3 --retry-delay 2 -o "$tar_file" "$url"; then
@@ -380,17 +397,19 @@ download_and_extract() {
 }
 
 build_ninja() {
+    local cxxflags ldflags testing built_ver
     # Optimization level is left to upstream: -O3 with LTO for the CMake
     # Release build, -O2 for configure.py. By default the build targets this
     # PC's CPU. --portable leaves the compiler's baseline target in place, so
     # the binary runs on any CPU of the same architecture.
-    local cxxflags="-pipe" ldflags=""
+    cxxflags="-pipe"
+    ldflags=""
     [[ "$portable" == false ]] && cxxflags+=" -march=native"
     [[ "$static_link" == true ]] && ldflags="-static"
 
     cd "$work_dir"
     if [[ "$build_method" == cmake ]]; then
-        local testing=OFF
+        testing=OFF
         [[ "$run_tests" == true ]] && testing=ON
         # Flags are passed explicitly so that CXXFLAGS and LDFLAGS exported by
         # an active conda environment cannot leak into the build
@@ -413,7 +432,6 @@ build_ninja() {
     fi
 
     [[ -x "$built_binary" ]] || fail "The build finished but $built_binary was not found."
-    local built_ver
     built_ver="$("$built_binary" --version)"
     [[ "$built_ver" == "$version" ]] || fail "Built binary reports version $built_ver, expected $version."
     log "Built ninja $built_ver"
@@ -421,7 +439,8 @@ build_ninja() {
 
 # Run a real one-rule build with the new binary before anything is installed
 smoke_test() {
-    local dir="$work_dir/smoke-test"
+    local dir
+    dir="$work_dir/smoke-test"
     mkdir -p "$dir"
     cat >"$dir/build.ninja" <<'EOF'
 rule touch
@@ -433,14 +452,20 @@ EOF
     log "Smoke test passed"
 }
 
-# Manifest entries are only trusted if they sit under the prefix and contain no ".." component
+# Reject shared paths redirected by symlinks, including parent directories.
 safe_entry() {
-    [[ "$1" == "$install_dir/"* && "$1" != *"/../"* && "$1" != *"/.." ]]
+    local parent
+    [[ $1 == "$install_dir/"* && $1 != */../* && $1 != */.. && ! -L $1 ]] || return 1
+    parent=${1%/*}
+    [[ $(realpath -m -- "$parent") == "$parent" ]]
 }
 
 # install_file MODE SOURCE DESTINATION
 install_file() {
-    local mode="$1" src="$2" dest="$3"
+    local mode src dest
+    mode="$1"
+    src="$2"
+    dest="$3"
     # Not every release ships every file (ninja-mode.el left the repo in 1.13), so skip quietly
     [[ -f "$src" ]] || return 0
     as_root install -D -m "$mode" "$src" "$dest"
@@ -448,14 +473,16 @@ install_file() {
 }
 
 install_ninja() {
-    local share="$install_dir/share" file
+    local share file
+    share="$install_dir/share"
     local -a old_files=()
 
     # Remember what an earlier run of this script installed here
     [[ -f "$manifest_file" ]] && mapfile -t old_files <"$manifest_file"
 
     log "Installing into $install_dir${SUDO:+ (using sudo)}"
-    as_root install -D -m 0755 -s "$built_binary" "$install_dir/bin/$prog_name"
+    strip -- "$built_binary"
+    as_root install -D -m 0755 "$built_binary" "$install_dir/bin/$prog_name"
     manifest+=("$install_dir/bin/$prog_name")
 
     if [[ "$install_extras" == true ]]; then
@@ -479,7 +506,7 @@ install_ninja() {
         fi
     done
 
-    tmp_manifest="$(mktemp)"
+    tmp_manifest=$(mktemp -- "$build_root/manifest.XXXXXX")
     printf '%s\n' "${manifest[@]}" >"$tmp_manifest"
     as_root install -D -m 0644 "$tmp_manifest" "$manifest_file"
 }
@@ -488,7 +515,11 @@ uninstall_ninja() {
     local file dir
     local -a files=()
 
-    [[ -f "$manifest_file" ]] || fail "No manifest at $manifest_file. This script did not install ninja into $install_dir, so nothing was removed."
+    safe_entry "$manifest_file" || fail "Refusing redirected manifest: $manifest_file"
+    if [[ ! -f $manifest_file ]]; then
+        log "No Ninja manifest at $manifest_file. Nothing removed."
+        return 0
+    fi
     set_sudo
     mapfile -t files <"$manifest_file"
 
@@ -532,8 +563,8 @@ check_version() {
 
 # Other copies of ninja earlier in PATH (conda, pip, apt) will hide the new one
 path_report() {
-    local first path ver
-    local target="$install_dir/bin/$prog_name"
+    local first path ver target
+    target="$install_dir/bin/$prog_name"
 
     first="$(type -P "$prog_name" || true)"
     echo
@@ -562,20 +593,23 @@ path_report() {
 
 cleanup() {
     [[ -n "$tmp_manifest" ]] && rm -f -- "$tmp_manifest"
-    [[ "$keep_build" == true ]] && return 0
-    if [[ "$made_temp_base" == true && -n "$build_base" ]]; then
-        rm -rf -- "$build_base"
-    else
-        [[ -n "$work_dir" && -d "$work_dir" ]] && rm -rf -- "$work_dir"
-        [[ -n "$tar_file" && -f "$tar_file" ]] && rm -f -- "$tar_file"
-    fi
-    return 0
+    [[ $keep_build == true || -z $build_root ]] && return 0
+    cd / || return 1
+    rm -rf -- "$build_root"
 }
 
 main() {
     local current rc
 
     parse_args "$@"
+    if [[ $action == uninstall ]]; then
+        trap - ERR
+        uninstall_ninja
+        exit 0
+    fi
+    if [[ -z ${USER_AGENT:-} ]]; then
+        USER_AGENT=$(setsid -w bash -ic "printf '%s' \"\${USER_AGENT:-}\" >&3" 3>&1 </dev/null >/dev/null 2>&1)
+    fi
 
     case "$action" in
         list)
@@ -588,7 +622,6 @@ main() {
             check_version || rc=$?
             exit "$rc"
             ;;
-        uninstall) uninstall_ninja; exit 0 ;;
         *)         ;;
     esac
 
@@ -640,16 +673,12 @@ main() {
     fi
 
     trap cleanup EXIT
-    if [[ -z "$build_base" ]]; then
-        build_base="$(mktemp -d "${TMPDIR:-/tmp}/ninja-build-script.XXXXXX")"
-        made_temp_base=true
-    else
-        build_base="$(realpath -m -- "$build_base")"
-        mkdir -p "$build_base"
-    fi
-    work_dir="$build_base/$prog_name-$version"
-    tar_file="$build_base/$prog_name-$version.tar.gz"
-    [[ -d "$work_dir" ]] && rm -rf -- "$work_dir"
+    mkdir -p -- "$build_base"
+    build_root=$(mktemp -d -- "$build_base/ninja-build-script.XXXXXX")
+    CCACHE_TEMPDIR="$build_root/ccache-tmp"
+    export CCACHE_TEMPDIR
+    work_dir="$build_root/$prog_name-$version"
+    tar_file="$build_root/$prog_name-$version.tar.gz"
 
     download_and_extract
     build_ninja
@@ -661,7 +690,7 @@ main() {
     [[ "$keep_build" == true ]] && log "Build directory kept at $work_dir"
     path_report
     echo
-    log "${CYAN}Done.${NC} To remove it later: ${0##*/} --uninstall -i $install_dir"
+    log "${CYAN}Done.${NC} To remove it later: ${0##*/} --remove -i $install_dir"
 }
 
 main "$@"
