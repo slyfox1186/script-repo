@@ -137,12 +137,17 @@ wtemp() (
         -h|--help)
             cat <<'HELP'
 wtemp  |  Live CPU, GPU, motherboard and drive temperatures and CPU core speeds
-  wtemp [seconds]
+  wtemp [-u SECONDS]
+
+Options
+  -u, --update-interval SECONDS  Time between updates, a whole or
+                                 decimal number above zero (default 2)
 
 Examples
-  wtemp        Refresh every 2 seconds
-  wtemp 0.5    Refresh twice a second
-  wtemp | cat  Print one plain snapshot
+  wtemp         Update every 2 seconds
+  wtemp -u 0.5  Update twice a second
+  wtemp -u 10   Update every 10 seconds
+  wtemp | cat   Print one plain snapshot
 
 Each row shows the reading, a 20 to 100 degree bar and the highest
 value seen since wtemp started. Green is normal, yellow is warm and
@@ -154,13 +159,18 @@ none per core. The whole CPU reading follows the cores.
 HELP
             return ;;
         '') ;;
+        -u|--update-interval)
+            interval=${2:-} ;;
+        --update-interval=*)
+            interval=${1#*=} ;;
         *)
-            if [[ ! $1 =~ ^([0-9]+\.?[0-9]*|\.[0-9]+)$ || $1 =~ ^[0.]+$ ]]; then
-                printf 'wtemp: the refresh time must be a number of seconds above zero. Try wtemp --help\n' >&2
-                return 2
-            fi
-            interval=$1 ;;
+            printf 'wtemp: unknown argument: %s. Try wtemp --help\n' "$1" >&2
+            return 2 ;;
     esac
+    if [[ ! $interval =~ ^([0-9]+\.?[0-9]*|\.[0-9]+)$ || $interval =~ ^[0.]+$ ]]; then
+        printf 'wtemp: the update interval must be a number of seconds above zero. Try wtemp --help\n' >&2
+        return 2
+    fi
 
     live=0
     bold='' dim='' red='' yellow='' green='' cyan='' reset='' eol=''
