@@ -24,6 +24,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -35,10 +36,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import deque
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from collections.abc import Callable, Sequence
-from typing import IO, TYPE_CHECKING, Any, ClassVar, NoReturn
+from typing import IO, TYPE_CHECKING, Any, ClassVar, NoReturn, final
 
 SCRIPT_NAME = "install_gcc.py"
 MIN_PYTHON = (3, 9)
@@ -72,8 +73,10 @@ UA_LOOKUP_URL = (
 )
 # The same official sources and format user_agent_lookup.sh uses (Windows Chrome by default).
 CHROME_VERSION_URLS = (
-    "https://versionhistory.googleapis.com/v1/chrome/platforms/win/channels/stable/versions"
-    "?pageSize=1&order_by=version%20desc",
+    (
+        "https://versionhistory.googleapis.com/v1/chrome/platforms/win/channels/stable/versions"
+        "?pageSize=1&order_by=version%20desc"
+    ),
     "https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=Windows&num=1",
 )
 CHROME_VERSION_RE = re.compile(r'"version"\s*:\s*"([1-9][0-9]{0,3})\.[0-9]+\.[0-9]+\.[0-9]+"')
@@ -83,22 +86,20 @@ CHROME_UA = (
 )
 # Printable ASCII on one line: anything else could break or inject an HTTP header.
 USER_AGENT_RE = re.compile(r"[\x20-\x7e]{8,512}")
+
+
+def _words(text: str) -> tuple[str, ...]:
+    return tuple(text.split())
+
+
 # Passed to the lookup's curl so it works behind a proxy or with a custom CA bundle.
-NETWORK_ENV_VARS = (
-    "http_proxy",
-    "https_proxy",
-    "all_proxy",
-    "no_proxy",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "NO_PROXY",
-    "CURL_CA_BUNDLE",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
+NETWORK_ENV_VARS = _words(
+    "http_proxy https_proxy all_proxy no_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY "
+    "CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR"
 )
 
 DEFAULT_PREFIX_ROOT = "/usr/local"
+DEFAULT_WORK_DIR = f"/tmp/install_gcc-{os.getuid()}"
 # Login PATH. The build PATH leaves out /usr/local so locally installed make, as, ld or ccache
 # cannot leak into the bootstrap.
 DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -110,36 +111,32 @@ CONFIG_SHELL = "/bin/bash"  # INSTALL/prerequisites.html: "use bash to be sure"
 
 # os-release ID / ID_LIKE values for each family; derivatives (Mint, Rocky, Manjaro, …) match
 # through ID_LIKE.
-FAMILY_IDS: tuple[tuple[str, frozenset[str]], ...] = (
-    ("debian", frozenset({"debian", "ubuntu"})),
-    ("fedora", frozenset({"fedora", "rhel", "centos", "rocky", "almalinux", "ol", "amzn"})),
-    ("suse", frozenset({"suse", "opensuse", "opensuse-leap", "opensuse-tumbleweed", "sles"})),
-    ("arch", frozenset({"arch", "archlinux"})),
+FAMILY_IDS: tuple[tuple[str, frozenset[str]], ...] = tuple(
+    (family, frozenset(_words(ids)))
+    for family, ids in (
+        ("debian", "debian ubuntu"),
+        ("fedora", "fedora rhel centos rocky almalinux ol amzn"),
+        ("suse", "suse opensuse opensuse-leap opensuse-tumbleweed sles"),
+        ("arch", "arch archlinux"),
+    )
 )
 NATIVE_IDS = frozenset(
-    {
-        "debian",
-        "ubuntu",
-        "fedora",
-        "rhel",
-        "centos",
-        "rocky",
-        "almalinux",
-        "opensuse-leap",
-        "opensuse-tumbleweed",
-        "arch",
-    }
+    _words(
+        "debian ubuntu fedora rhel centos rocky almalinux opensuse-leap opensuse-tumbleweed arch"
+    )
 )
 
 
 @dataclass(frozen=True)
 class FamilyPackages:
-    """Package names for one distribution family; optional ones are installed if the repositories
+    """
+    Package names for one distribution family; optional ones are installed if the repositories
     have them.
     """
 
     manager: str
     build: tuple[str, ...]
+    gpg: str
     optional: tuple[str, ...] = ()
     test: tuple[str, ...] = ("dejagnu", "expect")
     # INSTALL/prerequisites.html: autogen is "Necessary to run 'make check' for fixinc".
@@ -151,21 +148,10 @@ class FamilyPackages:
 PACKAGES: dict[str, FamilyPackages] = {
     "debian": FamilyPackages(
         manager="apt",
-        build=(
-            "build-essential",
-            "libgmp-dev",
-            "libmpfr-dev",
-            "libmpc-dev",
-            "libisl-dev",
-            "libzstd-dev",
-            "zlib1g-dev",
-            "flex",
-            "bison",
-            "m4",
-            "gawk",
-            "xz-utils",
-            "gpgv",
-            "file",
+        gpg="gpgv",
+        build=_words(
+            "build-essential libgmp-dev libmpfr-dev libmpc-dev libisl-dev libzstd-dev "
+            "zlib1g-dev flex bison m4 gawk xz-utils gpgv file"
         ),
         # libc6-dev-i386 is the 32-bit glibc. gcc-multilib makes asm/errno.h reachable for -m32;
         # without it a multilib bootstrap fails in libgcc.
@@ -173,26 +159,10 @@ PACKAGES: dict[str, FamilyPackages] = {
     ),
     "fedora": FamilyPackages(
         manager="dnf",
-        build=(
-            "gcc",
-            "gcc-c++",
-            "make",
-            "binutils",
-            "glibc-devel",
-            "gmp-devel",
-            "mpfr-devel",
-            "libmpc-devel",
-            "libzstd-devel",
-            "zlib-devel",
-            "flex",
-            "bison",
-            "m4",
-            "gawk",
-            "xz",
-            "gnupg2",
-            "file",
-            "diffutils",
-            "tar",
+        gpg="gnupg2",
+        build=_words(
+            "gcc gcc-c++ make binutils glibc-devel gmp-devel mpfr-devel libmpc-devel "
+            "libzstd-devel zlib-devel flex bison m4 gawk xz gnupg2 file diffutils tar"
         ),
         # RHEL-compatible systems get isl-devel from EPEL.
         optional=("isl-devel",),
@@ -202,48 +172,18 @@ PACKAGES: dict[str, FamilyPackages] = {
     ),
     "suse": FamilyPackages(
         manager="zypper",
-        build=(
-            "gcc",
-            "gcc-c++",
-            "make",
-            "binutils",
-            "glibc-devel",
-            "gmp-devel",
-            "mpfr-devel",
-            "mpc-devel",
-            "isl-devel",
-            "libzstd-devel",
-            "zlib-devel",
-            "flex",
-            "bison",
-            "m4",
-            "gawk",
-            "xz",
-            "gpg2",
-            "file",
-            "diffutils",
-            "tar",
+        gpg="gpg2",
+        build=_words(
+            "gcc gcc-c++ make binutils glibc-devel gmp-devel mpfr-devel mpc-devel isl-devel "
+            "libzstd-devel zlib-devel flex bison m4 gawk xz gpg2 file diffutils tar"
         ),
         multilib=("gcc-32bit", "glibc-devel-32bit"),
     ),
     "arch": FamilyPackages(
         manager="pacman",
-        build=(
-            "base-devel",
-            "gmp",
-            "mpfr",
-            "libmpc",
-            "libisl",
-            "zstd",
-            "zlib",
-            "flex",
-            "bison",
-            "m4",
-            "gawk",
-            "xz",
-            "gnupg",
-            "file",
-            "diffutils",
+        gpg="gnupg",
+        build=_words(
+            "base-devel gmp mpfr libmpc libisl zstd zlib flex bison m4 gawk xz gnupg file diffutils"
         ),
         multilib=("lib32-glibc", "lib32-gcc-libs"),
         hint="Run 'sudo pacman -Syu' first; --multilib also needs the [multilib] repository "
@@ -346,6 +286,14 @@ class Terminated(KeyboardInterrupt):
         self.signum = signum
 
 
+def signal_number(exc: KeyboardInterrupt) -> int:
+    return exc.signum if isinstance(exc, Terminated) else signal.SIGINT
+
+
+def signal_name(exc: KeyboardInterrupt) -> str:
+    return signal.Signals(signal_number(exc)).name
+
+
 def _raise_terminated(signum: int, _frame: object) -> None:
     raise Terminated(signum)
 
@@ -427,19 +375,19 @@ def out(text: str = "") -> None:
 
 
 def info(text: str) -> None:
-    out(f"  {S(S.sym('•', '*'), 'bcyan')} {text}")
+    out(f"  {S('Info', 'bcyan')} {text}")
 
 
 def ok(text: str) -> None:
-    out(f"  {S(S.sym('✔', 'OK'), 'bgreen', 'bold')} {text}")
+    out(f"  {S('OK', 'bgreen', 'bold')} {text}")
 
 
 def warn(text: str) -> None:
-    out(f"  {S(S.sym('▲', '!'), 'byellow', 'bold')} {S(text, 'yellow')}")
+    out(f"  {S('Warning', 'byellow', 'bold')} {S(text, 'yellow')}")
 
 
 def fail(text: str) -> None:
-    print(f"  {S(S.sym('✘', 'X'), 'bred', 'bold')} {S(text, 'red')}", file=sys.stderr, flush=True)
+    print(f"  {S('Error', 'bred', 'bold')} {S(text, 'red')}", file=sys.stderr, flush=True)
 
 
 class Phases:
@@ -565,16 +513,14 @@ OPTION_GROUPS: tuple[tuple[str, tuple[Opt, ...]], ...] = (
             ),
             Opt(
                 ("--resume",),
-                "Continue an interrupted or failed build of the same release and settings without "
-                "asking. Otherwise you are asked; with --yes or no terminal, the build starts "
-                "over.",
+                "Continue a matching build without asking. Unattended runs need this option "
+                "to reuse a build beside the script. Other unattended builds start over by default.",
                 dest="resume",
             ),
             Opt(
                 ("--clean",),
-                "Delete every gcc_X.Y.Z_installer/ folder beside this script (build trees, logs, "
-                "manifests) and exit. Tarballs and installed compilers are kept. With --dry-run, "
-                "only list them.",
+                "Delete gcc_X.Y.Z_installer/ folders in the work folder and beside the script. "
+                "Keep tarballs and installed compilers. Preview with --dry-run.",
                 dest="clean",
             ),
         ),
@@ -589,6 +535,15 @@ OPTION_GROUPS: tuple[tuple[str, tuple[Opt, ...]], ...] = (
                 "str",
                 "prefix_root",
                 DEFAULT_PREFIX_ROOT,
+            ),
+            Opt(
+                ("--work-dir",),
+                "Private download and build folder. Existing builds beside the script stay there "
+                "unless you specify a different folder. Choose a disk if /tmp is a small tmpfs.",
+                "DIR",
+                "str",
+                "work_dir",
+                DEFAULT_WORK_DIR,
             ),
             Opt(
                 ("--keep-cache",),
@@ -628,8 +583,8 @@ OPTION_GROUPS: tuple[tuple[str, tuple[Opt, ...]], ...] = (
             Opt(
                 ("-v", "--verbose"),
                 "Stream the full output of configure, make, the tests and the package manager. "
-                "Without it, one line per key step appears under a live status line. Full logs are"
-                " always kept in logs/.",
+                "The default shows stage progress. A ~ marks estimates based on compile counts "
+                "or link-time optimization (LTO) outputs. Full logs are kept in logs/.",
                 dest="verbose",
             ),
             Opt(
@@ -664,97 +619,129 @@ EXAMPLES = (
 WORKFLOW = (
     (
         "Choose",
-        "Lists the stable releases on ftp.gnu.org and asks which to build. Several releases are "
-        "built in turn, with one summary at the end.",
+        (
+            "Lists the stable releases on ftp.gnu.org and asks which to build. Several releases are "
+            "built in turn, with one summary at the end."
+        ),
     ),
     (
         "Verify",
-        "Downloads gcc-X.Y.Z.tar.xz beside this script and checks that its GnuPG signature "
-        "comes from one of GCC's published release keys.",
+        (
+            "Downloads gcc-X.Y.Z.tar.xz into the work folder or reuses a local copy. Checks "
+            "the signature against GCC's release keys."
+        ),
     ),
     ("Packages", "Installs missing build packages with apt, dnf, zypper or pacman (after asking)."),
     (
         "Extract",
-        "Unpacks into gcc_X.Y.Z_installer/ beside the script, builds in its build/ folder and "
-        "logs to its logs/ folder.",
+        (
+            "Unpacks into gcc_X.Y.Z_installer/ in the work folder, builds in its build/ folder and "
+            "logs to its logs/ folder."
+        ),
     ),
     (
         "Configure",
-        "Tunes for this machine: native CPU code for GCC and its output, an LTO and "
-        "profile-guided bootstrap, shared runtime libraries, release checking. The OS gcc builds "
-        "stage 1, then GCC rebuilds itself.",
+        (
+            "Tunes for this machine: native CPU code for GCC and its output, an LTO and "
+            "profile-guided bootstrap, shared runtime libraries, release checking. The OS gcc builds "
+            "stage 1, then GCC rebuilds itself."
+        ),
     ),
     (
         "Install",
-        "Installs into a staging folder as you, copies it into <prefix-root>/gcc-X.Y.Z with "
-        "sudo, and adds a RUNPATH rule so programs find its libstdc++.",
+        (
+            "Installs into a staging folder as you, copies it into <prefix-root>/gcc-X.Y.Z with "
+            "sudo, and adds a RUNPATH rule so programs find its libstdc++."
+        ),
     ),
     ("Test", "Builds and runs test programs with the installed compiler."),
     (
         "Default",
-        "Offers to make it (or another GCC here) the default in /usr/local/bin and to add "
-        "commands such as gcc-16.2.0. /usr/bin is never touched.",
+        (
+            "Offers to make it (or another GCC here) the default in /usr/local/bin and to add "
+            "commands such as gcc-16.2.0. /usr/bin is never touched."
+        ),
     ),
     (
         "Clean up",
-        "Asks whether to delete the source and build trees (logs are kept); --keep-cache "
-        "answers no.",
+        (
+            "Asks whether to delete the source and build trees (logs are kept); --keep-cache "
+            "answers no."
+        ),
     ),
     (
         "Resume",
-        "After an interrupted or failed build, the next run with the same settings offers to "
-        "continue where make stopped.",
+        (
+            "After an interrupted or failed build, the next run with the same settings offers to "
+            "continue where make stopped."
+        ),
     ),
 )
 
 NOTES = (
     (
         "Privileges",
-        "Run as your normal user. sudo is used only for the package manager, copying the "
-        "installation into place, the RUNPATH specs file and the links in /usr/local/bin; make "
-        "never runs as root.",
+        (
+            "Run as your normal user. sudo is used only for the package manager, copying the "
+            "installation into place, the RUNPATH specs file and the links in /usr/local/bin; make "
+            "never runs as root."
+        ),
     ),
     (
         "Safety",
-        "An existing installation directory is never overwritten. An incomplete one from an "
-        "earlier run is deleted only after you confirm.",
+        (
+            "An existing installation directory is never overwritten. An incomplete one from an "
+            "earlier run is deleted only after you confirm."
+        ),
     ),
     (
         "iconv",
-        "If GNU libiconv's iconv.h is in /usr/local/include, the build uses glibc's instead, so "
-        "GCC never depends on libiconv.so.2. Nothing on the system changes.",
+        (
+            "If GNU libiconv's iconv.h is in /usr/local/include, the build uses glibc's instead, so "
+            "GCC never depends on libiconv.so.2. Nothing on the system changes."
+        ),
     ),
     (
         "Resuming",
-        "Relies on make deleting half-written files when stopped. That holds after Ctrl-C, "
-        "SIGTERM or a closed terminal; after kill -9, a crash or a power cut the script suggests "
-        "starting over.",
+        (
+            "Relies on make deleting half-written files when stopped. That holds after Ctrl-C, "
+            "SIGTERM or a closed terminal; after kill -9, a crash or a power cut the script suggests "
+            "starting over."
+        ),
     ),
     (
         "Hardening",
-        "PIE is on by default, and -fstack-protector-strong when the distro compiler has it. "
-        "Some distro compilers (Ubuntu's, for one) also default to -D_FORTIFY_SOURCE, -Wformat "
-        "-Wformat-security, -fstack-clash-protection, -fcf-protection and -z relro -z now "
-        "through patches upstream GCC lacks. Pass them yourself, or use -fhardened (GCC 14+), "
-        "which covers most of them.",
+        (
+            "PIE is on by default, and -fstack-protector-strong when the distro compiler has it. "
+            "Some distro compilers (Ubuntu's, for one) also default to -D_FORTIFY_SOURCE, -Wformat "
+            "-Wformat-security, -fstack-clash-protection, -fcf-protection and -z relro -z now "
+            "through patches upstream GCC lacks. Pass them yourself, or use -fhardened (GCC 14+), "
+            "which covers most of them."
+        ),
     ),
     (
         "Portability",
-        "Programs you compile target this computer's CPU (-march=native) and find this GCC's "
-        "runtime libraries through a RUNPATH. For binaries meant for other machines, pass an "
-        "explicit -march (e.g. x86-64-v2) plus -static-libstdc++ -static-libgcc.",
+        (
+            "Programs you compile target this computer's CPU (-march=native) and find this GCC's "
+            "runtime libraries through a RUNPATH. For binaries meant for other machines, pass an "
+            "explicit -march (e.g. x86-64-v2) plus -static-libstdc++ -static-libgcc."
+        ),
     ),
     (
         "User-Agent",
-        "Downloads send the first User-Agent found: the output of user_agent_lookup.sh from "
-        "slyfox1186/script-repo (run with curl and bash), then $USER_AGENT, then one built from "
-        "Chrome's release API, else this script's own name.",
+        (
+            "Downloads send the first User-Agent found: the output of user_agent_lookup.sh from "
+            "slyfox1186/script-repo (run with curl and bash), then $USER_AGENT, then one built from "
+            "Chrome's release API, else this script's own name."
+        ),
     ),
     (
         "Time & disk",
-        "A build takes a long time (hours with --run-tests) and tens of GiB of disk. When "
-        "building several releases you are asked once, at the start, whether to delete each "
-        "one's build trees after it installs.",
+        (
+            "A build takes a long time (hours with --run-tests) and tens of GiB in /tmp by default. Use --work-dir to choose a larger disk. When "
+            "building several releases you are asked once, at the start, whether to delete each "
+            "one's build trees after it installs."
+        ),
     ),
 )
 
@@ -780,7 +767,7 @@ HELP_TOKEN_RE = re.compile(
     | (?P<env>\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b)
     | (?P<tool>\b(?:apt|dnf|zypper|pacman|sudo)\b)
     """,
-    re.X,
+    re.VERBOSE,
 )
 HELP_TOKEN_STYLES: dict[str, tuple[str, ...]] = {
     "url": ("underline", "bblue"),
@@ -815,7 +802,8 @@ def _wrap(text: str, width: int) -> list[str]:
 def _columns(
     left_plain: str, left: str, text: str, *, indent: int, col: int, width: int
 ) -> list[str]:
-    """`left` in a column of `col` characters, then `text` wrapped beside it.
+    """
+    `left` in a column of `col` characters, then `text` wrapped beside it.
 
     When `left` does not fit the column, or the screen is narrow, the text goes below it.
     """
@@ -910,7 +898,7 @@ def render_help() -> str:
 
     section("GOOD TO KNOW")
     note_w = max(len(label) for label, _ in NOTES) + 4
-    bullet = S.sym("•", "*")
+    bullet = "-"
     for n, (label, note) in enumerate(NOTES):
         if n:
             lines.append("")
@@ -1049,6 +1037,7 @@ class SudoKeeper:
             self._thread = None
 
 
+@final
 class MemorySampler:
     """Records the lowest MemAvailable seen while a step runs."""
 
@@ -1097,28 +1086,91 @@ BUILD_MILESTONES: tuple[Milestone, ...] = (
     ),
     (re.compile(r"^Bootstrap comparison failure!"), lambda m: "bootstrap comparison FAILED"),
 )
+ERROR_LINE_RE = re.compile(r": (?:fatal )?error:|\*\*\* |\bError \d+$|^E: ")
+WARNING_LINE_RE = re.compile(r": warning:|^W: ")
 CHECK_MILESTONES: tuple[Milestone, ...] = (
     (re.compile(r"^\s*=== (\S+) Summary ===?"), lambda m: f"{m.group(1)} test suite finished"),
 )
 STAGE_NAMES = {
-    "stage1": "stage 1: minimal compiler built by the host compiler",
-    "stage2": "stage 2: compiler rebuilt by itself",
-    "stage3": "stage 3: rebuilt again for the comparison",
-    "stage4": "stage 4",
-    "stageprofile": "profile stage: instrumented compiler",
-    "stagetrain": "training stage: the instrumented compiler builds GCC to record profiles",
-    "stagefeedback": "feedback stage: final compiler optimized with the recorded profiles",
-    "stageautoprofile": "autoprofile stage",
-    "stageautofeedback": "autofeedback stage",
+    "stage1": "Initial compiler",
+    "stage2": "Rebuilt compiler",
+    "stage3": "Comparison build",
+    "stageprofile": "Instrumented compiler",
+    "stagetrain": "Profile training",
+    "stagefeedback": "Optimized compiler",
 }
+PROFILE_STAGES = ("stage1", "stageprofile", "stagetrain", "stagefeedback")
+BOOTSTRAP_STAGES = ("stage1", "stage2", "stage3")
+
+
+def live_terminal() -> bool:
+    return sys.stdout.isatty() and os.environ.get("TERM") != "dumb"
+
+
+def progress_row(
+    label: str, percent: int | None, suffix: str = "", *, estimate: bool = False
+) -> str:
+    width = max(1, shutil.get_terminal_size((100, 24)).columns - 1)
+    value = "" if percent is None else f"{'~' if estimate else ''}{percent}%"
+    size = min(32, max(5, width - len(label) - 22))
+    if percent is None:
+        # Activity only. A moving segment makes no claim about time remaining.
+        pos = int(time.monotonic() * 3) % (2 * (size - 3))
+        start = min(pos, 2 * (size - 3) - pos)
+        bar = "." * start + "###" + "." * (size - start - 3)
+    else:
+        filled = max(int(percent > 0), size * percent // 100)
+        bar = "#" * filled + "." * (size - filled)
+    text = f"  {label} [{bar}] {value:>5}  {suffix}".rstrip()
+    if len(text) > width:
+        text = f"{label} [{bar}] {value} {suffix}".rstrip()
+    text = text[:width]
+    return text.replace(f"[{bar}]", S(f"[{bar}]", "bgreen" if percent == 100 else "bcyan"), 1)
+
+
+def show_progress(label: str, done: int, total: int, detail: str = "") -> None:
+    if live_terminal():
+        pct = min(99, done * 100 // total) if total else None
+        sys.stdout.write("\r\033[2K" + progress_row(label, pct, detail))
+        sys.stdout.flush()
+
+
+def clear_progress() -> None:
+    if live_terminal():
+        sys.stdout.write("\r\033[2K")
+        sys.stdout.flush()
+
+
+def _activity(name: str, line: str) -> tuple[str, str] | None:
+    if name.startswith("build"):
+        if line.startswith("Linking "):
+            m = re.match(r"Linking (\S+) \|([ =>-]+)\|", line)
+            if m:
+                # GCC's percentage is the target index. Parallel links finish out of order.
+                return ("link" if "--" in m[2] else "linked", m[1])
+        if " -c " in line and " -o " in line:
+            obj = re.search(r" -o (\S+\.o)(?:\s|$)", line)
+            if obj:
+                source = re.search(r" (\S+\.(?:c|cc|cpp|cxx|S|m|f90))(?:\s|$)", line)
+                return "compile", os.path.basename(source[1] if source else obj[1])
+    if name == "configure" and line.startswith("checking "):
+        return "check", line[9:].split("...", 1)[0]
+    if name == "check":
+        if line.startswith("Running ") and ".exp" in line:
+            return "test", os.path.basename(line.split(".exp", 1)[0]) + ".exp"
+        if line.startswith(("PASS:", "FAIL:", "XFAIL:", "XPASS:", "UNSUPPORTED:", "UNRESOLVED:")):
+            return "result", line.strip()
+    if name == "install" and " -> " in line:
+        return "copy", os.path.basename(line.split(" -> ", 1)[0].strip("'"))
+    if name.startswith("install-") and "install" in line and line.strip():
+        return "install", os.path.basename(line.split()[-1].strip("'"))
+    if name.endswith(("-install", "-update")) and line.strip():
+        return "package", line.strip()
+    return None
 
 
 class Runner:
-    """Runs long commands, always logging their output.
-
-    Quiet mode shows one line per key step under a live status line; verbose mode also streams the
-    full output.
-    """
+    """Keep the complete output in the log in both terminal modes."""
 
     def __init__(self, log_dir: Path, verbose: bool) -> None:
         self.log_dir = log_dir
@@ -1144,16 +1196,24 @@ class Runner:
         umask: int = -1,
         watch: re.Pattern[str] | None = None,
     ) -> int:
-        self.counter += 1
         self.watch_hit = False
-        log_path = self.log_dir / f"{self.counter:02d}-{name}.log"
+        while True:
+            self.counter += 1
+            log_path = self.log_dir / f"{self.counter:02d}-{name}.log"
+            if not os.path.lexists(log_path):
+                break
         full = privileged(cmd) if privileged_cmd else list(cmd)
         tail: deque[str] = deque(maxlen=40)
-        events: queue.Queue[str] = queue.Queue()
+        events: queue.Queue[tuple[str, str]] = queue.Queue()
+        # make briefly switches back to stage 1 to check prerequisites on resume.
+        resume_stage = current_stage(stage_file.parent) if stage_file else ""
         started = time.monotonic()
         if self.verbose:
-            out(S(f"  $ {shlex.join(full)}", "dim"))
-        with open(log_path, "w", encoding="utf-8", errors="replace") as log:
+            out()
+            out(
+                f"  {S(S.sym('┌─', '+-'), 'dim')} {S(name, 'bold', 'bcyan')}  {S('$ ' + shlex.join(full), 'dim')}"
+            )
+        with open(log_path, "x", encoding="utf-8", errors="replace") as log:
             log.write(f"$ {shlex.join(full)}\n# cwd: {cwd or os.getcwd()}\n\n")
             log.flush()
             try:
@@ -1173,20 +1233,37 @@ class Runner:
                 raise InstallerError(f"Cannot run {full[0]}: {exc}") from exc
             if proc.stdout is None:
                 raise InstallerError(f"No output pipe for {full[0]}.")
-            pump = _Pump(proc.stdout, log, tail, events, milestones, echo=self.verbose, watch=watch)
+            pump = _Pump(
+                proc.stdout,
+                log,
+                tail,
+                events,
+                milestones,
+                name=name,
+                echo=self.verbose,
+                watch=watch,
+            )
             reader = threading.Thread(target=pump.run, name=f"pump-{name}", daemon=True)
             reader.start()
             status = _StatusLine(
-                name, log_path, started, stage_file, events, quiet=not self.verbose
+                name,
+                started,
+                stage_file,
+                events,
+                quiet=not self.verbose,
+                target=cmd[-1],
+                scratch=env.get("TMPDIR") if stage_file and env else None,
+                resume_stage=resume_stage,
             )
             try:
+                status.tick()
                 while True:
                     try:
-                        rc = proc.wait(timeout=1)
+                        rc = proc.wait(timeout=0.33 if status.tty else 1)
                         break
                     except subprocess.TimeoutExpired:
                         status.tick()
-            except KeyboardInterrupt:
+            except (KeyboardInterrupt, OSError):
                 # Stop the children first: after a hangup, writing to the terminal can fail.
                 self.forced_stop = _terminate(proc, own_group=not privileged_cmd)
                 with contextlib.suppress(OSError):
@@ -1203,16 +1280,20 @@ class Runner:
             status.finish(success=rc == 0)
             if reader.is_alive():
                 warn(f"{name}: a leftover process still holds its output; the rest is not logged.")
-        elapsed = time.monotonic() - started
+        took = fmt_duration(time.monotonic() - started)
+        if self.verbose:
+            mark = S("OK", "bgreen", "bold") if rc == 0 else S(f"Exit {rc}", "bred", "bold")
+            out(f"  {S(S.sym('└─', '+-'), 'dim')} {mark} {name} ({took})")
+        elif not status.tty and rc == 0:
+            ok(f"{name} ({took})")
         if rc != 0 and check:
-            fail(f"{name} failed (exit {rc}) after {fmt_duration(elapsed)}.")
             if not self.verbose:
                 print("    Last lines of output:", file=sys.stderr)
                 for line in tail:
                     print(f"    {S(line.rstrip(), 'dim')}", file=sys.stderr)
-            raise InstallerError(f"{name} failed.", f"Full log: {log_path}")
-        if rc == 0:
-            ok(f"{name} {S(f'({fmt_duration(elapsed)})', 'dim')}")
+            raise InstallerError(
+                f"{name} failed (exit {rc}) after {took}.", f"Full log: {log_path}"
+            )
         return rc
 
 
@@ -1224,13 +1305,15 @@ class _Pump:
         stream: IO[bytes],
         log: IO[str],
         tail: deque[str],
-        events: queue.Queue[str],
+        events: queue.Queue[tuple[str, str]],
         milestones: Sequence[Milestone],
         *,
+        name: str,
         echo: bool,
         watch: re.Pattern[str] | None = None,
     ) -> None:
         self.stream, self.log, self.tail, self.events = stream, log, tail, events
+        self.name = name
         self.milestones, self.echo, self.watch = milestones, echo, watch
         self.watch_hit = False
         self._lock = threading.Lock()
@@ -1254,21 +1337,35 @@ class _Pump:
             if self.watch is not None and not self.watch_hit and self.watch.search(line):
                 self.watch_hit = True
             if self.echo:
-                sys.stdout.write(line)
-                sys.stdout.flush()
+                self._echo(line)
                 continue
             for pattern, describe in self.milestones:
                 match = pattern.match(line)
                 if match:
                     text = describe(match)
                     if text != last:
-                        self.events.put(text)
+                        self.events.put(("milestone", text))
                         last = text
                     break
+            else:
+                activity = _activity(self.name, line)
+                if activity:
+                    self.events.put(activity)
+
+    def _echo(self, line: str) -> None:
+        text = line.rstrip("\r\n").rsplit("\r", 1)[-1]
+        if ERROR_LINE_RE.search(text):
+            text = S(text, "bred")
+        elif WARNING_LINE_RE.search(text):
+            text = S(text, "yellow")
+        elif any(pattern.match(text) for pattern, _ in self.milestones):
+            text = S(text, "bold", "bcyan")
+        out(f"  {S(S.sym('│', '|'), 'dim')} {text}")
 
 
 def _terminate(proc: subprocess.Popen[bytes], own_group: bool) -> bool:
-    """Stop a child after Ctrl-C, SIGTERM or SIGHUP; True if its group needed SIGKILL.
+    """
+    Stop a child after Ctrl-C, SIGTERM or SIGHUP; True if its group needed SIGKILL.
 
     An unprivileged child leads its own session, so its process group gets TERM, then KILL. sudo
     shares the terminal's process group, so Ctrl-C already reached it; it relays SIGTERM, and is
@@ -1298,98 +1395,285 @@ def _terminate(proc: subprocess.Popen[bytes], own_group: bool) -> bool:
     return False
 
 
-class _StatusLine:
-    """Quiet-mode display: milestone lines scroll above a single live status line."""
+def lto_progress(scratch: str) -> dict[str, tuple[int, int]]:
+    """
+    GCC's lto-wrapper generates a silent makefile for each parallel link. Its input
+    partitions stay in place until make exits. Output files can still be open.
+    """
+    try:
+        files = os.listdir(scratch)
+    except OSError:
+        return {}
+    counts = {}
+    for name in files:
+        if not name.endswith(".mk"):
+            continue
+        path = Path(scratch) / name
+        if not owned_file(path):
+            continue
+        try:
+            with path.open(encoding="utf-8", errors="replace") as stream:
+                first, recipe = stream.readline(4096), stream.readline(65536)
+        except OSError:
+            continue
+        prefix = re.fullmatch(r"(\w+\.ltrans)\d+\.ltrans\.o:", os.path.basename(first.strip()))
+        target = re.search(r"'-dumpbase' '(?:\./)?([\w.+-]+)\.ltrans\d+\.ltrans'", recipe)
+        if not prefix or not target:
+            continue
+        objects = [f for f in files if f.startswith(prefix[1]) and f.endswith(".o")]
+        outputs = sum(f.endswith(".ltrans.o") for f in objects)
+        total = len(objects) - outputs
+        if total and outputs <= total:
+            counts[target[1]] = outputs, total
+    return counts
 
-    PLAIN_HEARTBEAT = 300  # seconds between "still running" lines when stdout is not a terminal
+
+# GCC's generated Makefile lists the enabled link targets by language index.
+# The executable names come from the corresponding Make-lang.in files.
+LINK_PROGRAMS = {
+    "c": "cc1",
+    "c++": "cc1plus",
+    "lto1": "lto1",
+    "lto2": "lto-dump",
+    "fortran": "f951",
+    "objc": "cc1obj",
+    "obj-c++": "cc1objplus",
+    "ada": "gnat1",
+    "d": "d21",
+    "go": "go1",
+    "m2": "cc1gm2",
+    "cobol": "cobol1",
+    "algol68": "a681",
+    "rust": "crab1",
+}
+
+
+def compiler_links(directory: Path) -> set[str]:
+    try:
+        text = (directory / "Makefile").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return set()
+    count = re.search(r"^SERIAL_COUNT\s*=\s*(\d+)$", text, re.MULTILINE)
+    indices = re.findall(r"^INDEX\.(\S+)\s*=\s*\d+$", text, re.MULTILINE)
+    names = {LINK_PROGRAMS[key] for key in indices if key in LINK_PROGRAMS}
+    return names if count and str(len(names)) == count[1] else set()
+
+
+class _StatusLine:
+    """Redraw only the current command. Redirected output keeps timestamped milestones."""
 
     def __init__(
         self,
         name: str,
-        log: Path,
         started: float,
         stage_file: Path | None,
-        events: queue.Queue[str],
+        events: queue.Queue[tuple[str, str]],
         *,
         quiet: bool,
+        target: str,
+        scratch: str | None = None,
+        resume_stage: str = "",
     ) -> None:
-        self.name, self.log, self.started = name, log, started
+        self.name, self.started = name, started
         self.stage_file, self.events, self.quiet = stage_file, events, quiet
-        self.tty = sys.stdout.isatty()
-        self.last_plain = started
-        self.spin = 0
+        self.tty = quiet and live_terminal()
+        self.scratch = scratch
+        self.last_plain = self.stage_started = started
+        self.stages = PROFILE_STAGES if target == "profiledbootstrap" else BOOTSTRAP_STAGES
+        self.resume_stage = resume_stage
         self.stage = ""
-        self.stage_started = started
+        self.completed: dict[str, str] = {}
+        self.previous = self.compiles = self.rows = 0
+        self.links: set[str] = set()
+        self.linked: set[str] = set()
+        self.partials: dict[str, float] = {}
+        self.targets: set[str] | None = None
+        self.counts: dict[str, int] = {}
+        self.detail = ""
 
-    def _read_stage(self) -> str:
-        if self.stage_file is None:
-            return ""
-        try:
-            return self.stage_file.read_text(encoding="ascii").strip()
-        except OSError:
-            return ""
-
-    def _milestone(self, symbol: str, text: str, style: str) -> None:
-        self.clear()
-        stamp = fmt_duration(time.monotonic() - self.started)
-        out(f"    {S(symbol, style)} {S(stamp, 'dim')}  {text}")
+    def _change_stage(self, stage: str) -> None:
+        if stage not in self.stages or stage == self.stage:
+            return
+        now = time.monotonic()
+        if self.stage:
+            if self.stages.index(stage) > self.stages.index(self.stage):
+                reused = self.stage in self.completed and not self.compiles and not self.linked
+                if not reused:
+                    self.completed[self.stage] = fmt_duration(now - self.stage_started)
+                self.previous = self.compiles if self.stage != self.resume_stage else 0
+            else:
+                # make revisits earlier stages when resuming a bootstrap.
+                self.previous = 0
+                self.completed.clear()
+            self.compiles = 0
+            self.links.clear()
+            self.linked.clear()
+            self.partials.clear()
+            self.targets = None
+            self.detail = ""
+        self.stage, self.stage_started = stage, now
+        if self.resume_stage in self.stages:
+            for earlier in self.stages[: self.stages.index(self.resume_stage)]:
+                self.completed.setdefault(earlier, "Reused")
+        if not self.tty:
+            info(f"{fmt_duration(now - self.started)}  {STAGE_NAMES[stage]}")
 
     def _drain(self) -> None:
         while True:
             try:
-                text = self.events.get_nowait()
+                kind, text = self.events.get_nowait()
             except queue.Empty:
-                return
-            style = "bred" if "FAILED" in text else "cyan"
-            self._milestone(S.sym("·", "-"), text, style)
+                break
+            text = re.sub(r"[^ -~]", "?", text[:200])
+            if kind == "milestone":
+                if text.startswith("stage "):
+                    key, _, text = text.partition(": ")
+                    self._change_stage(key.replace(" ", ""))
+                if not self.tty or "FAILED" in text:
+                    self.clear()
+                    info(f"{fmt_duration(time.monotonic() - self.started)}  {text}")
+                self.detail = text
+            elif kind == "compile":
+                self.compiles += 1
+                self.detail = f"Compiling {text}"
+            elif kind == "link":
+                self.links.add(text)
+                self.linked.discard(text)
+                self.partials.pop(text, None)
+            elif kind == "linked":
+                self.links.discard(text)
+                self.linked.add(text)
+                self.detail = f"Linked {text}"
+            else:
+                self.counts[kind] = self.counts.get(kind, 0) + 1
+                labels = {
+                    "check": "checks",
+                    "test": "test scripts",
+                    "result": "results",
+                    "copy": "entries",
+                    "install": "install lines",
+                    "package": "updates",
+                }
+                self.detail = f"{self.counts[kind]:,} {labels[kind]}  {text}"
+        if self.stage_file is not None:
+            with contextlib.suppress(OSError, UnicodeError):
+                self._change_stage(self.stage_file.read_text(encoding="ascii").strip())
 
-    def _check_stage(self) -> None:
-        stage = self._read_stage()
-        if not stage or stage == self.stage:
-            return
-        self._end_stage()
-        self.stage, self.stage_started = stage, time.monotonic()
-        self._milestone(S.sym("▶", ">"), S(STAGE_NAMES.get(stage, stage), "bold"), "bmagenta")
+    def _link_counts(self, active: set[str]) -> tuple[int, int]:
+        if self.targets is None and self.stage_file:
+            directory = self.stage_file.parent / "gcc"
+            self.targets = compiler_links(directory)
+            if self.stage == self.resume_stage:
+                for name in self.targets - active:
+                    program = directory / name
+                    if owned_file(program) and os.access(program, os.X_OK):
+                        self.linked.add(name)
+        if not self.targets or not active.issubset(self.targets):
+            return len(self.linked - active), 0
+        return len((self.linked & self.targets) - active), len(self.targets)
 
-    def _end_stage(self) -> None:
+    def _lines(self, success: bool | None = None) -> list[str]:
+        now = time.monotonic()
+        elapsed = fmt_duration(now - self.started)
+        state = "Failed" if success is False else elapsed
+        detail = self.detail
+        lto = lto_progress(self.scratch) if self.scratch and self.stage and success is None else {}
+        active = self.links.union(lto)
+        if active:
+            detail = "Linking " + ", ".join(sorted(active))
+        if self.compiles and (active or self.previous or self.linked):
+            detail += f"  {self.compiles:,} compile commands"
+        cols, height = shutil.get_terminal_size((100, 24))
+        rows = []
         if self.stage:
-            took = fmt_duration(time.monotonic() - self.stage_started)
-            label = STAGE_NAMES.get(self.stage, self.stage).split(": ")[0]
-            self._milestone(S.sym("✔", "OK"), f"{label} done ({took})", "bgreen")
+            for i, stage in enumerate(self.stages, 1):
+                if height < len(self.stages) + 3 and stage != self.stage:
+                    continue
+                label = f"{i} {STAGE_NAMES[stage]:<21}" if cols >= 54 else f"Stage {i}"
+                if stage == self.stage:
+                    took = fmt_duration(now - self.stage_started)
+                    if success:
+                        rows.append(progress_row(label, 100, took))
+                    elif success is False:
+                        rows.append(S(f"  {label} Failed  {took}"[: cols - 1], "bred"))
+                    elif active:
+                        done, total = self._link_counts(active)
+                        if total:
+                            # GCC removes its temporary files before announcing the finished link.
+                            for name, (n, size) in lto.items():
+                                self.partials[name] = n / size
+                            partial = sum(self.partials.get(name, 0) for name in active)
+                            pct = min(99, int(100 * (done + partial) / total))
+                            rows.append(
+                                progress_row(
+                                    label, pct, f"{done}/{total} links", estimate=partial > 0
+                                )
+                            )
+                        else:
+                            rows.append(f"  {label} Linking  {done} finished"[: cols - 1])
+                    elif self.previous and self.compiles and not self.linked:
+                        pct = min(99, self.compiles * 100 // self.previous)
+                        rows.append(progress_row(label, pct, "Compiling", estimate=True))
+                    else:
+                        if self.linked:
+                            status = f"{len(self.linked)} links finished"
+                        elif self.compiles:
+                            status = f"{self.compiles:,} compile commands"
+                        else:
+                            status = "Checking build"
+                        rows.append(f"  {label} {status}"[: cols - 1])
+                elif stage in self.completed:
+                    rows.append(progress_row(label, 100, self.completed[stage]))
+                elif success is None and height >= len(self.stages) + 3:
+                    earlier = i <= self.stages.index(self.stage)
+                    rows.append(progress_row(label, 0, "Skipped" if earlier else "Pending"))
+            stage_time = fmt_duration(now - self.stage_started)
+            timers = f"Stage {stage_time}  Run {elapsed}"
+            if len(detail) + len(timers) + 5 <= cols:
+                detail = f"{detail}  {timers}".strip()
+            else:
+                detail = f"{elapsed}  {detail}".rstrip()
+        else:
+            rows.append(progress_row(self.name, 100 if success else None, state))
+        for name in sorted(lto)[: max(0, height - len(rows) - 2)]:
+            n, total = lto[name]
+            label = f"LTO {name}"[:22].ljust(23 if cols >= 54 else 12)
+            rows.append(
+                progress_row(label, min(99, n * 100 // total), f"{n}/{total}", estimate=True)
+            )
+        if detail and success is None and height > len(rows):
+            rows.append(("  " + detail)[: max(1, cols - 1)])
+        return rows
 
     def tick(self) -> None:
         if not self.quiet:
             return
         self._drain()
-        self._check_stage()
-        elapsed = time.monotonic() - self.started
-        stage_txt = f" [{self.stage}]" if self.stage else ""
         if self.tty:
-            frames = S.sym("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏", "|/-\\")
-            self.spin = (self.spin + 1) % len(frames)
-            line = (
-                f"  {S(frames[self.spin], 'bcyan')} {self.name}{S(stage_txt, 'bmagenta')} "
-                f"{S(fmt_duration(elapsed), 'bold')}  {S(str(self.log), 'dim')}"
-            )
-            if visible_len(line) > term_width() - 1:
-                line = f"  {frames[self.spin]} {self.name}{stage_txt} {fmt_duration(elapsed)}"
-            sys.stdout.write("\r\033[2K" + line)
+            self.clear()
+            lines = self._lines()
+            sys.stdout.write("\n".join(lines))
             sys.stdout.flush()
-        elif time.monotonic() - self.last_plain >= self.PLAIN_HEARTBEAT:
+            self.rows = len(lines)
+        elif time.monotonic() - self.last_plain >= 30:
             self.last_plain = time.monotonic()
-            out(f"    … {self.name}{stage_txt} still running ({fmt_duration(elapsed)})")
+            elapsed = fmt_duration(self.last_plain - self.started)
+            detail = "Linking " + ", ".join(sorted(self.links)) if self.links else self.detail
+            count = f"  {self.compiles:,} compile commands" if self.compiles else ""
+            info(f"{self.name} {self.stage} {elapsed}  {detail}{count}")
 
     def finish(self, *, success: bool) -> None:
         if self.quiet:
             self._drain()
-            if success:
-                self._end_stage()
-        self.clear()
+            self.clear()
+            if self.tty:
+                out("\n".join(self._lines(success)))
 
     def clear(self) -> None:
-        if self.quiet and self.tty:
-            sys.stdout.write("\r\033[2K")
+        if self.rows:
+            sys.stdout.write("\r\033[2K" + "\033[1A\r\033[2K" * (self.rows - 1))
             sys.stdout.flush()
+            self.rows = 0
 
 
 # ───────────────────────────────────────────────────────────────────────────── prompts
@@ -1600,14 +1884,19 @@ def installed_packages(family: str, packages: Sequence[str]) -> set[str]:
     raise InstallerError(f"No package query for the {family} family.")
 
 
+APT = (
+    "env",
+    "DEBIAN_FRONTEND=noninteractive",
+    "apt",
+    "-o",
+    "Apt::Cmd::Disable-Script-Warning=true",
+)
+
+
 def package_install_commands(family: str, packages: Sequence[str]) -> list[tuple[str, list[str]]]:
     """(log name, command) steps that install packages non-interactively; run them with sudo."""
     if family == "debian":
-        # Output goes to a log, so apt would warn that its CLI is unstable; it has honored this
-        # option since at least 2.0.2.
-        apt = ["env", "DEBIAN_FRONTEND=noninteractive", "apt", "-o"]
-        apt.append("Apt::Cmd::Disable-Script-Warning=true")
-        return [("apt-install", [*apt, "install", "-y", "--no-install-recommends", *packages])]
+        return [("apt-install", [*APT, "install", "-y", "--no-install-recommends", *packages])]
     if family == "fedora":
         dnf = "dnf" if shutil.which("dnf", path=DEFAULT_PATH) else "yum"
         return [(f"{dnf}-install", [dnf, "install", "-y", *packages])]
@@ -1621,7 +1910,8 @@ def package_install_commands(family: str, packages: Sequence[str]) -> list[tuple
 
 
 def native_triplet() -> str:
-    """The host triplet the system gcc reports (x86_64-linux-gnu, x86_64-redhat-linux,
+    """
+    The host triplet the system gcc reports (x86_64-linux-gnu, x86_64-redhat-linux,
     x86_64-pc-linux-gnu, …), checked against dpkg where it exists.
     """
     env = clean_env()  # built from scratch, so DEB_HOST_* overrides cannot leak in
@@ -1656,7 +1946,8 @@ class HostToolchain:
 
 
 def binutils_version(ld_version: str) -> tuple[int, int] | None:
-    """Binutils release from the first line of 'ld --version', e.g.
+    """
+    Binutils release from the first line of 'ld --version', e.g.
 
     'GNU ld (GNU Binutils for Ubuntu) 2.42'                          -> (2, 42)
     'GNU ld version 2.41-37.fc40'                                    -> (2, 41)
@@ -1672,7 +1963,8 @@ def binutils_version(ld_version: str) -> tuple[int, int] | None:
 
 
 def host_toolchain(target_major: int, iconv_shim_dir: Path) -> HostToolchain:
-    """The OS gcc/g++ that build stage 1; later stages use the new GCC.
+    """
+    The OS gcc/g++ that build stage 1; later stages use the new GCC.
 
     INSTALL/build.html recommends GCC for stage 1 of 'make profiledbootstrap'.
     """
@@ -1710,7 +2002,9 @@ def host_toolchain(target_major: int, iconv_shim_dir: Path) -> HostToolchain:
         make_version=capture([HOST_MAKE, "--version"], env=env).stdout.split("\n")[0],
         ld_version=capture(["ld", "--version"], env=env).stdout.split("\n")[0],
         linker_plugin="-plugin" in ld_help,
-        ssp_strong_default=re.search(r"^\s*-fstack-protector-strong\s+\[enabled\]", ssp, re.M)
+        ssp_strong_default=re.search(
+            r"^\s*-fstack-protector-strong\s+\[enabled\]", ssp, re.MULTILINE
+        )
         is not None,
         iconv_header=iconv_header,
         iconv_shim=iconv_shim,
@@ -1718,7 +2012,8 @@ def host_toolchain(target_major: int, iconv_shim_dir: Path) -> HostToolchain:
 
 
 def check_multilib_headers(packages: Sequence[str], *, dry_run: bool) -> None:
-    """Fail early if the OS gcc cannot build a 32-bit program.
+    """
+    Fail early if the OS gcc cannot build a 32-bit program.
 
     The -m32 runtimes need the same 32-bit headers and libraries, so a missing package shows up in
     seconds instead of hours into the bootstrap.
@@ -1766,7 +2061,8 @@ def iconv_include_env(shim: str) -> dict[str, str]:
 
 
 def glibc_iconv(cc: str, env: dict[str, str], shim_dir: Path) -> tuple[str, str]:
-    """(the <iconv.h> every stage compiles against, include directory selecting it or '').
+    """
+    (the <iconv.h> every stage compiles against, include directory selecting it or '').
 
     GCC searches /usr/local/include before /usr/include, so a GNU libiconv installed there would
     replace glibc's iconv for the whole build, and libstdc++.so.6 and the compiler would then need
@@ -1934,7 +2230,8 @@ def by_major(releases: Sequence[Version]) -> dict[int, list[Version]]:
 
 
 def parse_series(text: str, available: Sequence[int] | None = None) -> list[int]:
-    """'15', '13,15', '11-13' or 'all' -> sorted series numbers.
+    """
+    '15', '13,15', '11-13' or 'all' -> sorted series numbers.
 
     With `available`, each number must be published, 'all' means all of them and a range keeps the
     published ones. Without it, only the syntax and the minimum are checked.
@@ -1977,10 +2274,10 @@ def _show_series(grouped: dict[int, list[Version]]) -> None:
     newest = max(grouped)
     out(f"  {S('Stable GCC release series on ftp.gnu.org:', 'bold')}")
     for m, versions in grouped.items():
-        tag = S("  ← newest", "bgreen") if m == newest else ""
+        tag = S("  (newest)", "bgreen") if m == newest else ""
         count = f"{len(versions)} release{'s' if len(versions) != 1 else ''}"
         out(
-            f"    {S(f'{m:>3}', 'bold', 'bcyan')}  {S(S.sym('→', '->'), 'dim')}  "
+            f"    {S(f'{m:>3}', 'bold', 'bcyan')}  {S('->', 'dim')}  "
             f"latest {S(vstr(versions[-1]), 'bold')}  {S(f'({count})', 'dim')}{tag}"
         )
 
@@ -2068,11 +2365,16 @@ def download(urls: Sequence[str], dest: Path, label: str) -> None:
                     _stream(resp, fh, total, label)
                     fh.flush()
                     os.fsync(fh.fileno())
-                    if total and fh.tell() != total:
+                    fh_size = fh.tell()
+                    if total and fh_size != total:
                         raise OSError(f"short read: {fh.tell()} of {total} bytes")
                 # mkstemp creates 0600 files; downloads get the normal umask-based mode.
                 os.chmod(tmp, 0o666 & ~_umask())
                 os.replace(tmp, dest)
+                if live_terminal():
+                    out(progress_row(label, 100, fmt_bytes(fh_size)))
+                else:
+                    ok(f"{label} downloaded ({fmt_bytes(fh_size)})")
                 return
             except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
                 last = exc
@@ -2107,42 +2409,35 @@ def _permanent(exc: BaseException) -> bool:
 
 def _stream(resp: Any, fh: IO[bytes], total: int, label: str) -> None:
     done = 0
-    tty = sys.stdout.isatty()
-    next_report = 0.25
+    next_report = 25
     started = time.monotonic()
-    while True:
-        chunk = resp.read(1 << 20)
-        if not chunk:
-            break
-        fh.write(chunk)
-        done += len(chunk)
-        if total and tty:
-            frac = done / total
-            bar_w = max(10, min(40, term_width() - 50))
-            filled = int(bar_w * frac)
-            bar = S(S.sym("█", "#") * filled, "bcyan") + S(
-                S.sym("░", ".") * (bar_w - filled), "dim"
-            )
-            rate = done / max(time.monotonic() - started, 1e-6)
-            sys.stdout.write(
-                f"\r\033[2K  {label} {bar} {frac * 100:5.1f}%  {fmt_bytes(done)}  "
-                f"{fmt_bytes(rate)}/s"
-            )
-            sys.stdout.flush()
-        elif total and done / total >= next_report:
-            out(f"    {label}: {int(done / total * 100)}% of {fmt_bytes(total)}")
-            next_report += 0.25
-    if tty and total:
-        sys.stdout.write("\r\033[2K")
-        sys.stdout.flush()
-    ok(f"{label} downloaded ({fmt_bytes(done)})")
+    try:
+        while True:
+            chunk = resp.read(1 << 20)
+            if not chunk:
+                break
+            fh.write(chunk)
+            done += len(chunk)
+            if live_terminal():
+                rate = done / max(time.monotonic() - started, 1e-6)
+                show_progress(label, done, total, f"{fmt_bytes(done)}  {fmt_bytes(rate)}/s")
+            elif total and done * 100 >= total * next_report and done < total:
+                out(f"    {label}: {done * 100 // total}% of {fmt_bytes(total)}")
+                next_report = (done * 100 // total // 25 + 1) * 25
+    finally:
+        clear_progress()
 
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for block in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(block)
+    total = path.stat().st_size
+    try:
+        with open(path, "rb") as fh:
+            for block in iter(lambda: fh.read(1 << 20), b""):
+                digest.update(block)
+                show_progress("SHA256", fh.tell(), total, fmt_bytes(fh.tell()))
+    finally:
+        clear_progress()
     return digest.hexdigest()
 
 
@@ -2167,7 +2462,8 @@ def parse_fingerprints(text: str | None) -> dict[str, str]:
 
 
 def parse_validsig(status: str) -> list[tuple[str, str]]:
-    """(signing key, primary key) fingerprints from gpgv's VALIDSIG status lines.
+    """
+    (signing key, primary key) fingerprints from gpgv's VALIDSIG status lines.
 
     Fields after VALIDSIG: fpr, date, timestamp, expiry, version, reserved, pubkey-algo,
     hash-algo, class, primary-key fpr (the last one is absent when it equals the first).
@@ -2193,7 +2489,8 @@ def find_gpgv() -> str | None:
 def gpgv_verify(
     tarball: Path, sig: Path, keyring: Path, trusted: dict[str, str], gpgv: str = "gpgv"
 ) -> Signature:
-    """Verify against a keyring file (gpgv rejects a pipe or fd keyring).
+    """
+    Verify against a keyring file (gpgv rejects a pipe or fd keyring).
 
     gpgv trusts every key in the keyring, so the signer (signing subkey or its primary key) must
     also be in `trusted`.
@@ -2217,7 +2514,9 @@ def gpgv_verify(
             timeout=300,
         )
     status = result.stdout
-    rejected = re.search(r"^\[GNUPG:\] (BADSIG|ERRSIG|EXPSIG|EXPKEYSIG|REVKEYSIG)\b", status, re.M)
+    rejected = re.search(
+        r"^\[GNUPG:\] (BADSIG|ERRSIG|EXPSIG|EXPKEYSIG|REVKEYSIG)\b", status, re.MULTILINE
+    )
     valid = parse_validsig(status)
     if result.returncode != 0 or rejected or "[GNUPG:] GOODSIG" not in status or not valid:
         detail = (result.stderr or status).strip().splitlines()
@@ -2264,6 +2563,36 @@ def ensure_plain_dir(path: Path) -> None:
         raise InstallerError(f"{path} exists and is not a directory.")
 
 
+def ensure_private_dir(path: Path) -> Path:
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    st = path.lstat()
+    if not stat.S_ISDIR(st.st_mode):
+        raise InstallerError(f"{path} is not a plain directory.")
+    if st.st_uid != os.geteuid() or st.st_mode & 0o022:
+        raise InstallerError(
+            f"{path} must belong to you and cannot be writable by other users.",
+            "Choose a private directory with --work-dir DIR.",
+        )
+    return path
+
+
+def owned_file(path: Path) -> bool:
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid() and st.st_size > 0
+
+
+def find_existing_file(name: str, places: Sequence[Path]) -> Path | None:
+    candidates = [*(d / name for d in places), Path("/tmp") / name]
+    candidates.extend(sorted(Path("/tmp").glob(f"*/{name}")))
+    for path in dict.fromkeys(candidates):
+        if not path.parent.is_symlink() and owned_file(path):
+            return path
+    return None
+
+
 def remove_owned_tree(path: Path, container: Path, marker: str) -> None:
     """Delete a directory this installer created (directly inside container and carrying marker)."""
     if path.is_symlink() or not path.is_dir():
@@ -2284,6 +2613,7 @@ def privileged_rmtree(path: Path) -> None:
         raise InstallerError(f"Could not delete {path}.")
 
 
+@final
 class DirLock:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -2313,9 +2643,12 @@ def check_tar_members(tarball: Path, root: str) -> int:
     """Every member must live under root/ and no link may point outside it."""
     count = 0
     try:
-        with tarfile.open(tarball, "r:xz") as tar:
+        total = tarball.stat().st_size
+        with tarball.open("rb") as raw, tarfile.open(fileobj=raw, mode="r:xz") as tar:
             for member in tar:
                 count += 1
+                if count % 256 == 1:
+                    show_progress("Checking archive", raw.tell(), total, f"{count:,} entries")
                 name = member.name.rstrip("/")
                 parts = Path(name).parts
                 if name.startswith("/") or ".." in parts or not parts or parts[0] != root:
@@ -2335,9 +2668,42 @@ def check_tar_members(tarball: Path, root: str) -> int:
                         )
     except (tarfile.TarError, EOFError, OSError) as exc:
         raise InstallerError(f"{tarball.name} is not a readable .tar.xz archive: {exc}") from exc
+    finally:
+        clear_progress()
     if count == 0:
         raise InstallerError(f"{tarball.name} is empty.")
     return count
+
+
+def _unpack(tarball: Path, staging: Path) -> None:
+    # tar and its xz child share this file offset, so measuring input needs no second scan.
+    total = tarball.stat().st_size
+    deadline = time.monotonic() + 3600
+    with (
+        tarball.open("rb") as raw,
+        subprocess.Popen(
+            ["tar", "-xJf", "-", "-C", str(staging), "--no-same-owner"],
+            env=clean_env(),
+            stdin=raw,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        ) as proc,
+    ):
+        try:
+            while True:
+                show_progress("Extracting", raw.tell(), total, fmt_bytes(raw.tell()))
+                try:
+                    _, errors = proc.communicate(timeout=0.25)
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= deadline:
+                        raise InstallerError("tar timed out after one hour.") from None
+        finally:
+            if proc.poll() is None:
+                _terminate(proc, own_group=True)
+            clear_progress()
+        if proc.returncode:
+            raise InstallerError("tar failed: " + errors.decode("utf-8", "replace").strip()[-2000:])
 
 
 def extract_source(tarball: Path, installer: Path, version: str, digest: str) -> Path:
@@ -2359,13 +2725,7 @@ def extract_source(tarball: Path, installer: Path, version: str, digest: str) ->
     staging = Path(tempfile.mkdtemp(prefix=".extract-", dir=installer))
     try:
         info(f"Extracting {count:,} files into {installer} …")
-        result = capture(
-            ["tar", "-xJf", str(tarball), "-C", str(staging), "--no-same-owner"],
-            env=clean_env(),
-            timeout=3600,
-        )
-        if result.returncode != 0:
-            raise InstallerError("tar failed: " + result.stderr.strip()[-2000:])
+        _unpack(tarball, staging)
         tree = staging / f"gcc-{version}"
         base_ver = (tree / "gcc" / "BASE-VER").read_text(encoding="ascii").strip()
         if base_ver != version:
@@ -2374,6 +2734,8 @@ def extract_source(tarball: Path, installer: Path, version: str, digest: str) ->
         os.rename(tree, src)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+    if live_terminal():
+        out(progress_row("Extracted", 100, f"{count:,} entries"))
     ok(f"Source ready: {src}")
     return src
 
@@ -2387,7 +2749,7 @@ def ac_user_opts(configure: Path) -> set[str]:
         text = configure.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return set()
-    match = re.search(r"^ac_user_opts='\n(.*?)'", text, re.M | re.S)
+    match = re.search(r"^ac_user_opts='\n(.*?)'", text, re.MULTILINE | re.DOTALL)
     return set(match.group(1).split()) if match else set()
 
 
@@ -2396,7 +2758,7 @@ def config_gcc_list(src: Path, variable: str) -> set[str]:
         text = (src / "gcc" / "config.gcc").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return set()
-    match = re.search(rf'^{variable}="(.*?)"', text, re.M | re.S)
+    match = re.search(rf'^{variable}="(.*?)"', text, re.MULTILINE | re.DOTALL)
     return set(match.group(1).replace("\\\n", " ").split()) if match else set()
 
 
@@ -2593,7 +2955,8 @@ def claim_prefix(prefix: Path) -> None:
 
 
 def runpath_specs(builtin: str, libdir: str, libdir32: str = "") -> str:
-    """The built-in specs plus a RUNPATH on every dynamic link (not -static/-static-pie).
+    """
+    The built-in specs plus a RUNPATH on every dynamic link (not -static/-static-pie).
 
     A specs file in the install directory replaces the built-in specs: set_up_specs() in gcc/gcc.cc
     then skips init_spec(), losing EXTRA_SPECS such as x86's cc1_cpu, which resolves -march=native.
@@ -2635,7 +2998,7 @@ def install_specs(prefix: Path, scratch: Path, multilib: bool = False) -> tuple[
     if libdir32 == libdir:
         raise InstallerError(f"The 32-bit and 64-bit runtime libraries both resolve to {libdir}.")
     search = capture([gcc, "-print-search-dirs"], env=env).stdout
-    match = re.search(r"^install: (.+)$", search, re.M)
+    match = re.search(r"^install: (.+)$", search, re.MULTILINE)
     if not match:
         raise InstallerError("Could not find the compiler's install directory.")
     specs = Path(match.group(1).strip()) / "specs"
@@ -2708,7 +3071,8 @@ OS_LIBRARY_DIRS = ("/lib/", "/lib32/", "/lib64/", "/usr/lib/", "/usr/lib32/", "/
 
 
 def foreign_libraries(prefix: Path, libdirs: Sequence[str]) -> list[str]:
-    """Shared libraries the installed programs and runtimes load from outside the OS library
+    """
+    Shared libraries the installed programs and runtimes load from outside the OS library
     directories and this GCC (such as a hand-built one in /usr/local/lib).
     """
     real = prefix.resolve()
@@ -2722,7 +3086,7 @@ def foreign_libraries(prefix: Path, libdirs: Sequence[str]) -> list[str]:
                 if handle.read(4) != b"\x7fELF":
                     continue
             ldd = capture(["ldd", str(path)], env=clean_env()).stdout
-            for m in re.finditer(r"^\s*(\S+) => (/\S+)", ldd, re.M):
+            for m in re.finditer(r"^\s*(\S+) => (/\S+)", ldd, re.MULTILINE):
                 if not os.path.realpath(m.group(2)).startswith((home, *OS_LIBRARY_DIRS)):
                     found.append(f"{path.relative_to(real)}: {m.group(1)} => {m.group(2)}")
     return found
@@ -2746,7 +3110,14 @@ def smoke_test(
     for name, text in SMOKE_SOURCES.items():
         (work / name).write_text(text, encoding="utf-8")
 
+    total = 12 + ("fortran" in languages) + ("objc" in languages) + graphite + 3 * bool(libdir32)
+
+    def add(name: str, passed: bool, detail: str = "") -> None:
+        checks.append(Check(name, passed, detail))
+        show_progress("Verifying", len(checks), total, f"{len(checks)}/{total}  {name}")
+
     def step(name: str, cmds: Sequence[Sequence[str]], expect: str = "") -> None:
+        show_progress("Verifying", len(checks), total, f"{len(checks)}/{total}  {name}")
         output = ""
         for cmd in cmds:
             res = capture(cmd, env=env, cwd=work, timeout=600)
@@ -2754,12 +3125,12 @@ def smoke_test(
             if res.returncode != 0:
                 # The first lines carry the error; later ones are often long notes.
                 head = [line[:240] for line in output.strip().splitlines()[:8]]
-                checks.append(Check(name, False, "\n".join([f"$ {shlex.join(cmd)}", *head])))
+                add(name, False, "\n".join([f"$ {shlex.join(cmd)}", *head]))
                 return
         if expect and expect not in output:
-            checks.append(Check(name, False, f"expected '{expect}', got: {output.strip()[-300:]}"))
+            add(name, False, f"expected '{expect}', got: {output.strip()[-300:]}")
             return
-        checks.append(Check(name, True, expect))
+        add(name, True, expect)
 
     gcc, gxx = str(bindir / "gcc"), str(bindir / "g++")
     step("C compile and run", [[gcc, "-O2", "hello.c", "-o", "c.out"], ["./c.out"]], "c-ok")
@@ -2827,47 +3198,31 @@ def smoke_test(
         )
         if (work / "cxx32.out").exists():
             res = capture(["./cxx32.out"], env=env, cwd=work, timeout=600)
+            ran = res.returncode == 0 and "cxx-ok 10 b" in res.stdout
             if res.returncode == 126 and "Exec format error" in res.stderr:
-                # Built and linked correctly; the kernel lacks IA-32 emulation.
-                checks.append(
-                    Check("32-bit C++ program runs", True, "not run: this kernel cannot run it")
-                )
+                add("32-bit C++ program runs", True, "not run: this kernel cannot run it")
             else:
-                ran = res.returncode == 0 and "cxx-ok 10 b" in res.stdout
-                checks.append(
-                    Check(
-                        "32-bit C++ program runs",
-                        ran,
-                        "cxx-ok 10 b" if ran else (res.stdout + res.stderr).strip()[-300:],
-                    )
-                )
+                output = "cxx-ok 10 b" if ran else (res.stdout + res.stderr).strip()[-300:]
+                add("32-bit C++ program runs", ran, output)
+        else:
+            total -= 1
 
     def runpath_check(name: str, binary: str, expected: str) -> None:
         if not (work / binary).exists():
-            checks.append(Check(name, False, f"not checked: {binary} was not built"))
+            add(name, False, f"not checked: {binary} was not built")
             return
         elf = capture(["readelf", "-d", str(work / binary)], env=env).stdout
-        runpath = re.search(r"\((?:RUNPATH|RPATH)\)\s+Library r(?:un)?path: \[(.*?)\]", elf)
-        checks.append(
-            Check(
-                name,
-                bool(runpath and expected in runpath.group(1).split(":")),
-                runpath.group(1) if runpath else "no RUNPATH",
-            )
-        )
+        found = re.search(r"\((?:RUNPATH|RPATH)\)\s+Library r(?:un)?path: \[(.*?)\]", elf)
+        dirs = found.group(1) if found else ""
+        add(name, expected in dirs.split(":"), dirs or "no RUNPATH")
 
     if (work / "cxx.out").exists():
         elf = capture(["readelf", "-h", str(work / "cxx.out")], env=env).stdout
-        elf_type = re.search(r"^\s*Type:\s+(\S+)", elf, re.M)
-        checks.append(
-            Check(
-                "Default PIE executable",
-                "DYN (" in elf,
-                f"ELF type {elf_type.group(1) if elf_type else 'unknown'}",
-            )
-        )
+        elf_type = re.search(r"^\s*Type:\s+(\S+)", elf, re.MULTILINE)
+        kind = elf_type.group(1) if elf_type else "unknown"
+        add("Default PIE executable", "DYN (" in elf, f"ELF type {kind}")
     else:
-        checks.append(Check("Default PIE executable", False, "not checked: cxx.out was not built"))
+        add("Default PIE executable", False, "not checked: cxx.out was not built")
     runpath_check("RUNPATH points at this GCC", "cxx.out", libdir)
     if libdir32:
         runpath_check("32-bit RUNPATH points at this GCC's 32-bit libraries", "cxx32.out", libdir32)
@@ -2888,32 +3243,24 @@ def smoke_test(
             seen.add(m.group(1))
             if not os.path.realpath(m.group(2)).startswith(expected_dir + "/"):
                 stray.append(f"{binary}: {m.group(1)} => {m.group(2)}")
-    checks.append(
-        Check(
-            "GCC runtimes load from this installation",
-            not stray and bool(seen),
-            "; ".join(stray)
-            if stray
-            else ", ".join(sorted(seen)) or "not checked: no test program was built",
-        )
+    loaded = ", ".join(sorted(seen)) or "not checked: no test program was built"
+    add(
+        "GCC runtimes load from this installation",
+        not stray and bool(seen),
+        "; ".join(stray) or loaded,
     )
+    show_progress("Verifying", len(checks), total, "Checking installed libraries")
     foreign = foreign_libraries(prefix, [libdir, libdir32])
-    checks.append(
-        Check(
-            "Installed programs load only OS and GCC libraries",
-            not foreign,
-            "; ".join(foreign[:4]) + (f" (+{len(foreign) - 4} more)" if len(foreign) > 4 else ""),
-        )
+    more = f" (+{len(foreign) - 4} more)" if len(foreign) > 4 else ""
+    add(
+        "Installed programs load only OS and GCC libraries",
+        not foreign,
+        "; ".join(foreign[:4]) + more,
     )
     version_text = capture([gcc, "-v"], env=env).stderr
     zstd = re.search(r"Supported LTO compression algorithms: (.*)", version_text)
-    checks.append(
-        Check(
-            "LTO zstd compression",
-            bool(zstd and "zstd" in zstd.group(1).split()),
-            zstd.group(1) if zstd else "not reported",
-        )
-    )
+    algorithms = zstd.group(1) if zstd else ""
+    add("LTO zstd compression", "zstd" in algorithms.split(), algorithms or "not reported")
     return checks
 
 
@@ -2944,7 +3291,7 @@ def parse_test_summaries(build: Path) -> TestSummary:
             continue
         counts: dict[str, int] = {}
         for key in SUM_KEYS:
-            match = re.search(rf"^# of {key}\s+(\d+)", text, re.M)
+            match = re.search(rf"^# of {key}\s+(\d+)", text, re.MULTILINE)
             if match:
                 counts[key] = int(match.group(1))
         if counts:
@@ -3019,15 +3366,39 @@ def discover_candidates(extra_roots: Sequence[str] = ()) -> list[Candidate]:
     return sorted(found.values(), key=lambda c: c.priority, reverse=True)
 
 
+def default_links(cand: Candidate, bin_dir: str) -> dict[str, str]:
+    links = {os.path.join(bin_dir, "gcc"): cand.gcc}
+    for tool, source in ALT_SLAVES:
+        target = cand.gcc if source == "gcc" else cand.tools.get(source)
+        if target:
+            links[os.path.join(bin_dir, tool)] = target
+    return links
+
+
+def require_selectable(cand: Candidate, problems: Sequence[str]) -> None:
+    if not cand.complete:
+        raise InstallerError(f"GCC {cand.version} at {cand.gcc} has no g++; not selectable.")
+    if problems:
+        raise InstallerError(
+            "Refusing to change the default compiler:\n    " + "\n    ".join(problems)
+        )
+
+
+def check_links_resolve(links: dict[str, str]) -> None:
+    for link, target in links.items():
+        if os.path.realpath(link) != os.path.realpath(target):
+            raise InstallerError(f"{link} resolves to {os.path.realpath(link)}, not {target}.")
+
+
 @dataclass
 class AltState:
     status: str
     value: str
-    alternatives: list[str]
 
 
 class Alternatives:
-    """The update-alternatives group 'local-gcc', with its links in /usr/local/bin.
+    """
+    The update-alternatives group 'local-gcc', with its links in /usr/local/bin.
 
     Handles dpkg's tool (Debian, Ubuntu, openSUSE) and the chkconfig rewrite that Fedora and RHEL
     install under the same name. That one takes the same commands but has no --query, so its
@@ -3077,34 +3448,16 @@ class Alternatives:
 
     def query(self, name: str = ALT_GROUP) -> AltState | None:
         if self.chkconfig:
-            return self._display(name)
-        res = self._run(["--query", name], mutate=False)
-        if res.returncode != 0:
-            return None
-        status = re.search(r"^Status: (\S+)", res.stdout, re.M)
-        value = re.search(r"^Value: (.*)$", res.stdout, re.M)
-        alts = re.findall(r"^Alternative: (.*)$", res.stdout, re.M)
-        return AltState(
-            status.group(1) if status else "",
-            value.group(1).strip() if value else "",
-            [a.strip() for a in alts],
-        )
-
-    def _display(self, name: str) -> AltState | None:
-        """Parse chkconfig alternatives' --display output (exit 2 and no output for an unknown
-        name).
-        """
-        res = self._run(["--display", name], mutate=False)
+            res = self._run(["--display", name], mutate=False)
+            status_re, value_re = r" - status is (\w+)\.", r"^ link currently points to (.*)$"
+        else:
+            res = self._run(["--query", name], mutate=False)
+            status_re, value_re = r"^Status: (\S+)", r"^Value: (.*)$"
         if res.returncode != 0 or not res.stdout.strip():
             return None
-        status = re.search(r" - status is (\w+)\.", res.stdout)
-        value = re.search(r"^ link currently points to (.*)$", res.stdout, re.M)
-        alts = re.findall(r"^(/\S+) - (?:family \S+ )?priority -?\d+", res.stdout, re.M)
-        return AltState(
-            status.group(1) if status else "",
-            value.group(1).strip() if value else "",
-            alts,
-        )
+        status = re.search(status_re, res.stdout, re.MULTILINE)
+        value = re.search(value_re, res.stdout, re.MULTILINE)
+        return AltState(status.group(1) if status else "", value.group(1).strip() if value else "")
 
     def conflicts(self) -> list[str]:
         problems: list[str] = []
@@ -3121,20 +3474,13 @@ class Alternatives:
 
     def slave_args(self, cand: Candidate) -> list[str]:
         args: list[str] = []
-        for tool, source in ALT_SLAVES:
-            target = cand.gcc if source == "gcc" else cand.tools.get(source)
-            if target:
-                args += ["--slave", os.path.join(self.bin_dir, tool), f"local-{tool}", target]
+        for link, target in default_links(cand, self.bin_dir).items():
+            if os.path.basename(link) != "gcc":
+                args += ["--slave", link, f"local-{os.path.basename(link)}", target]
         return args
 
     def apply(self, cand: Candidate) -> None:
-        if not cand.complete:
-            raise InstallerError(f"GCC {cand.version} at {cand.gcc} has no g++; not selectable.")
-        problems = self.conflicts()
-        if problems:
-            raise InstallerError(
-                "Refusing to change the default compiler:\n    " + "\n    ".join(problems)
-            )
+        require_selectable(cand, self.conflicts() if cand.complete else ())
         prior = self.query()
         master = os.path.join(self.bin_dir, "gcc")
         install = ["--install", master, ALT_GROUP, cand.gcc, str(cand.priority)]
@@ -3150,19 +3496,14 @@ class Alternatives:
             raise
 
     def verify(self, cand: Candidate) -> None:
-        expected = {os.path.join(self.bin_dir, "gcc"): cand.gcc}
-        for tool, source in ALT_SLAVES:
-            target = cand.gcc if source == "gcc" else cand.tools.get(source)
-            link = os.path.join(self.bin_dir, tool)
-            if target:
-                expected[link] = target
-            elif os.path.lexists(link):
+        expected = default_links(cand, self.bin_dir)
+        for link, _ in self.links():
+            if link not in expected and os.path.lexists(link):
+                tool = os.path.basename(link)
                 raise InstallerError(
                     f"{link} still exists although GCC {cand.version} has no {tool}."
                 )
-        for link, target in expected.items():
-            if os.path.realpath(link) != os.path.realpath(target):
-                raise InstallerError(f"{link} resolves to {os.path.realpath(link)}, not {target}.")
+        check_links_resolve(expected)
 
     def _restore(self, prior: AltState | None) -> None:
         if prior is None:
@@ -3187,7 +3528,8 @@ LINK_STATE_FILE = "/usr/local/share/install_gcc/default-compiler.json"
 
 
 class LinkSwitcher:
-    """The default compiler without update-alternatives (Arch Linux by default).
+    """
+    The default compiler without update-alternatives (Arch Linux by default).
 
     Plain links in ALT_BIN_DIR, recorded in a state file so only links this script made are ever
     replaced or removed.
@@ -3209,14 +3551,6 @@ class LinkSwitcher:
             return {}
         return {str(k): str(v) for k, v in links.items()}
 
-    def wanted(self, cand: Candidate) -> dict[str, str]:
-        links = {os.path.join(self.bin_dir, "gcc"): cand.gcc}
-        for tool, source in ALT_SLAVES:
-            target = cand.gcc if source == "gcc" else cand.tools.get(source)
-            if target:
-                links[os.path.join(self.bin_dir, tool)] = target
-        return links
-
     def current(self) -> str | None:
         gcc = os.path.join(self.bin_dir, "gcc")
         target = self.owned().get(gcc)
@@ -3225,27 +3559,20 @@ class LinkSwitcher:
         return None
 
     def apply(self, cand: Candidate) -> None:
-        if not cand.complete:
-            raise InstallerError(f"GCC {cand.version} at {cand.gcc} has no g++; not selectable.")
-        owned, wanted = self.owned(), self.wanted(cand)
+        owned, wanted = self.owned(), default_links(cand, self.bin_dir)
         problems = [
             f"{link} exists and was not created by {SCRIPT_NAME}"
             for link in wanted
             if os.path.lexists(link) and not (link in owned and os.path.islink(link))
         ]
-        if problems:
-            raise InstallerError(
-                "Refusing to change the default compiler:\n    " + "\n    ".join(problems)
-            )
+        require_selectable(cand, problems)
         stale = [link for link in owned if link not in wanted and os.path.islink(link)]
         if stale:
             self._sh(["rm", "-f", "--", *stale])
         for link, target in wanted.items():
             self._sh(["ln", "-sfn", "--", target, link])
         self._save(wanted)
-        for link, target in wanted.items():
-            if os.path.realpath(link) != os.path.realpath(target):
-                raise InstallerError(f"{link} resolves to {os.path.realpath(link)}, not {target}.")
+        check_links_resolve(wanted)
 
     def remove(self) -> bool:
         owned = self.owned()
@@ -3273,7 +3600,8 @@ def default_switcher() -> Alternatives | LinkSwitcher:
 
 
 def versioned_command_links(prefix: Path, version: str) -> list[tuple[str, str]]:
-    """(link in ALT_BIN_DIR, program in prefix/bin) for each driver, named <tool>-X.Y.Z.
+    """
+    (link in ALT_BIN_DIR, program in prefix/bin) for each driver, named <tool>-X.Y.Z.
 
     The full version avoids the distributions' gcc-N names, which DKMS and kernel builds use.
     Target-prefixed names (x86_64-linux-gnu-gcc, …) are skipped.
@@ -3319,7 +3647,8 @@ def kernel_compiler_major() -> int | None:
 
 
 def kernel_cc_name(config: Path | None = None) -> str | None:
-    """The compiler named by the running kernel's CONFIG_CC_VERSION_TEXT, if installed.
+    """
+    The compiler named by the running kernel's CONFIG_CC_VERSION_TEXT, if installed.
 
     DKMS 3.x (/usr/sbin/dkms) builds modules with it instead of 'gcc' when it exists.
     """
@@ -3329,7 +3658,7 @@ def kernel_cc_name(config: Path | None = None) -> str | None:
         text = config.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    m = re.search(r'^CONFIG_CC_VERSION_TEXT="?(\S+) ', text, re.M)
+    m = re.search(r'^CONFIG_CC_VERSION_TEXT="?(\S+) ', text, re.MULTILINE)
     if not m or shutil.which(m.group(1), path=DEFAULT_PATH) is None:
         return None
     return m.group(1)
@@ -3348,7 +3677,7 @@ def cuda_gcc_limits(roots: Sequence[str] | None = None) -> list[tuple[str, int]]
                 text = Path(header).read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            m = re.search(r"^#if __GNUC__ > (\d+)", text, re.M)
+            m = re.search(r"^#if __GNUC__ > (\d+)", text, re.MULTILINE)
             if m:
                 limits[real] = int(m.group(1))
     return sorted(limits.items())
@@ -3379,13 +3708,13 @@ def report_kernel_and_cuda(major: int) -> None:
 def report_resolution() -> None:
     clean = shutil.which("gcc", path=DEFAULT_PATH)
     info(
-        "System default (the standard login PATH): gcc → "
+        "System default (the standard login PATH): gcc -> "
         + S(os.path.realpath(clean) if clean else "not found", "bold")
     )
     mine = shutil.which("gcc")
     if mine and clean and os.path.realpath(mine) != os.path.realpath(clean):
         warn(
-            f"Your current shell PATH finds {mine} first (→ {os.path.realpath(mine)}). That entry "
+            f"Your current shell PATH finds {mine} first (-> {os.path.realpath(mine)}). That entry "
             "(e.g. from ~/.bashrc or conda) still wins in your shell; this script does not edit "
             "your dotfiles."
         )
@@ -3495,7 +3824,8 @@ RESUMABLE_STATES = ("configured", "building", "stopped", "failed", "built")
 def build_settings(
     plan: BuildPlan, toolchain: HostToolchain, tarball_sha256: str
 ) -> dict[str, Any]:
-    """What a resumed build must share with the one it continues.
+    """
+    What a resumed build must share with the one it continues.
 
     Link serialization is left out: it follows free memory at planning time and only limits
     concurrent large links, so a new value does not make a configured tree stale.
@@ -3619,8 +3949,12 @@ class Outcome:
         return self.status in ("installed", "dry run", "cancelled")
 
 
-def _os_error(exc: OSError) -> InstallerError:
-    return InstallerError(f"{exc.strerror or exc}: {exc.filename or ''}".rstrip(": "))
+def as_installer_error(exc: Exception) -> InstallerError:
+    if isinstance(exc, InstallerError):
+        return exc
+    if isinstance(exc, OSError):
+        return InstallerError(f"{exc.strerror or exc}: {exc.filename or ''}".rstrip(": "))
+    return InstallerError(str(exc))
 
 
 def _report_error(exc: InstallerError) -> None:
@@ -3631,7 +3965,6 @@ def _report_error(exc: InstallerError) -> None:
 
 def run_install(args: argparse.Namespace) -> int:
     phases = Phases()
-    script_dir = Path(__file__).resolve().parent
     prefix_root = Path(args.prefix_root)
     if not prefix_root.is_absolute() or not SAFE_PATH_RE.match(str(prefix_root)):
         raise UsageError(
@@ -3644,6 +3977,7 @@ def run_install(args: argparse.Namespace) -> int:
         raise UsageError(f"--multilib is only supported on x86_64, not on {os.uname().machine}.")
 
     phases.start("Checking this computer")
+    requested_dir = work_dir_from(args)
     distro = check_os(read_os_release())
     ok(f"{distro.pretty} ({distro.packages.manager}), Python {sys.version.split()[0]}")
 
@@ -3689,7 +4023,8 @@ def run_install(args: argparse.Namespace) -> int:
         for index, version in enumerate(todo, 1):
             ver = vstr(version)
             prefix = prefix_root / f"gcc-{ver}"
-            installer = script_dir / f"gcc_{ver}_installer"
+            work_dir = release_work_dir(requested_dir, ver)
+            installer = work_dir / f"gcc_{ver}_installer"
             session_phases = phases
             if batch:
                 session_phases = Phases()
@@ -3698,12 +4033,14 @@ def run_install(args: argparse.Namespace) -> int:
             started = time.monotonic()
             outcome = Outcome(ver, prefix, "failed", installer=installer)
             try:
+                ensure_private_dir(work_dir)
+                info(f"Work folder: {work_dir}")
                 ensure_plain_dir(installer)
                 with DirLock(installer / LOCK_FILE):
                     session = Session(
                         args,
                         session_phases,
-                        script_dir,
+                        work_dir,
                         installer,
                         version,
                         prefix,
@@ -3718,7 +4055,7 @@ def run_install(args: argparse.Namespace) -> int:
             except (InstallerError, OSError) as exc:
                 if not batch:
                     raise
-                error = exc if isinstance(exc, InstallerError) else _os_error(exc)
+                error = as_installer_error(exc)
                 _report_error(error)
                 outcome.detail = str(error)
             outcome.seconds = time.monotonic() - started
@@ -3744,7 +4081,7 @@ def _batch_summary(outcomes: Sequence[Outcome]) -> None:
     width = max(len(o.version) for o in outcomes)
     for o in outcomes:
         style = "bgreen" if o.good else "bred"
-        mark = S.sym("✔", "OK") if o.good else S.sym("✘", "X")
+        mark = "OK" if o.good else "Failed"
         took = f"  {S(fmt_duration(o.seconds), 'dim')}" if o.seconds else ""
         out(
             f"    {S(mark, style, 'bold')} GCC {o.version.ljust(width)}  {S(o.status, style)}{took}"
@@ -3818,60 +4155,58 @@ def _offer_versioned_commands(args: argparse.Namespace, installed: Sequence[Outc
             )
 
 
-def _delete_trees(outcome: Outcome) -> int:
-    """Delete one release's source and build trees (holding its lock); returns bytes freed."""
+def _delete_trees(outcome: Outcome) -> None:
+    """Delete one release's source and build trees while holding its lock."""
     if outcome.installer is None:
-        return 0
+        return
     trees = [
         (t, m)
         for t, m in ((outcome.build, BUILD_MARKER), (outcome.src, SOURCE_MARKER))
         if t is not None and t.is_dir() and not t.is_symlink()
     ]
     if not trees:
-        return 0
+        return
     freed = sum(_du(t) for t, _ in trees)
     try:
         with DirLock(outcome.installer / LOCK_FILE):
             for tree, marker in trees:
                 remove_owned_tree(tree, outcome.installer, marker)
     except (InstallerError, OSError) as exc:
-        error = exc if isinstance(exc, InstallerError) else _os_error(exc)
+        error = as_installer_error(exc)
         warn(f"GCC {outcome.version}: build trees not deleted: {error}")
-        return 0
+        return
     ok(f"GCC {outcome.version}: freed {fmt_bytes(freed)} of source and build trees (logs kept).")
-    return freed
 
 
-def clean_build_files(script_dir: Path, *, dry_run: bool) -> int:
-    """--clean: delete every gcc_X.Y.Z_installer/ beside the script; returns the exit code."""
+def clean_build_files(places: Sequence[Path], *, dry_run: bool) -> int:
     Phases().start("Cleaning earlier build files")
-    candidates = sorted(p for p in script_dir.iterdir() if INSTALLER_DIR_RE.match(p.name))
     folders = []
-    for path in candidates:
-        if path.is_symlink() or not path.is_dir():
-            warn(f"Skipped {path.name}: not a plain folder, so this script did not create it.")
-        else:
-            folders.append(path)
+    for place in dict.fromkeys(places):
+        for path in sorted(place.iterdir()) if place.is_dir() else ():
+            if not INSTALLER_DIR_RE.fullmatch(path.name):
+                continue
+            if path.is_symlink() or not path.is_dir() or path.stat().st_uid != os.geteuid():
+                warn(f"Skipped {path}. Only plain directories you own can be cleaned.")
+            else:
+                folders.append(path)
     if not folders:
-        out()
-        ok(f"Nothing to clean: no gcc_X.Y.Z_installer folders in {script_dir}.")
+        where = " or ".join(str(p) for p in dict.fromkeys(places))
+        ok(f"Nothing to clean: no gcc_X.Y.Z_installer folders in {where}.")
         return 0
     failed, freed = 0, 0
     for folder in folders:
         size = _du(folder)
         if dry_run:
-            info(f"Would delete {folder.name}/ ({fmt_bytes(size)})")
+            info(f"Would delete {folder} ({fmt_bytes(size)})")
             continue
         try:
             _delete_installer_dir(folder)
         except InstallerError as exc:
             failed += 1
-            fail(str(exc))
-            for line in exc.hint.splitlines():
-                print(f"    {line}", file=sys.stderr)
+            _report_error(exc)
             continue
         freed += size
-        ok(f"Deleted {folder.name}/ ({fmt_bytes(size)})")
+        ok(f"Deleted {folder} ({fmt_bytes(size)})")
     out()
     if dry_run:
         ok(f"Dry run: nothing was deleted ({len(folders)} folder(s) would be).")
@@ -3887,7 +4222,8 @@ def clean_build_files(script_dir: Path, *, dry_run: bool) -> int:
 
 
 def _delete_installer_dir(folder: Path) -> None:
-    """Delete folder while holding its lock, so a build running there is never removed underneath
+    """
+    Delete folder while holding its lock, so a build running there is never removed underneath
     it.
     """
     try:
@@ -3942,7 +4278,7 @@ class Session:
         self,
         args: argparse.Namespace,
         phases: Phases,
-        script_dir: Path,
+        work_dir: Path,
         installer: Path,
         version: Version,
         prefix: Path,
@@ -3959,11 +4295,14 @@ class Session:
         self.confirmed = confirmed
         self.version, self.ver = version, vstr(version)
         self.installer, self.prefix, self.languages = installer, prefix, languages
+        self.legacy = (
+            work_dir == Path(__file__).resolve().parent and args.work_dir == DEFAULT_WORK_DIR
+        )
         self.logs = installer / "logs"
         self.verify_dir = installer / "verify"
         self.build = installer / "build"
         self.src = installer / f"gcc-{self.ver}"
-        self.tarball = script_dir / f"gcc-{self.ver}.tar.xz"
+        self.tarball = work_dir / f"gcc-{self.ver}.tar.xz"
         self.sig = self.verify_dir / f"gcc-{self.ver}.tar.xz.sig"
         self.keyring = self.verify_dir / "gnu-keyring.gpg"
         self.trusted = {**GCC_RELEASE_KEYS, **parse_fingerprints(args.trust_key)}
@@ -3979,11 +4318,18 @@ class Session:
         self.own_keeper = keeper is None
         self.keeper = keeper if keeper is not None else SudoKeeper()
         self.runner = Runner(self.logs, verbose=args.verbose)
+        self.reused_meta = False
         self.cached = False
         self.tests = TestSummary(False, {}, {})
 
     def save_manifest(self) -> None:
         write_json(self.installer / "manifest.json", self.manifest)
+
+    @contextlib.contextmanager
+    def _timed(self, step: str) -> Iterator[None]:
+        started = time.monotonic()
+        yield
+        self.timings[step] = time.monotonic() - started
 
     def run(self) -> str:
         """Returns 'installed', 'dry run', 'cancelled' or 'not installed'; raises on failure."""
@@ -4021,6 +4367,7 @@ class Session:
                     **iconv_include_env(toolchain.iconv_shim),
                 }
             )
+            self.save_manifest()
             if mode == "fresh":
                 self.configure(plan, env, settings)
             if mode != "built":
@@ -4037,18 +4384,37 @@ class Session:
 
     def download(self) -> None:
         self.phases.start("Downloading")
-        t0 = time.monotonic()
-        if self.tarball.is_symlink() or (self.tarball.exists() and not self.tarball.is_file()):
-            raise InstallerError(f"{self.tarball} is not a regular file.")
-        self.cached = self.tarball.exists()
-        if self.cached:
-            info(f"Found {self.tarball.name}; it will be re-verified.")
-        else:
-            download(self.tarball_urls, self.tarball, self.tarball.name)
+        with self._timed("download"):
+            if self.tarball.is_symlink() or (self.tarball.exists() and not self.tarball.is_file()):
+                raise InstallerError(f"{self.tarball} is not a regular file.")
+            if not self.tarball.exists():
+                found = find_existing_file(self.tarball.name, [Path(__file__).resolve().parent])
+                if found:
+                    if (
+                        found.parent == Path(__file__).resolve().parent
+                        and (found.parent / self.installer.name / "build" / BUILD_MARKER).is_file()
+                    ):
+                        shutil.copyfile(found, self.tarball)
+                        info(f"Copied {found} without disturbing the existing build.")
+                    else:
+                        shutil.move(str(found), str(self.tarball))
+                        info(f"Moved {found} to {self.tarball} for verification.")
+            self.cached = owned_file(self.tarball)
+            if self.cached:
+                info(f"Using {self.tarball}. Its signature will be checked again.")
+            else:
+                download(self.tarball_urls, self.tarball, self.tarball.name)
+            self._fetch_signature_files(refresh=False)
+
+    def _fetch_signature_files(self, *, refresh: bool) -> None:
         sig_url = f"{SIGNATURE_URL_BASE}gcc-{self.ver}/gcc-{self.ver}.tar.xz.sig"
-        download([sig_url], self.sig, self.sig.name)
-        download([KEYRING_URL], self.keyring, self.keyring.name)
-        self.timings["download"] = time.monotonic() - t0
+        self.reused_meta = False
+        for url, path in ((sig_url, self.sig), (KEYRING_URL, self.keyring)):
+            if not refresh and owned_file(path):
+                self.reused_meta = True
+                info(f"Using the saved {path.name}.")
+            else:
+                download([url], path, path.name)
 
     def dependencies(self) -> None:
         self.phases.start("Build dependencies")
@@ -4077,11 +4443,10 @@ class Session:
                 raise InstallerError("Cannot build without: " + " ".join(missing))
             return
         self.keeper.start(f"installing packages with {pkgs.manager}")
-        if self.distro.family == "debian":
-            apt_update = ["env", "DEBIAN_FRONTEND=noninteractive", "apt", "-o"]
-            apt_update += ["Apt::Cmd::Disable-Script-Warning=true", "update"]
-            if self.runner.run("apt-update", apt_update, privileged_cmd=True, check=False):
-                warn("apt update reported errors (often an unrelated repository); continuing.")
+        if self.distro.family == "debian" and self.runner.run(
+            "apt-update", [*APT, "update"], privileged_cmd=True, check=False
+        ):
+            warn("apt update reported errors (often an unrelated repository). Continuing.")
         if missing:
             self._install_packages(missing)
             now = installed_packages(self.distro.family, missing)
@@ -4107,24 +4472,18 @@ class Session:
         self.phases.start("Verifying the signature")
         gpgv = find_gpgv()
         if gpgv is None:
-            package = {"debian": "gpgv", "fedora": "gnupg2", "suse": "gpg2", "arch": "gnupg"}
             raise InstallerError(
                 "gpgv is not installed, so the download cannot be verified.",
-                f"Install the {package.get(self.distro.family, 'gpgv')} package (a dry run does "
-                "not install packages).",
+                f"Install the {self.distro.packages.gpg} package (a dry run does not install packages).",
             )
         try:
-            signature = _verify_or_quarantine(
-                self.tarball, self.sig, self.keyring, self.trusted, gpgv
-            )
+            signature = self._check_signature(gpgv)
         except InstallerError:
-            if not self.cached:
+            if not self.cached or self.tarball.exists():
                 raise
-            warn("The cached tarball failed verification; downloading a fresh copy.")
+            warn("The saved tarball failed verification. Downloading a fresh copy.")
             download(self.tarball_urls, self.tarball, self.tarball.name)
-            signature = _verify_or_quarantine(
-                self.tarball, self.sig, self.keyring, self.trusted, gpgv
-            )
+            signature = self._check_signature(gpgv)
         digest = sha256_file(self.tarball)
         ok(f"Good signature from GCC release key {signature.primary_key} ({signature.signer})")
         info(f"sha256 {digest}")
@@ -4136,14 +4495,22 @@ class Session:
             signer=signature.signer,
         )
 
+    def _check_signature(self, gpgv: str) -> Signature:
+        if self.reused_meta:
+            try:
+                return gpgv_verify(self.tarball, self.sig, self.keyring, self.trusted, gpgv)
+            except InstallerError:
+                warn("Verification failed with the saved signature files. Fetching fresh copies.")
+                self._fetch_signature_files(refresh=True)
+        return _verify_or_quarantine(self.tarball, self.sig, self.keyring, self.trusted, gpgv)
+
     def extract(self) -> None:
         self.phases.start("Extracting")
-        t0 = time.monotonic()
-        if shutil.which("xz", path=BUILD_PATH) is None:
-            raise InstallerError("xz is not installed.", "Install xz (xz-utils on Debian).")
-        digest = str(self.manifest["tarball_sha256"])
-        self.src = extract_source(self.tarball, self.installer, self.ver, digest)
-        self.timings["extract"] = time.monotonic() - t0
+        with self._timed("extract"):
+            if shutil.which("xz", path=BUILD_PATH) is None:
+                raise InstallerError("xz is not installed.", "Install xz (xz-utils on Debian).")
+            digest = str(self.manifest["tarball_sha256"])
+            self.src = extract_source(self.tarball, self.installer, self.ver, digest)
         self.languages = resolve_languages(",".join(self.languages), self.src)
 
     def plan_build(self) -> tuple[BuildPlan, HostToolchain, Resources]:
@@ -4191,7 +4558,6 @@ class Session:
             distro=self.distro.pretty,
             distro_family=self.distro.family,
         )
-        self.save_manifest()
         return plan, toolchain, resources
 
     def confirm_build(self, resources: Resources) -> bool:
@@ -4205,7 +4571,8 @@ class Session:
         return True
 
     def choose_resume(self, prior: PriorBuild | None) -> str:
-        """'fresh', 'resume' (make continues), 'built' (skip make) or 'cancel'.
+        """
+        'fresh', 'resume' (make continues), 'built' (skip make) or 'cancel'.
 
         Continuing in the same build directory is how GCC's bootstrap recovers (gccint, "Makefile":
         finished stages are reused). As with Spack's --dont-restage and crosstool-NG's RESTART,
@@ -4219,11 +4586,11 @@ class Session:
         info(f"{self.build} holds an earlier build of GCC {self.ver}: {prior.describe()}.")
         reason = prior.obstacle()
         if reason:
-            if self.args.resume:
+            if self.args.resume or self.legacy:
                 raise InstallerError(
                     f"Cannot resume it: {reason}.",
                     "Run again with the same options as the interrupted run (--jobs may "
-                    "change), or without --resume to start over, which deletes that build.",
+                    "change), or select a different --work-dir to start a separate build.",
                 )
             info(f"Starting over: {reason}.")
             return "fresh"
@@ -4246,6 +4613,10 @@ class Session:
             info(f"Resume it? {S('yes (--resume)', 'dim')}")
             return "resume"
         if self.args.yes or not interactive():
+            if self.legacy:
+                raise InstallerError(
+                    "An earlier build exists beside the script. Pass --resume to continue it."
+                )
             info("Starting over; pass --resume to continue that build instead.")
             return "fresh"
         if not prior.clean:
@@ -4293,15 +4664,14 @@ class Session:
                 "state": "configuring",
             },
         )
-        t0 = time.monotonic()
-        self.runner.run(
-            "configure",
-            [CONFIG_SHELL, str(self.src / "configure"), *plan.configure_args],
-            env=env,
-            cwd=self.build,
-        )
-        self._mark_build("configured")
-        self.timings["configure"] = time.monotonic() - t0
+        with self._timed("configure"):
+            self.runner.run(
+                "configure",
+                [CONFIG_SHELL, str(self.src / "configure"), *plan.configure_args],
+                env=env,
+                cwd=self.build,
+            )
+            self._mark_build("configured")
 
     def make(
         self, plan: BuildPlan, toolchain: HostToolchain, env: dict[str, str], *, resumed: bool
@@ -4310,48 +4680,21 @@ class Session:
         self.phases.start(f"{verb} ({plan.make_target}, -j{plan.jobs})")
         info(f"This is the long part. Complete output: {self.logs}")
         if not self.args.verbose:
-            info("Showing key steps only; add --verbose to watch the full compiler output.")
-        t0 = time.monotonic()
-        # Until make returns the marker says "building", so a run that dies without reaching the
-        # handlers below (kill -9, crash, power loss) shows up as an unclean stop.
+            info(
+                "Link progress counts each compiler equally. ~ includes partial LTO work or "
+                "compares compile counts with the previous stage."
+            )
         self._mark_build("building", stage=current_stage(self.build))
-        retries = 0
         try:
-            with MemorySampler() as mem:
-                while True:
-                    try:
-                        self.runner.run(
-                            "build" if not retries else f"build-retry{retries}",
-                            [toolchain.make, f"-j{plan.jobs}", *plan.make_vars, plan.make_target],
-                            env=env,
-                            cwd=self.build,
-                            stage_file=self.build / "stage_current",
-                            milestones=BUILD_MILESTONES,
-                            watch=OOM_RE,
-                        )
-                        break
-                    except InstallerError:
-                        if not (
-                            self.runner.watch_hit and plan.jobs > 1 and retries < MAX_OOM_RETRIES
-                        ):
-                            raise
-                    # A compiler or linker ran out of memory. The gcc driver deletes the output of a
-                    # failed compile or link, so make can safely continue with fewer jobs.
-                    retries += 1
-                    fewer = max(1, plan.jobs // 2)
-                    warn(
-                        f"Out of memory with -j{plan.jobs}: resuming with -j{fewer} "
-                        f"(retry {retries} of {MAX_OOM_RETRIES})."
-                    )
-                    plan.jobs = fewer
-                    self.manifest.update(jobs=fewer, oom_retries=retries)
-                    self.save_manifest()
+            # Only count LTO partitions from this build.
+            scratch = tempfile.TemporaryDirectory(prefix="gcc-link-", dir=env.get("TMPDIR"))
+            with scratch as tmp, self._timed("build"), MemorySampler() as mem:
+                self._make_until_done(plan, toolchain, {**env, "TMPDIR": tmp})
         except KeyboardInterrupt as exc:
-            signum = exc.signum if isinstance(exc, Terminated) else signal.SIGINT
             self._mark_build(
                 "stopped",
                 stage=current_stage(self.build),
-                stopped_by=signal.Signals(signum).name,
+                stopped_by=signal_name(exc),
                 forced=self.runner.forced_stop,
             )
             with contextlib.suppress(OSError):  # the terminal may be gone after SIGHUP
@@ -4362,38 +4705,60 @@ class Session:
             raise
         except InstallerError as exc:
             self._mark_build("failed", stage=current_stage(self.build))
-            if self.runner.watch_hit:
-                memory = (
-                    f"The compiler ran out of memory even at -j{plan.jobs}; free memory or add "
+            if resumed:
+                advice = (
+                    "This build was resumed. If the failure is unexpected, run again and choose S "
+                    "(start over) to rule out leftovers from the earlier stop."
+                )
+            elif self.runner.watch_hit:
+                advice = (
+                    f"The compiler ran out of memory even at -j{plan.jobs}. Free memory or add "
                     "swap, then run again to resume."
                 )
             else:
-                memory = "--jobs may change (lower it if memory ran out)."
-            advice = (
-                "This build was resumed. If the failure is unexpected, run again and choose S "
-                "(start over) to rule out leftovers from the earlier stop."
-                if resumed
-                else f"After fixing the cause, run again with the same options to resume; {memory}"
-            )
+                advice = "After fixing the cause, run again with the same options to resume. You can lower --jobs."
             raise InstallerError(str(exc), f"{exc.hint}\n{advice}".strip()) from exc
         self._mark_build("built")
-        self.timings["build"] = time.monotonic() - t0
-        self.manifest["build_min_mem_available"] = mem.minimum
-        self.manifest["build_dir_bytes"] = _du(self.build)
+        self.manifest.update(build_min_mem_available=mem.minimum, build_dir_bytes=_du(self.build))
         self.save_manifest()
+
+    def _make_until_done(
+        self, plan: BuildPlan, toolchain: HostToolchain, env: dict[str, str]
+    ) -> None:
+        for retry in range(MAX_OOM_RETRIES + 1):
+            try:
+                self.runner.run(
+                    f"build-retry{retry}" if retry else "build",
+                    [toolchain.make, f"-j{plan.jobs}", *plan.make_vars, plan.make_target],
+                    env=env,
+                    cwd=self.build,
+                    stage_file=self.build / "stage_current",
+                    milestones=BUILD_MILESTONES,
+                    watch=OOM_RE,
+                )
+                return
+            except InstallerError:
+                if not self.runner.watch_hit or plan.jobs == 1 or retry == MAX_OOM_RETRIES:
+                    raise
+            fewer = max(1, plan.jobs // 2)
+            warn(
+                f"Out of memory with -j{plan.jobs}: resuming with -j{fewer} (retry {retry + 1} of {MAX_OOM_RETRIES})."
+            )
+            plan.jobs = fewer
+            self.manifest.update(jobs=fewer, oom_retries=retry + 1)
+            self.save_manifest()
 
     def test_suite(self, plan: BuildPlan, toolchain: HostToolchain, env: dict[str, str]) -> bool:
         self.phases.start("Running the test suite (make -k check)")
-        t0 = time.monotonic()
-        self.runner.run(
-            "check",
-            [toolchain.make, "-k", f"-j{plan.jobs}", "check"],
-            env=env,
-            cwd=self.build,
-            milestones=CHECK_MILESTONES,
-            check=False,
-        )
-        self.timings["tests"] = time.monotonic() - t0
+        with self._timed("tests"):
+            self.runner.run(
+                "check",
+                [toolchain.make, "-k", f"-j{plan.jobs}", "check"],
+                env=env,
+                cwd=self.build,
+                milestones=CHECK_MILESTONES,
+                check=False,
+            )
         self.tests = parse_test_summaries(self.build)
         _report_tests(self.tests)
         self.manifest["tests"] = {
@@ -4418,7 +4783,8 @@ class Session:
         return confirm(question, default=True, assume_yes=self.args.yes)
 
     def _test_report(self) -> Path | None:
-        """contrib/test_summary, in the gcc-testresults list's format.
+        """
+        contrib/test_summary, in the gcc-testresults list's format.
 
         -t keeps it from renaming the .sum files; its output (a mail script) is only saved.
         """
@@ -4437,49 +4803,49 @@ class Session:
         return report
 
     def install(self, toolchain: HostToolchain, env: dict[str, str]) -> tuple[str, str]:
-        """Stage 'make install-strip' as the user (DESTDIR), then copy it into place as root.
+        """
+        Stage 'make install-strip' as the user (DESTDIR), then copy it into place as root.
 
         No make recipe runs as root, so the build tree gets no root-owned files, and the prefix is
         created only once a complete staged tree exists.
         """
         self.phases.start(f"Installing into {self.prefix}")
-        t0 = time.monotonic()
-        if self.stage.exists() or self.stage.is_symlink():
-            remove_owned_tree(self.stage, self.installer, STAGE_MARKER)
-        self.stage.mkdir()
-        write_json(self.stage / STAGE_MARKER, {"version": self.ver, "created": _now()})
-        self.runner.run(
-            "install-staged",
-            [toolchain.make, f"DESTDIR={self.stage}", "install-strip"],
-            env=env,
-            cwd=self.build,
-            umask=0o022,
-        )
-        if "objc" in self.languages:
-            # libobjc's install-strip rule is empty, so it is installed with its plain install
-            # target (unstripped).
+        with self._timed("install"):
+            if self.stage.exists() or self.stage.is_symlink():
+                remove_owned_tree(self.stage, self.installer, STAGE_MARKER)
+            self.stage.mkdir()
+            write_json(self.stage / STAGE_MARKER, {"version": self.ver, "created": _now()})
             self.runner.run(
-                "install-libobjc",
-                [toolchain.make, f"DESTDIR={self.stage}", "install-target-libobjc"],
+                "install-staged",
+                [toolchain.make, f"DESTDIR={self.stage}", "install-strip"],
                 env=env,
                 cwd=self.build,
                 umask=0o022,
             )
-        staged = self.stage / self.prefix.relative_to("/")
-        if not (staged / "bin" / "gcc").is_file():
-            raise InstallerError(f"The staged installation has no {staged}/bin/gcc.")
-        claim_prefix(self.prefix)
-        self.manifest["state"] = "installing"
-        self._write_state("installing")
-        self.runner.run(
-            "install",
-            ["cp", "-a", "--no-preserve=ownership", "--", f"{staged}/.", str(self.prefix)],
-            privileged_cmd=True,
-        )
-        remove_owned_tree(self.stage, self.installer, STAGE_MARKER)
-        specs, libdir, libdir32 = install_specs(self.prefix, self.installer, self.args.multilib)
-        ok(f"RUNPATH rule written to {specs}")
-        self.timings["install"] = time.monotonic() - t0
+            if "objc" in self.languages:
+                # libobjc's install-strip rule is empty, so it is installed with its plain install
+                # target (unstripped).
+                self.runner.run(
+                    "install-libobjc",
+                    [toolchain.make, f"DESTDIR={self.stage}", "install-target-libobjc"],
+                    env=env,
+                    cwd=self.build,
+                    umask=0o022,
+                )
+            staged = self.stage / self.prefix.relative_to("/")
+            if not (staged / "bin" / "gcc").is_file():
+                raise InstallerError(f"The staged installation has no {staged}/bin/gcc.")
+            claim_prefix(self.prefix)
+            self.manifest["state"] = "installing"
+            self._write_state("installing")
+            self.runner.run(
+                "install",
+                ["cp", "-av", "--no-preserve=ownership", "--", f"{staged}/.", str(self.prefix)],
+                privileged_cmd=True,
+            )
+            remove_owned_tree(self.stage, self.installer, STAGE_MARKER)
+            specs, libdir, libdir32 = install_specs(self.prefix, self.installer, self.args.multilib)
+            ok(f"RUNPATH rule written to {specs}")
         self.manifest.update(specs=str(specs), runtime_libdir=libdir, prefix_bytes=_du(self.prefix))
         if libdir32:
             self.manifest["runtime_libdir32"] = libdir32
@@ -4491,14 +4857,19 @@ class Session:
 
     def verify_install(self, libdir: str, libdir32: str = "") -> None:
         self.phases.start("Verifying the installed compiler")
-        checks = smoke_test(
-            self.prefix,
-            libdir,
-            self.languages,
-            self.installer / "smoke",
-            libdir32,
-            graphite=self.has_isl,
-        )
+        try:
+            checks = smoke_test(
+                self.prefix,
+                libdir,
+                self.languages,
+                self.installer / "smoke",
+                libdir32,
+                graphite=self.has_isl,
+            )
+        finally:
+            clear_progress()
+        if live_terminal() and all(c.passed for c in checks):
+            out(progress_row("Verified", 100, f"{len(checks)} checks"))
         for check in checks:
             detail = S(f": {check.detail}", "dim") if check.detail else ""
             (ok if check.passed else fail)(check.name + detail)
@@ -4553,7 +4924,8 @@ def _preflight_space(installer: Path, prefix: Path, res: Resources, assume_yes: 
     short = []
     if build_free < MIN_BUILD_DISK_GIB * GIB:
         short.append(
-            f"{installer}: {fmt_bytes(build_free)} free, ~{MIN_BUILD_DISK_GIB} GiB advised"
+            f"{installer}: {fmt_bytes(build_free)} free, ~{MIN_BUILD_DISK_GIB} GiB advised "
+            "(--work-dir can point at a larger disk)"
         )
     if prefix_free < MIN_PREFIX_DISK_GIB * GIB:
         short.append(
@@ -4587,30 +4959,33 @@ def _report_tests(tests: TestSummary) -> None:
 def _summary(
     ver: str, prefix: Path, timings: dict[str, float], tests: TestSummary, installer: Path
 ) -> None:
+    steps = ", ".join(f"{k} {fmt_duration(v)}" for k, v in timings.items())
+    rows = [
+        ("Compiler", f"{prefix}/bin/gcc  (g++, gfortran, ...)"),
+        ("Use it", f"PATH={prefix}/bin:$PATH && export PATH  (or choose it below)"),
+        ("Time", f"{fmt_duration(sum(timings.values()))} " + S(f"({steps})", "dim")),
+    ]
+    if tests.ran:
+        passed = tests.counts.get("expected passes", 0)
+        failed = tests.counts.get("unexpected failures", 0)
+        rows.append(("Tests", f"{passed} passed, {failed} unexpected failures"))
+    rows += [
+        ("Record", f"{prefix}/share/install_gcc/manifest.json"),
+        ("Logs", str(installer / "logs")),
+        (
+            "gdb",
+            f"add 'add-auto-load-safe-path {prefix}' to ~/.gdbinit to load its libstdc++ pretty-printers",
+        ),
+    ]
     out()
     out(S(f"  GCC {ver} is installed and verified.", "bold", "bgreen"))
-    out(f"    {S('Compiler', 'bold')}   {prefix}/bin/gcc  (g++, gfortran, …)")
-    out(f"    {S('Use it', 'bold')}     export PATH={prefix}/bin:$PATH  (or choose it below)")
-    total = sum(timings.values())
-    out(
-        f"    {S('Time', 'bold')}       {fmt_duration(total)} "
-        + S("(" + ", ".join(f"{k} {fmt_duration(v)}" for k, v in timings.items()) + ")", "dim")
-    )
-    if tests.ran:
-        out(
-            f"    {S('Tests', 'bold')}      {tests.counts.get('expected passes', 0)} passed, "
-            f"{tests.counts.get('unexpected failures', 0)} unexpected failures"
-        )
-    out(f"    {S('Record', 'bold')}     {prefix}/share/install_gcc/manifest.json")
-    out(f"    {S('Logs', 'bold')}       {installer / 'logs'}")
-    out(
-        f"    {S('gdb', 'bold')}        add 'add-auto-load-safe-path {prefix}' to ~/.gdbinit "
-        "to load its libstdc++ pretty-printers"
-    )
+    for label, value in rows:
+        out(f"    {S(label.ljust(10), 'bold')} {value}")
 
 
 def shell_environment_notes(prefix: Path, environ: dict[str, str]) -> list[str]:
-    """Settings in the caller's shell that change how the new compiler and its programs behave.
+    """
+    Settings in the caller's shell that change how the new compiler and its programs behave.
 
     The build and smoke tests use a clean environment, so they cannot see these.
     """
@@ -4662,6 +5037,27 @@ def _offer_cleanup(args: argparse.Namespace, installed: Sequence[Outcome]) -> No
         _delete_trees(o)
 
 
+def work_dir_from(args: argparse.Namespace) -> Path:
+    path = Path(os.path.abspath(os.path.expanduser(args.work_dir)))
+    if not args.work_dir or not SAFE_PATH_RE.fullmatch(str(path)):
+        raise UsageError(f"--work-dir must be a path of plain characters: {path}")
+    return path
+
+
+def release_work_dir(requested: Path, ver: str) -> Path:
+    # Configured GCC trees contain absolute source and build paths. Resume them in place.
+    legacy = Path(__file__).resolve().parent
+    folder = legacy / f"gcc_{ver}_installer"
+    if (
+        requested == Path(DEFAULT_WORK_DIR)
+        and not folder.is_symlink()
+        and not (folder / "build").is_symlink()
+        and owned_file(folder / "build" / BUILD_MARKER)
+    ):
+        return legacy
+    return requested
+
+
 def validate_args(args: argparse.Namespace) -> None:
     if args.gcc_version is not None and args.latest:
         raise UsageError("--gcc-version and --latest contradict each other.")
@@ -4694,7 +5090,8 @@ def validate_args(args: argparse.Namespace) -> None:
                 "--clean runs on its own; it cannot be combined with " + ", ".join(used) + "."
             )
     if args.switch_only:
-        used = [f for f, on in {**build_flags, "--dry-run": args.dry_run}.items() if on]
+        extra = {"--dry-run": args.dry_run, "--work-dir": args.work_dir != DEFAULT_WORK_DIR}
+        used = [f for f, on in {**build_flags, **extra}.items() if on]
         if used:
             raise UsageError("--switch-only cannot be combined with " + ", ".join(used) + ".")
 
@@ -4704,7 +5101,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     # A terminal that cannot show a character gets '?' instead of a crash.
     for stream in (sys.stdout, sys.stderr):
         with contextlib.suppress(AttributeError, ValueError):
-            stream.reconfigure(errors="replace")  # type: ignore[union-attr]
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(errors="replace")
     S.configure(
         color_enabled("--no-color" in argv, sys.stdout, dict(os.environ)), _unicode_ok(sys.stdout)
     )
@@ -4718,7 +5116,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         if sys.platform != "linux":
             raise InstallerError("This installer runs on Linux only.")
         if args.clean:
-            return clean_build_files(Path(__file__).resolve().parent, dry_run=args.dry_run)
+            work_dir = work_dir_from(args)
+            if work_dir.exists() or work_dir.is_symlink():
+                ensure_private_dir(work_dir)
+            legacy = Path(__file__).resolve().parent
+            return clean_build_files([work_dir, legacy], dry_run=args.dry_run)
         if args.switch_only:
             check_os(read_os_release())
             if not interactive():
@@ -4726,26 +5128,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             switch_menu([args.prefix_root])
             return 0
         return run_install(args)
-    except UsageError as exc:
-        fail(str(exc))
-        if exc.hint:
-            print(f"    {exc.hint}", file=sys.stderr)
-        return 2
-    except InstallerError as exc:
-        fail(str(exc))
-        if exc.hint:
-            for line in exc.hint.splitlines():
-                print(f"    {line}", file=sys.stderr)
-        return 1
-    except OSError as exc:
-        fail(f"{exc.strerror or exc}: {exc.filename or ''}".rstrip(": "))
-        return 1
+    except (InstallerError, OSError) as exc:
+        _report_error(as_installer_error(exc))
+        return 2 if isinstance(exc, UsageError) else 1
     except KeyboardInterrupt as exc:
-        signum = exc.signum if isinstance(exc, Terminated) else signal.SIGINT
-        with contextlib.suppress(OSError):  # the terminal may be gone after SIGHUP
+        with contextlib.suppress(OSError):
             print(file=sys.stderr)
-            fail(f"Stopped by {signal.Signals(signum).name}.")
-        return 128 + signum
+            fail(f"Stopped by {signal_name(exc)}.")
+        return 128 + signal_number(exc)
 
 
 if __name__ == "__main__":
