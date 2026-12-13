@@ -129,7 +129,7 @@ wtemp() (
     local bold dim red yellow green cyan reset eol rule cell
     local cpu_whole cpu_id threads shared core group speed tty_state
     local logfile log_interval interval_us log_us micro stamp next_draw next_log pause
-    local body entry day code fault
+    local body entry day code fault fence
     local -a filled=() hollow=() cpu_core=() core_group=() group_first=() group_span=()
     local -a core_khz=() speeds=() placed=()
     local -A peak=() core_of=() group_of=()
@@ -159,8 +159,8 @@ wtemp() (
         (( micro > 0 ))
     }
 
-    # logfile and log_interval stay unset until their option is given, so an option with
-    # an empty value is told apart from an option that was never used.
+    # logfile and log_interval stay unset until their option is given, so -l with no path,
+    # which means the default file, is told apart from no -l at all.
     interval=2
     while (( $# )); do
         case $1 in
@@ -169,17 +169,18 @@ wtemp() (
 ${bold}wtemp${reset}  Live temperatures and CPU core speeds for this PC
 
 ${cyan}USAGE${reset}
-  ${green}wtemp${reset} [${green}-u${reset} ${yellow}SECONDS${reset}] [${green}-l${reset} ${yellow}PATH${reset} [${green}-L${reset} ${yellow}SECONDS${reset}]]
+  ${green}wtemp${reset} [${green}-u${reset} ${yellow}SECONDS${reset}] [${green}-l${reset} [${yellow}PATH${reset}] [${green}-L${reset} ${yellow}SECONDS${reset}]]
 
 ${cyan}OPTIONS${reset}
   ${green}-u${reset}, ${green}--update-interval${reset} ${yellow}SECONDS${reset}   Seconds between screen updates, as a whole
                                   or decimal number above zero. Default 2.
-  ${green}-l${reset}, ${green}--logfile${reset} ${yellow}PATH${reset}              Add every update to this file as plain
-                                  text while the screen carries on as
-                                  usual. PATH is relative or full.
+  ${green}-l${reset}, ${green}--logfile${reset} [${yellow}PATH${reset}]            Also save every update to a log file while
+                                  the screen carries on as usual. With no
+                                  PATH the file is wtemp_logs.md in the
+                                  folder you are in. See LOG FILE below.
   ${green}-L${reset}, ${green}--log-interval${reset} ${yellow}SECONDS${reset}      Seconds between log entries, on a clock of
                                   their own. Needs -l. Without it the log
-                                  follows the screen updates.
+                                  gets one entry per screen update.
   ${green}-h${reset}, ${green}--help${reset}                      Show this help.
 
   ${dim}A long option is also written --name=VALUE.${reset}
@@ -187,8 +188,10 @@ ${cyan}OPTIONS${reset}
 ${cyan}EXAMPLES${reset}
   ${green}wtemp${reset}                         Update every 2 seconds
   ${green}wtemp -u${reset} ${yellow}0.5${reset}                  Update twice a second
-  ${green}wtemp -l${reset} ${yellow}temps.log${reset}            Also log every update to ./temps.log
-  ${green}wtemp -u${reset} ${yellow}1${reset} ${green}-l${reset} ${yellow}~/t.log${reset} ${green}-L${reset} ${yellow}60${reset}   Update each second, log once a minute
+  ${green}wtemp -l${reset}                      Also log every update to ./wtemp_logs.md
+  ${green}wtemp -l${reset} ${yellow}~/temps.md${reset}           Log to a file you choose
+  ${green}wtemp -l -L${reset} ${yellow}60${reset}                Log to ./wtemp_logs.md once a minute
+  ${green}wtemp -u${reset} ${yellow}1${reset} ${green}-l${reset} ${yellow}~/t.md${reset} ${green}-L${reset} ${yellow}60${reset}    Update each second, log once a minute
   ${green}wtemp${reset} | cat                   Print one snapshot as plain text, then exit
 
 ${cyan}KEYS${reset}
@@ -221,9 +224,28 @@ ${cyan}COLORS${reset}
   NO_COLOR=1 turns the colors off.
 
 ${cyan}LOG FILE${reset}
-  Each entry is the dashboard as plain text under a line with the date
-  and time. Entries go on the end of the file and nothing is erased.
-  The foot of the screen names the file while wtemp is logging.
+  ${bold}Where the log goes${reset}
+  ${green}-l${reset} with nothing after it   wtemp_logs.md, in the folder you are in when
+                             you start wtemp.
+  ${green}-l${reset} ${yellow}PATH${reset}                    The file you name. PATH can be relative to
+                             the folder you are in (${yellow}logs/cpu.md${reset}) or a
+                             full path (${yellow}/var/tmp/cpu.md${reset}). Its folder must
+                             already exist.
+
+  ${bold}How -l reads what follows it${reset}
+  The next word is taken as the PATH unless it starts with a dash, so
+  ${green}wtemp -l -L${reset} ${yellow}60${reset} uses the default file and ${green}wtemp -l${reset} ${yellow}60${reset} logs to a
+  file named 60. For a file name that starts with a dash, write
+  ${green}--logfile=${reset}${yellow}NAME${reset}.
+
+  ${bold}What gets written${reset}
+  Each entry is a Markdown heading with the date, time and PC name, then
+  the dashboard as plain text in a code block. New entries go on the end
+  of the file. A file that already exists is added to, never erased.
+
+  ${bold}While it runs${reset}
+  The last line of the screen shows the log interval and the full path
+  of the log file.
 HELP
                 return ;;
             -u|--update-interval)
@@ -232,8 +254,11 @@ HELP
             --update-interval=*)
                 interval=${1#*=} ;;
             -l|--logfile)
-                logfile=${2:-}
-                shift ;;
+                logfile=''
+                if (( $# > 1 )) && [[ $2 != -* ]]; then
+                    logfile=$2
+                    shift
+                fi ;;
             --logfile=*)
                 logfile=${1#*=} ;;
             -L|--log-interval)
@@ -254,8 +279,7 @@ HELP
     fi
     interval_us=$micro log_us=$micro
     if [[ -v logfile && -z $logfile ]]; then
-        printf 'wtemp: --logfile needs a file path. Try wtemp --help\n' >&2
-        return 2
+        logfile=wtemp_logs.md
     fi
     logfile=${logfile:-}
     if [[ -v log_interval ]]; then
@@ -516,12 +540,16 @@ HELP
         stamp=${EPOCHREALTIME//[^0-9]/}
         if [[ -n $logfile ]] && (( stamp >= next_log )); then
             printf -v day '%(%Y-%m-%d %H:%M:%S)T' -1
-            printf -v entry ' %-38s %37s\n %s\n%s' "TEMPERATURES  ${HOSTNAME:-}" "$day" "$rule" "$body"
+            entry=$body
             for code in "$bold" "$dim" "$red" "$yellow" "$green" "$cyan" "$reset" "$eol"; do
                 if [[ -n $code ]]; then
                     entry=${entry//"$code"/}
                 fi
             done
+            # The code fence keeps the columns lined up when the log is read as Markdown.
+            printf -v fence '\140\140\140'
+            printf -v entry '## %s  %s\n\n%stext\n%s%s\n' \
+                "$day" "${HOSTNAME:-}" "$fence" "${entry#$'\n'}" "$fence"
             if ! { printf '%s\n' "$entry" >> "$logfile"; } 2>/dev/null; then
                 fault="cannot write to the log file $logfile"
                 exit 1
