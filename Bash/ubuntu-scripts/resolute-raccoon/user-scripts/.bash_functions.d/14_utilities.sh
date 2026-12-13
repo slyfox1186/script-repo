@@ -198,6 +198,7 @@ func_help() {
         # Utility functions
         ["rdvc"]="Reddit downvote calculator"
         ["airules"]="AI helper rules for bash scripting"
+        ["run-opencode"]="Open the current or specified directory in OpenCode, with -c to resume"
         ["testapi"]="Read-only Hugging Face and OpenRouter key checks"
         ["script_repo"]="GitHub script repository installer menu"
         ["rftn"]="Refresh thumbnail cache"
@@ -399,7 +400,7 @@ func_stats() {
     for script in "$bash_func_dir"/*.sh; do
         ((total_files++))
         local func_count
-        func_count=$(grep -c '^[[:space:]]*[a-zA-Z_][a-zA-Z0-9_]*[[:space:]]*()' "$script" 2>/dev/null || echo 0)
+        func_count=$(grep -c '^[[:space:]]*[a-zA-Z_][a-zA-Z0-9_-]*[[:space:]]*()' "$script" 2>/dev/null || echo 0)
         total_functions=$((total_functions + func_count))
 
         local filename

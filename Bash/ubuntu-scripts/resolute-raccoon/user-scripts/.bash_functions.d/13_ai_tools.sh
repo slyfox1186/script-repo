@@ -2,7 +2,7 @@
 #
 # 13_ai_tools.sh
 #
-# Runs Claude Code and Codex, switches their providers, checks model jobs, and tests API keys.
+# Runs coding tools, switches providers, checks model jobs, and tests API keys.
 #
 
 # ==============================================================================
@@ -350,14 +350,13 @@ _claudecmd_help() {
 # (opus by default) so the model does not depend on each PC's settings.
 claudecmd() {
     local query python runner model effort effort_shown effort_given continue_session arg
-    local -a claude_options runner_options
+    local -a claude_options=() runner_options=()
     python=$HOME/miniconda3/bin/python
     runner=$HOME/.bash_functions.d/claudecmd_progress.py
     model=''
     effort=''
     effort_given=false
     continue_session=false
-    runner_options=()
     # Options are exact tokens before the query; the first other word starts the query, so a
     # query such as "-v flag" stays text, as it did before options existed.
     while [[ $# -gt 0 ]]; do
@@ -578,6 +577,30 @@ if not arguments:
     sys.exit(0)
 os.execv(sys.executable, [sys.executable, sys.argv[1], *arguments])
 ' "$script" "$arguments"
+}
+
+
+# ==============================================================================
+# OPENCODE
+# ==============================================================================
+
+run-opencode() {
+    local launcher arg
+    launcher="$HOME/tmp/local_llm_projects/strata-engine/run_opencode.sh"
+    # The launcher enables --auto and defaults to its own checkout unless given a path.
+    for arg in "$@"; do
+        case $arg in
+            -c|--continue|--auto|--no-auto) ;;
+            -h|--help)
+                printf '%s\n' 'Usage: run-opencode [-c|--continue] [--no-auto] [directory]' \
+                    'Open the current directory by default. Relative paths start here.' \
+                    'Use -c to resume the last session. Auto-approval is on unless denied.'
+                return 0
+                ;;
+            *) "$launcher" "$@"; return ;;
+        esac
+    done
+    "$launcher" "$@" .
 }
 
 
@@ -861,7 +884,7 @@ testapi() (
     set +u
     set -o pipefail
 
-    local mode color timeout override prompt provider action arg name rc reset bold dim cyan green
+    local mode color timeout override prompt provider action arg name reset bold dim cyan green
     local yellow red
     local -a pos=() jq_color=()
     mode=summary

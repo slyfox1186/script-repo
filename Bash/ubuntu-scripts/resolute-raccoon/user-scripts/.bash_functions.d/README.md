@@ -12,7 +12,7 @@ This folder is the same on JDESKTOP and JSERVERPC: the same files, with the same
 Functions that only exist on one PC:
 
 - JDESKTOP: pacman's `install` (with `_install_find_provider`), `pacman_unlock_guide`, `sys_cleanup`, `script_repo`, and the JSERVERPC helpers `cssh`, `sss`, `_cssh_check_route`, `_jserver_address`.
-- JSERVERPC: the apt helpers (`fix`, `fix_key`, `tkapt`, `dl`, `dL`, `dl_apt`, `rm_deb`, `health`, `showlist`, `showpkgs`, `list_pkgs`, `list_ppa`, `save_apt_dev`), `cuda_purge`, `adl`, `hfl`, `hfrm`, `pw`, `sai`.
+- JSERVERPC: the apt helpers (`fix`, `fix_key`, `tkapt`, `dl`, `dL`, `dl_apt`, `rm_deb`, `health`, `showlist`, `showpkgs`, `list_pkgs`, `list_ppa`, `save_apt_dev`), `cuda_purge`, `adl`, `hfl`, `hfrm`, `pw`, `sai`, `run-opencode`.
 - On both PCs but with a different body for pacman or apt: `update`, `list`, `listd`, `bat`, `update_icons`, `c_cmake`.
 
 To reload the functions in the current terminal:
@@ -20,6 +20,8 @@ To reload the functions in the current terminal:
 ```bash
 source ~/.bash_functions
 ```
+
+`run-opencode` in `13_ai_tools.sh` opens the current directory on JSERVERPC. Give it a relative or absolute path to open another directory. Use `run-opencode -c` to continue here or `run-opencode --continue "../another project"` to resume elsewhere. The launcher enables automatic approval unless denied. Use `--no-auto` to ask.
 
 `hfl` (JSERVERPC) lists the Hub cache. Use `hfl --sort month` for most recently accessed first or
 `hfl --sort size` for largest first. It also accepts the options from `hf cache ls`.
