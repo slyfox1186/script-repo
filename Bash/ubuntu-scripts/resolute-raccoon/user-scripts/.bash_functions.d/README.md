@@ -1,6 +1,10 @@
 # Bash functions
 
-This folder is the same on JDESKTOP and JSERVERPC: the same files, with the same functions in each, except for the few that only make sense on one machine (listed below).
+The numbered files group Bash functions by topic.
+
+Run `funcs` to list functions with summaries and source lines. Try `funcs clipboard path` to search by purpose. Each word can match the name, summary, file path or parent. Use `funcs -b keyword` to search code too, `funcs -n` for names only and `funcs --help` for examples. Set `NO_COLOR=1` for plain text.
+
+Keep `function_search.sh` and `function_summaries.txt` together. Add one line per function with its name, a space and a short description. The list includes nested helpers and startup scripts. Use `port_manager --help` for its internal `display_help` helper and `rdvc --help` for the Reddit calculator.
 
 `~/.bash_functions` is the loader for this directory, and it is identical on both PCs. `.bashrc` sources it once: after `.bash_aliases` on JSERVERPC, before `~/.bash_aliases.d` on JDESKTOP.
 

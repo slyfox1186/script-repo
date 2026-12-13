@@ -94,7 +94,7 @@ _search_functions() {
 # Enhanced function listing with categories, search, and better UX
 func_help() {
     local search_term show_category
-    local -A categories func_descriptions
+    local -A categories=() func_descriptions=()
     search_term="$1"
     show_category="$2"
 
@@ -218,13 +218,13 @@ func_help() {
         echo
         echo "Available categories:"
         for file in "${!categories[@]}"; do
-            echo "  • ${categories[$file]}"
+            echo "  - ${categories[$file]}"
         done
         echo
         echo "Quick shortcuts:"
-        echo "  • func_list          # Simple function list"
-        echo "  • func_search <term> # Quick search"
-        echo "  • func_cat <category># Show category"
+        echo "  - func_list          # Simple function list"
+        echo "  - func_search <term> # Quick search"
+        echo "  - func_cat <category># Show category"
         return 0
     fi
 
@@ -412,9 +412,9 @@ func_stats() {
 
     echo
     echo "Summary:"
-    echo "  • Total files: $total_files"
-    echo "  • Total functions: $total_functions"
-    echo "  • Average functions per file: $((total_functions / total_files))"
+    echo "  - Total files: $total_files"
+    echo "  - Total functions: $total_functions"
+    echo "  - Average functions per file: $((total_functions / total_files))"
     echo
     echo "Use 'func_help' to explore available functions"
 }
@@ -630,7 +630,7 @@ script_repo() {
         sudo bash build-clang.sh --help
         echo
         local clang_args_str
-        local -a clang_args_arr
+        local -a clang_args_arr=()
         read -rp "Enter your chosen arguments: (e.g. -c -v 17.0.6): " clang_args_str
         # shellcheck disable=SC2206
         read -ra clang_args_arr <<< "$clang_args_str"
@@ -649,7 +649,7 @@ script_repo() {
       "Compile FFmpeg from Source")
         git clone "https://github.com/slyfox1186/ffmpeg-build-script.git"
         local ff_args_str
-        local -a ff_args_arr
+        local -a ff_args_arr=()
         (
             cd ffmpeg-build-script || exit 1
             clear
@@ -665,7 +665,7 @@ script_repo() {
         wget --show-progress -cqO build-openssl.sh "https://ossl.optimizethis.net"
         echo
         local openssl_args_str
-        local -a openssl_args_arr
+        local -a openssl_args_arr=()
         read -rp "Enter arguments for OpenSSL (e.g., '-v 3.1.5'): " openssl_args_str
         # shellcheck disable=SC2206
         read -ra openssl_args_arr <<< "$openssl_args_str"
@@ -774,21 +774,10 @@ box_out_banner() {
     fi
 }
 
-display_help() {
-    cat <<EOF
-Usage: ${FUNCNAME[0]} [OPTIONS]
-
-Calculate the number of downvotes on a Reddit post.
-
-Options:
-  -u, --upvotes <number>         Total number of upvotes on the post
-  -p, --percentage <number>      Upvote percentage (without the % sign)
-  -h, --help                     Display this help message and exit
-
-Examples:
-  ${FUNCNAME[0]} --upvotes 8 --percentage 83
-EOF
-}
+# Reloading Bash leaves deleted functions in memory. Preserve unrelated definitions.
+if [[ $(declare -f display_help) == *"Calculate the number of downvotes on a Reddit post."* ]]; then
+    unset -f display_help
+fi
 
 # Reddit Downvote Calculator
 rdvc() {

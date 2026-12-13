@@ -94,7 +94,7 @@ _search_functions() {
 # Enhanced function listing with categories, search, and better UX
 func_help() {
     local search_term show_category
-    local -A categories func_descriptions
+    local -A categories=() func_descriptions=()
     search_term="$1"
     show_category="$2"
 
@@ -219,13 +219,13 @@ func_help() {
         echo
         echo "Available categories:"
         for file in "${!categories[@]}"; do
-            echo "  • ${categories[$file]}"
+            echo "  - ${categories[$file]}"
         done
         echo
         echo "Quick shortcuts:"
-        echo "  • func_list          # Simple function list"
-        echo "  • func_search <term> # Quick search"
-        echo "  • func_cat <category># Show category"
+        echo "  - func_list          # Simple function list"
+        echo "  - func_search <term> # Quick search"
+        echo "  - func_cat <category># Show category"
         return 0
     fi
 
@@ -413,9 +413,9 @@ func_stats() {
 
     echo
     echo "Summary:"
-    echo "  • Total files: $total_files"
-    echo "  • Total functions: $total_functions"
-    echo "  • Average functions per file: $((total_functions / total_files))"
+    echo "  - Total files: $total_files"
+    echo "  - Total functions: $total_functions"
+    echo "  - Average functions per file: $((total_functions / total_files))"
     echo
     echo "Use 'func_help' to explore available functions"
 }
@@ -623,21 +623,10 @@ box_out_banner() {
     fi
 }
 
-display_help() {
-    cat <<EOF
-Usage: ${FUNCNAME[0]} [OPTIONS]
-
-Calculate the number of downvotes on a Reddit post.
-
-Options:
-  -u, --upvotes <number>         Total number of upvotes on the post
-  -p, --percentage <number>      Upvote percentage (without the % sign)
-  -h, --help                     Display this help message and exit
-
-Examples:
-  ${FUNCNAME[0]} --upvotes 8 --percentage 83
-EOF
-}
+# Reloading Bash leaves deleted functions in memory. Preserve unrelated definitions.
+if [[ $(declare -f display_help) == *"Calculate the number of downvotes on a Reddit post."* ]]; then
+    unset -f display_help
+fi
 
 # Reddit Downvote Calculator
 rdvc() {

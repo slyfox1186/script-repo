@@ -1,0 +1,267 @@
+gedit Open files in gedit
+geds Edit protected files with gedit and sudoedit
+gted Open files in GNOME Text Editor
+gteds Edit protected files with GNOME Text Editor
+gch Open a URL in Google Chrome
+www Open a website or search the web
+nopen Open a folder in Nautilus
+tkan Restart Nautilus in the current folder
+rftn Clear cached image thumbnails
+update_icons Rebuild the GTK icon cache
+cd Change folders, save the old path and list files
+mf Create a file or update its timestamp
+mdir Create a folder and enter it
+mf_enhanced Create files from templates
+mdir_enhanced Create a folder with optional Git setup
+ffind Find files or directories by name
+ffind_enhanced Find files with additional search filters
+search_files Search files and preview matches
+ls_interactive Choose how to sort and display files
+dfl Choose a listing order for a directory
+countf Count all entries in this folder
+count_dir Count files in this folder only
+count_dirr Count files including subfolders
+count_lines Count lines in files matching a name
+count_chars Count characters in files matching a name
+fs_info Show filesystem space and usage
+cpf Copy files or folders to ~/tmp
+mvf Move files or folders to ~/tmp
+copy_this Copy a directory tree to a destination
+_ce_usage Explain copy options and exclusions
+_is_protected_path Check whether a path is protected from deletion
+_confirm_delete Ask for confirmation before deleting a path
+rmf Delete files after confirmation
+rmd Delete directories after confirmation
+toa Take ownership of the entire current tree
+town Take ownership of selected paths
+_rsync_relative_source Prepare a relative source path for rsync
+rsr Copy a tree with rsync and keep the source
+rsrd Move a tree and delete copied source files
+quick_backup Make a backup of a file or directory
+list_backups List available backups
+dedupe_consecutive_lines Print lines without adjacent duplicates
+dedupe_lines Print each distinct line once
+dedupe_trimmed_file Trim and deduplicate a file in place, then open it
+rmdc Print lines without adjacent duplicates
+rmd_lines Print unique lines in their original order
+rmdl Trim and deduplicate a file in place, then edit it
+_text_sed_expression Build a sed substitution with a suitable delimiter
+fsed Replace text in files in the current folder
+mysed Replace text in files by extension
+rpt Replace text across file types with exclusions
+rm_curly Remove optional braces from shell variables
+bvar Add braces around shell variables
+ripgrep Search with rg and exclude selected file types
+ripgrep_search Search recursively for multiple patterns with rg
+findtext Find text by case or whole word
+sst Search files while excluding lines and paths
+find_any Find uses of any in TypeScript source
+greps Search with grep by file type or filename
+bat View files with syntax highlighting
+batn View highlighted files with line numbers
+untar Extract supported archives in the current folder
+zipr Extract ZIP files recursively and trash originals
+_7z_dir_snapshot Record directory contents for archive checks
+_7z_archive Create and verify a 7z archive
+7z_1 Create a 7z archive at compression level 1
+7z_5 Create a 7z archive at compression level 5
+7z_9 Create a 7z archive at compression level 9
+_7z_archive_then_offer_delete Archive a folder and offer to delete the source
+7z_compress Compress a folder at a chosen 7z level
+7z_2 Create a 7z archive at compression level 2
+7z_3 Create a 7z archive at compression level 3
+7z_4 Create a 7z archive at compression level 4
+7z_6 Create a 7z archive at compression level 6
+7z_7 Create a 7z archive at compression level 7
+7z_8 Create a 7z archive at compression level 8
+_7z_tarball Pipe a tar archive through 7-Zip compression
+7z_gz Create a gzip-compressed tar archive
+7z_xz Create an xz-compressed tar archive
+zip_compress Compress a folder at a chosen ZIP level
+zip_1 Create a ZIP archive at compression level 1
+zip_2 Create a ZIP archive at compression level 2
+zip_3 Create a ZIP archive at compression level 3
+zip_4 Create a ZIP archive at compression level 4
+zip_5 Create a ZIP archive at compression level 5
+zip_6 Create a ZIP archive at compression level 6
+zip_7 Create a ZIP archive at compression level 7
+zip_8 Create a ZIP archive at compression level 8
+zip_9 Create a ZIP archive at compression level 9
+update Upgrade system packages
+list Search available system packages
+listd Search development packages
+fix Repair broken APT dependencies and finish setup
+fix_key Download and install an APT signing key
+tkapt Find and offer to stop APT lock holders
+dl Search the dpkg package list
+dL List files installed by a Debian package
+dl_apt Download a Debian package and its dependencies
+rm_deb Uninstall the package named by a .deb file
+health Check the kernel and NVIDIA driver status
+showlist List available APT upgrades
+showpkgs Save and open the installed package list
+list_pkgs List Debian packages by priority
+list_ppa Show configured APT repository sources
+save_apt_dev Save a list of development packages
+cuda_purge Purge CUDA packages and unused dependencies
+this_pc Show the OS version and CPU architecture
+sys_info Show system and hardware details
+sys_monitor Monitor system resources live
+nvme_temp Show NVMe drive temperatures
+wcache Disable write caching on a selected drive
+chostname Change the computer hostname
+analyze_logs Summarize errors and patterns in logs
+_unit_exists Check whether a systemd unit exists
+find_service Search systemd services
+_start_service_usage Explain service startup options
+start_service Start a systemd service
+kill_service Stop a systemd service
+drp Change Docker container restart policies
+docker_manager Manage Docker containers interactively
+docker_cleanup Remove unused Docker resources
+_pid_alive Check whether a process ID is running
+_port_listeners Find processes listening on a port
+_terminate_pids Confirm and stop selected processes
+kill_process Stop processes by name or command line
+taskkill_pid Stop processes listening on selected ports
+kill_pid Force a process to stop by PID
+killpy Stop Python processes matching a script name
+monitor_process Track resource use for a process
+proc_manager Inspect and manage running processes
+nhe Run a command quietly in the background
+nhse Run a background command with sudo
+nh Run a background command and list files
+nhs Run with sudo in the background and list files
+mypt Run pytest with verbose output
+myptd Run verbose pytest with live debug logs
+run_py Run a Python script with optional output flushing
+_test_c_compiler Check a C compiler with a test program
+test_gcc Test the GCC compiler
+test_clang Test the Clang compiler
+gcc_native Show native CPU options detected by GCC
+c_cmake Open the CMake configuration interface
+show_rpath Inspect binary library search paths
+pkg-config-path Show pkg-config search directories
+pipua Upgrade pip packages and check dependencies
+pipu Run the pip package upgrade helper
+sc Check shell scripts with ShellCheck
+run_linter Run ESLint on client TypeScript and print JSON
+git_quick_commit Stage all changes and create a Git commit
+git_status_all Check Git status across repositories
+git_utils Choose a Git operation from a menu
+create_project Create a project from a starter template
+run_cursor Launch Cursor and exit the shell
+rbi Reinstall project dependencies and run dev scripts
+rbl Run frontend and project lint checks
+rsearch List Redis memories and importance scores
+sql_mem Show recent messages from PostgreSQL
+big_file Show the largest files by disk usage
+big_files List the largest folders and files
+large_files Rank files by size for one extension
+find_large Find large files or directories with filters
+file_size Count and sort file lines, words or bytes
+dsize Show disk usage by path with size filters
+size_kib Convert a size threshold to KiB
+_jpg_files_over_size Find JPEG files above a size threshold
+big_img List large JPEG images
+jpgsize Find JPEG images above a chosen size
+big_vids Rank large MKV and MP4 videos
+new_key Generate an SSH key pair
+keytopub Derive and authorize an SSH public key
+fix_up Repair SSH and GnuPG file permissions
+fwa Review firewall status and blocked connections
+aria2_on Start the aria2 download daemon
+aria2_off Stop the aria2 download daemon
+aria2_download Download a URL to a chosen path with aria2
+padl Download with aria2 using clipboard contents
+adl Download a named file with aria2
+dlnow Download a URL to an optional destination
+mywget Download a file with wget
+dlmaster Open the script repository download menu
+dlu Look up one or more domains
+my_ip Show local and public IP addresses using DNS first
+myip Show LAN and WAN addresses using an HTTP lookup
+check_port Find port listeners and offer to stop them
+kill_ports Stop processes using specified ports
+port_manager List, check, open or close network ports
+display_help Explain port actions and number ranges
+check_dependencies Check for ss and iptables
+log_action Record a port management action
+expand_ports Expand port lists and ranges into numbers
+firewall_backend Identify the active firewall
+iptables_allows Check whether iptables permits a port
+list_ports List listeners and firewall rules
+port_manager_check Check listeners and firewall access
+open_port Allow a port through the firewall
+close_port Remove firewall access and offer to stop listeners
+parse_arguments Read the action, ports and verbosity options
+main Dispatch the selected port action
+port_scan Scan network ports on a host
+net_info Show network interfaces and connection details
+speed_test Measure internet connection speed
+chrome_user_agent Look up the stable Chrome User-Agent
+getua Generate a User-Agent for stable Chrome
+_run_ffmpeg_builder Run a Bash or Python FFmpeg build script
+ffr Run an FFmpeg build script
+ffrv Run an FFmpeg build script with verbose output
+ffs Fetch or update the FFmpeg builder and run it
+ffdl Download and run the FFmpeg installer script
+mi Inspect media metadata with MediaInfo
+ffp Save JPEG dimensions and paths to 00-pic-sizes.txt
+jpgs List JPEG dimensions sorted by image width
+magick50 Make half-size JPEG copies with ImageMagick
+_aicmd_error Print a command error to standard error
+_aicmd_help_multiline Explain how to enter multiline prompts
+_aicmd_triple_quote Convert triple-quoted prompts to heredocs
+_codexcmd_help Show Codex command examples and options
+codexcmd Run a read-only Codex query with web search
+_claudecmd_help Show Claude command examples and options
+claudecmd Run Claude Code and display live progress
+claude_code_search Filter TypeScript type-check output
+add_claude_mcp Configure MCP servers for Claude Code
+switch_provider Choose a provider for Codex or Claude Code
+_llm_status_once Report current model jobs and recent results
+llm_status Monitor model jobs and identify stalled runs
+testapi Check Hugging Face and OpenRouter credentials
+_ta_colors Set terminal colors for API checks
+_ta_msg Print a colored diagnostic message
+_ta_error Report an API check error
+_ta_usage_error Explain invalid API check arguments
+_ta_help Show available API checks and exit codes
+_ta_presence Report whether a credential is set
+_ta_status List credential variables without their values
+_ta_deps Check for curl and jq
+_ta_check Query one identity, key or credit endpoint
+_ta_all Run all applicable credential checks
+_ta_menu Choose an API check interactively
+airules Copy shell scripting instructions to the clipboard
+hfl List cached Hugging Face models and files
+hfrm Delete models or files from the Hugging Face cache
+run-opencode Launch OpenCode or resume a project session
+_show_category List functions in one matching category
+_search_functions Search names and code for a pattern
+func_help Browse Bash functions by category or search term
+func_list List all functions loaded in this shell
+func_search Search function names and code by pattern
+func_info Show a loaded function and its source file
+func_stats Count functions by category
+func_cat Display functions in a selected category
+sbrc Reload Bash settings and list the current folder
+spro Reload the login profile
+clearh Erase shell history in memory and on disk
+cfc Copy file contents to the clipboard
+cfp Copy an absolute path to the clipboard
+ct Copy text to the clipboard
+pw Copy a short instruction warning to the clipboard
+sai Copy a script review reminder to the clipboard
+st Show the current time in 12-hour format
+gettime Show local time, UTC, date and Unix timestamp
+aie Run the custom instructions-existing script
+box_out_banner Print a message inside a terminal border
+rdvc Estimate Reddit downvotes from the upvote ratio
+perf_snapshot Show a snapshot of system performance
+watch_log Follow a log file with color highlighting
+_command_shortcut_completion Expand command shortcuts with Tab
+funcs Find Bash functions by name, purpose, file or code
+pip Use pip-aria2 for installs when available
+_reminders_show Show upcoming and overdue reminders at startup
