@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """
-Safely update pip- and uv-installed packages inside non-base conda environments.
+Update Python packages in Conda environments with their owning installer.
 
 The updater deliberately treats conda and pip as separate ownership domains. It
-activates the selected environment through Conda's shell hook, and will not modify
-the base environment, conda-owned Python distributions, user-site packages,
-editable/direct-URL installs, or any wheel that would overwrite a file owned by
-another distribution.  Every real update is resolved and downloaded before
-mutation and carries a persistent rollback journal.
+activates each environment through Conda's shell hook and leaves user-site packages,
+editable installs and direct-URL installs alone. It rejects wheels that would
+overwrite files owned by other distributions. Conda handles its own packages
+first. Pip updates have a recovery journal and Conda changes use verified revisions.
 """
 
 import argparse
@@ -53,6 +52,8 @@ BACK_TO_ENV = "__BACK_TO_ENV__"
 QUIT = "__QUIT__"
 STALE_METADATA_SUFFIX = ".pip-updater-stale"
 PROTECTED_BOOTSTRAP_PACKAGES = {"pip", "setuptools", "wheel"}
+# Conda needs its own interpreter and executable to verify or restore revisions.
+CONDA_RUNTIME = frozenset({"python", "conda"})
 # Installers whose installs pip can replace exactly: both write standard
 # wheel metadata with a RECORD (an install missing one is still refused).  A
 # uv install becomes pip-installed once the updater replaces it.
@@ -75,7 +76,7 @@ class UpdaterError(RuntimeError):
 
 
 class UnsolvableError(UpdaterError):
-    """pip's resolver proved that no set of versions meets the requirements."""
+    """The package manager could not satisfy the requested versions."""
 
 
 class WheelRefusal(UpdaterError):
@@ -228,6 +229,15 @@ def _spawn(args, *, merge_stderr, with_stdin):
 
 def _registered_popen(args, **options):
     """Track background scan children as well as transaction children."""
+    if Path(args[0]).name == "conda" or args[0] == os.environ.get("CONDA_EXE"):
+        # Interop can discard Conda records even during a dry run. Keep
+        # unrelated automatic upgrades and file overwrites out of the plan.
+        options["env"] = {
+            **(options.get("env") or os.environ),
+            "CONDA_PREFIX_DATA_INTEROPERABILITY": "false",
+            "CONDA_AGGRESSIVE_UPDATE_PACKAGES": "",
+            "CONDA_PATH_CONFLICT": "prevent",
+        }
     with _CHILDREN_LOCK:
         if _SHUTTING_DOWN.is_set():
             raise UpdaterError("The updater is shutting down.")
@@ -370,12 +380,13 @@ STYLE_CODES = {
     "detail": "2",
     "heading": "1;36",
     "step": "1;34",
+    "counter": "1;7;36",
     "strong": "1",
     "muted": "2",
     "new": "1;32",
     "note": "33",
     "command": "36",
-    "env": "1;35",
+    "env": "1;95",
     "failed": "1;31",
 }
 
@@ -433,10 +444,26 @@ def announce(tag, *parts):
 
 def print_banner(title, role="heading"):
     """Print a full-width result banner; ``role`` sets its color."""
-    rule = ("━" if paint.enabled else "=") * 68
+    width = min(68, max(1, shutil.get_terminal_size((80, 24)).columns - 1))
+    rule = ("━" if paint.enabled else "=") * width
     print("\n" + paint(rule, role))
     print(paint(title, role))
     print(paint(rule, role))
+
+
+def print_environment_header(name, position):
+    """Keep environment boundaries distinct from the steps inside each run."""
+    width = min(100, shutil.get_terminal_size((80, 24)).columns - 1)
+    rule = "━" if paint.enabled else "="
+    counter = f"[{position}]" if position else "Environment"
+    left = paint(rule * 4, "heading") + paint(f" {counter} ", "counter")
+    remaining = width - 6 - len(counter)
+    if len(name) + 6 > remaining:
+        print("\n" + left + paint(rule * remaining, "heading"))
+        print(paint(name, "env") + "\n", flush=True)
+        return
+    right = paint(rule * (remaining - len(name) - 3), "heading")
+    print("\n" + left + " " + paint(name, "env") + "  " + right + "\n", flush=True)
 
 
 def print_section(title):
@@ -444,7 +471,7 @@ def print_section(title):
     print("\n" + paint(title, "heading"))
 
 
-def print_labeled(label, text):
+def print_labeled(label, text, *, role="note"):
     """Print ``label text`` indented, wrapped to the terminal width.
 
     Wrapping runs on the plain text, so the label's styling cannot distort the
@@ -452,20 +479,26 @@ def print_labeled(label, text):
     """
     width = max(40, min(100, shutil.get_terminal_size((100, 24)).columns - 1))
     lines = textwrap.wrap(
-        f"{label} {text}",
+        f"{label} {text}".rstrip(),
         width=width,
-        initial_indent="  ",
-        subsequent_indent="    ",
+        initial_indent="        ",
+        subsequent_indent=" "
+        * (
+            len(label) + 11
+            if label.startswith("  With ") and len(label) + 30 <= width
+            else 12
+        ),
         break_on_hyphens=False,
         break_long_words=False,
     )
-    lines[0] = lines[0].replace(label, paint(label, "strong"), 1)
+    if label:
+        lines[0] = lines[0].replace(label, paint(label, role), 1)
     print("\n".join(lines))
 
 
 def print_step(position, text):
     """Print a numbered stage of the run, such as ``[2/3]``."""
-    print("\n" + paint(f"[{position}]", "step"), paint(text, "strong"))
+    print("  " + paint(f"[{position}]", "step"), paint(text, "strong"), flush=True)
 
 
 _PROGRESS_BAR = re.compile(r"\[([#>!-]{8,})\]")
@@ -475,7 +508,7 @@ _BAR_CELLS = {
     "#": ("█", "ok"),
     ">": ("█", "ok"),
     "-": ("░", "muted"),
-    "!": ("✗", "failed"),
+    "!": ("!", "failed"),
 }
 
 
@@ -593,13 +626,15 @@ class ProcessSampler:
             return
         rss = re.search(r"^VmRSS:\s+(\d+)\s+kB$", status, re.MULTILINE)
         with self._lock:
-            if previous is not None and now > previous[1]:
-                self.cpu_percent = max(
-                    0.0, 100 * (cpu_seconds - previous[0]) / (now - previous[1])
-                )
+            # A single scheduler tick over a sub-millisecond sample can show thousands of percent.
+            if previous is None or now - previous[1] >= 0.1:
+                if previous is not None:
+                    self.cpu_percent = max(
+                        0.0, 100 * (cpu_seconds - previous[0]) / (now - previous[1])
+                    )
+                self._last_cpu = (cpu_seconds, now)
             if rss:
                 self.rss_bytes = int(rss.group(1)) * 1024
-            self._last_cpu = (cpu_seconds, now)
 
     def readings(self):
         """Return ``(cpu_percent, rss_bytes)``; None where not yet measured."""
@@ -627,11 +662,91 @@ def open_file_names(pid):
             yield os.path.basename(os.readlink(str(handle))), handle
 
 
+class _LoggedStream:
+    """Keep terminal behavior while mirroring complete lines to a private log."""
+
+    def __init__(self, terminal, log):
+        self.terminal = terminal
+        self.log = log
+        self.pending = ""
+
+    def __getattr__(self, key):
+        return getattr(self.terminal, key)
+
+    def write(self, text):
+        count = self.terminal.write(text)
+        if self.log is not None:
+            lines = (self.pending + text).split("\n")
+            self.pending = lines.pop()
+            for line in lines:
+                self.record(line)
+        return count
+
+    def record(self, text):
+        if self.log is None:
+            return
+        text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text).replace("\r", "").rstrip()
+        # Error messages can contain authenticated package index URLs.
+        text = re.sub(r"(?i)(https?://)[^/\s]+@", r"\1[redacted]@", text)
+        text = re.sub(r"(/t/)[^/\s]+/", r"\1[redacted]/", text)
+        text = re.sub(r"(https?://[^\s?]+)\?\S+", r"\1?[redacted]", text)
+        try:
+            stamp = time.strftime("%H:%M:%S  ") if text else ""
+            self.log.write(stamp + text + "\n")
+        except OSError as exc:
+            self.log = None
+            print(f"Could not continue writing the run log. {exc}", file=sys.__stderr__)
+
+
+@contextlib.contextmanager
+def run_log():
+    """Keep logs from concurrent or interrupted runs separate."""
+    with contextlib.ExitStack() as stack:
+        try:
+            log = stack.enter_context(
+                tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    errors="backslashreplace",
+                    buffering=1,
+                    prefix=time.strftime("conda_env_updater_%Y-%m-%d_%H-%M-%S_"),
+                    suffix=".log",
+                    dir="/tmp",
+                    delete=False,
+                )
+            )
+        except OSError as exc:
+            print(f"Could not create the run log. {exc}", file=sys.stderr)
+            yield
+            return
+        out = _LoggedStream(sys.stdout, log)
+        err = _LoggedStream(sys.stderr, log)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            print(f"Run log  {log.name}", flush=True)
+            try:
+                yield
+            except SystemExit as exc:
+                out.record(f"Exit status {exc.code}")
+                raise
+            except BaseException as exc:
+                err.record(f"Stopped with {type(exc).__name__}: {exc}")
+                raise
+            else:
+                out.record("Exit status 0")
+
+
 class LiveDisplay:
     """Rows repainted in place on a terminal; plain appended lines otherwise."""
 
     def __init__(self, stream=None):
         self.stream = stream if stream is not None else sys.stdout
+        self.terminal = (
+            self.stream.terminal
+            if isinstance(self.stream, _LoggedStream)
+            else self.stream
+        )
+        self.last_snapshot = 0
+        self.last_rows = []
         self.interactive = bool(getattr(self.stream, "isatty", lambda: False)())
         self._painted = []
 
@@ -643,28 +758,39 @@ class LiveDisplay:
     def draw(self, lines):
         """Overwrite the rows drawn last time, padding away longer old text."""
         rows_up = len(self._painted) - 1
-        self.stream.write(f"\r\x1b[{rows_up}A" if rows_up > 0 else "\r")
+        self.terminal.write(f"\r\x1b[{rows_up}A" if rows_up > 0 else "\r")
         for index, line in enumerate(lines):
             if index:
-                self.stream.write("\n")
+                self.terminal.write("\n")
             previous = self._painted[index] if index < len(self._painted) else 0
-            self.stream.write(colorize_progress(line.ljust(previous)))
-        self.stream.flush()
+            self.terminal.write(colorize_progress(line.ljust(previous)))
+        self.terminal.flush()
         self._painted = [len(line) for line in lines]
+        self.last_rows = lines
+        if (
+            isinstance(self.stream, _LoggedStream)
+            and time.monotonic() - self.last_snapshot >= 10
+        ):
+            self.stream.record(" | ".join(line.strip() for line in lines))
+            self.last_snapshot = time.monotonic()
 
     def log(self, text):
         """Append one line, above any drawn rows; the caller repaints them."""
         if self._painted:
             rows_up = len(self._painted) - 1
-            self.stream.write(f"\r\x1b[{rows_up}A\x1b[J" if rows_up > 0 else "\r\x1b[J")
+            self.terminal.write(
+                f"\r\x1b[{rows_up}A\x1b[J" if rows_up > 0 else "\r\x1b[J"
+            )
             self._painted = []
         print(text, file=self.stream, flush=True)
 
     def end(self):
         """Move below drawn rows so later output starts on a clean line."""
         if self._painted:
-            self.stream.write("\n")
-            self.stream.flush()
+            if isinstance(self.stream, _LoggedStream):
+                self.stream.record(" | ".join(line.strip() for line in self.last_rows))
+            self.terminal.write("\n")
+            self.terminal.flush()
 
 
 class Pacer:
@@ -812,6 +938,50 @@ class _Dashboard:
         self.sampler.sample()
         if self.pacer.log_due(force=force):
             self.display.log(self._log_line())
+
+
+class _FileProgress(_Dashboard):
+    """Keep the elapsed time visible even while one large wheel is being read."""
+
+    LOG_INTERVAL = 10
+
+    def terminal_lines(self, max_width):
+        elapsed = format_elapsed(self.pacer.elapsed())
+        line = f"  {truncate_label(self.title, max_width - 10)}: {elapsed}"
+        if self.current:
+            line += " | " + self.current
+        figures = self.sampler.figures()
+        if figures:
+            line += " | " + " | ".join(figures)
+        return [truncate_label(line, max_width)]
+
+    @contextlib.contextmanager
+    def track(self, title):
+        self.title = title
+        self.current = ""
+        self.watch(os.getpid())
+        stop = threading.Event()
+
+        def refresh():
+            while not stop.wait(1):
+                self.paint(force=self.display.interactive)
+
+        self.paint(force=True)
+        worker = threading.Thread(target=refresh, daemon=True)
+        finished = False
+        try:
+            worker.start()
+            yield self
+            finished = True
+        finally:
+            stop.set()
+            if worker.ident is not None:
+                worker.join()
+            if self.display.interactive:
+                result = paint("done", "ok") if finished else paint("stopped", "warn")
+                self.display.log(
+                    f"  {title}: {result}  {format_elapsed(self.pacer.elapsed())}"
+                )
 
 
 class ResolverProgress(_Dashboard):
@@ -1301,6 +1471,8 @@ class PackageScanProgress(_Dashboard):
         self.cached_count = cached_count
         self.render = render
         self.warning = ""
+        self.conda_hold = False
+        self.conda_changes = set()
         self._lock = threading.Lock()
         self._state = {
             "phase": "Reading installed package metadata",
@@ -1347,21 +1519,25 @@ class PackageScanProgress(_Dashboard):
         elapsed_seconds = self.pacer.elapsed()
         state = {True: "complete", False: "failed"}.get(snap["success"], "running")
         line1 = (
-            f"  Live package scan activity "
+            "    Scan "
             f"[{self._activity_bar(elapsed_seconds, snap['success'])}] "
             f"{state} | {format_elapsed(elapsed_seconds)}"
         )
-        line2 = f"  Stage: {snap['phase']}"
+        line2 = f"    Stage: {snap['phase']}"
         facts = []
         if snap["scope"] is not None:
-            facts.append(f"scope {count_label(snap['scope'], 'installed package')}")
+            facts.append(count_label(snap["scope"], "installed package"))
         if self.cached_count is not None:
             facts.append(f"cached result {count_label(self.cached_count, 'update')}")
         if snap["found"] is not None:
-            facts.append(f"found {count_label(snap['found'], 'update')}")
+            facts.append(count_label(snap["found"], "eligible update"))
         facts.extend(process_figures(snap["cpu_percent"], snap["rss_bytes"]))
-        line3 = "  " + (" | ".join(facts) or "Starting scan process...")
+        line3 = "    " + (" | ".join(facts) or "Starting scan process...")
         return [truncate_label(line, max_width) for line in (line1, line2, line3)]
+
+    def _log_line(self):
+        """Keep periodic scan updates readable in redirected logs."""
+        return f"        {self.snapshot()['phase']} | {format_elapsed(self.pacer.elapsed())}"
 
     def compact_status(self, max_width):
         """Return a one-line scan summary for the selector header."""
@@ -1392,12 +1568,33 @@ class PackageScanProgress(_Dashboard):
             ),
         )
         if self.render:
-            self.paint(force=True)
             self.end_display()
 
     def end_display(self):
-        """Move below an in-place dashboard so later output starts clean."""
-        self.display.end()
+        """Replace the live rows with the scan result and measured resource use."""
+        snap = self.snapshot()
+        if not snap["success"]:
+            self.display.log("        " + paint("Package scan failed.", "error"))
+            return
+        facts = []
+        if snap["scope"] is not None:
+            facts.append(f"{snap['scope']} installed")
+        if snap["found"] is not None:
+            facts.append(count_label(snap["found"], "eligible update"))
+        resources = process_figures(snap["cpu_percent"], snap["rss_bytes"])
+        resources.append(format_elapsed(self.pacer.elapsed()))
+        divider = paint(" | ", "muted")
+        gap = divider
+        if (
+            self.display.interactive
+            and len(" | ".join(facts + resources)) + 8 > self.display.width()
+        ):
+            gap = "\n        "
+        if snap["found"] is not None:
+            facts[-1] = paint(facts[-1], "info")
+        self.display.log(
+            "        " + divider.join(facts) + gap + divider.join(resources)
+        )
 
 
 def parse_json_output(raw, context):
@@ -1598,9 +1795,8 @@ def command_failure(context, result, *, max_lines=None):
         lines = detail.splitlines()
         if len(lines) > max_lines:
             omitted = len(lines) - max_lines
-            detail = (
-                f"[... {omitted} earlier pip output lines omitted ...]\n"
-                + "\n".join(lines[-max_lines:])
+            detail = f"[... {omitted} earlier output lines omitted ...]\n" + "\n".join(
+                lines[-max_lines:]
             )
     suffix = f"\n{detail}" if detail else ""
     return UpdaterError(f"{context} failed with exit code {result.returncode}.{suffix}")
@@ -1661,7 +1857,7 @@ def get_cached_packages(env_name):
     if not isinstance(packages, list):
         return None
     return _by_name(
-        package_entry(pkg["name"], pkg)
+        {**package_entry(pkg["name"], pkg), "managed": bool(pkg.get("conda"))}
         for pkg in packages
         if isinstance(pkg, dict) and pkg.get("name")
     )
@@ -1752,7 +1948,18 @@ def build_change(installed, newest):
     return f"{newest} is a different build than the installed {installed}"
 
 
-def _same_build_update(prefix, name, installed):
+def _on_prerelease(version):
+    """Identify an installed alpha, beta or release candidate, excluding dev builds."""
+    from packaging.version import InvalidVersion, Version
+
+    try:
+        parsed = Version(version)
+    except InvalidVersion:
+        return False
+    return parsed.pre is not None and not parsed.is_devrelease
+
+
+def _same_build_update(prefix, name, installed, *, preview=False):
     """Find the highest newer wheel with the installed build label."""
     from packaging.version import InvalidVersion, Version
 
@@ -1762,6 +1969,7 @@ def _same_build_update(prefix, name, installed):
             "index",
             "versions",
             name,
+            *(["--pre"] if preview else []),
             "--json",
             "--only-binary=:all:",
         ],
@@ -1775,18 +1983,31 @@ def _same_build_update(prefix, name, installed):
         raise UpdaterError(f"Invalid version list for {name}.")
     try:
         current = Version(installed)
-        return max(
-            (
-                v
-                for v in data["versions"]
-                if isinstance(v, str)
-                and SAFE_VERSION.fullmatch(v)
-                and not build_change(installed, v)
-                and Version(v) > current
-            ),
-            key=Version,
-            default=None,
-        )
+        matches = {}
+        for raw in data["versions"]:
+            if (
+                not isinstance(raw, str)
+                or not SAFE_VERSION.fullmatch(raw)
+                or build_change(installed, raw)
+            ):
+                continue
+            candidate = Version(raw)
+            if candidate <= current:
+                continue
+            if (
+                preview
+                and candidate.is_prerelease
+                and (
+                    candidate.is_devrelease
+                    or not candidate.pre
+                    or not current.pre
+                    or candidate.pre[0] != current.pre[0]
+                )
+            ):
+                continue
+            # A newer final takes priority over continuing a prerelease series.
+            matches[raw] = (not candidate.is_prerelease, candidate)
+        return max(matches, key=matches.get, default=None)
     except InvalidVersion as exc:
         raise UpdaterError(f"Invalid version while checking builds of {name}.") from exc
 
@@ -2368,6 +2589,7 @@ def load_conda_ownership(prefix):
 
     owned_paths = set()
     distribution_names = set()
+    records = {}
     digest = hashlib.sha256()
     for record_path in sorted(meta_dir.glob("*.json")):
         if record_path.is_symlink() or not record_path.is_file():
@@ -2402,46 +2624,24 @@ def load_conda_ownership(prefix):
                     prefix_path / Path(*posix_path.parts)
                 ) or _metadata_directory_name(posix_path)
                 if name:
-                    distribution_names.add(canonicalize_name(name))
+                    key = canonicalize_name(name)
+                    if key in distribution_names:
+                        records.pop(key, None)
+                        continue
+                    distribution_names.add(key)
+                    records[key] = {
+                        field: record.get(field)
+                        for field in ("name", "version", "build", "channel", "subdir")
+                    }
+                    records[key]["metadata_path"] = str(
+                        (prefix_path / posix_path).parent
+                    )
     return {
         "distributions": distribution_names,
+        "records": records,
         "paths": owned_paths,
         "records_digest": digest.hexdigest(),
     }
-
-
-def conda_record_for_distribution(prefix, normalized):
-    """Return the Conda record that installs distribution ``normalized``, or None.
-
-    The match is by the dist-info the record's files list, as in
-    load_conda_ownership; the result carries the record's name, version,
-    build, channel and subdir.
-    """
-    prefix_path = Path(prefix).resolve(strict=False)
-    for record_path in sorted((prefix_path / "conda-meta").glob("*.json")):
-        try:
-            record = json.loads(record_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(record, dict):
-            continue
-        for raw_path in record.get("files") or []:
-            if not isinstance(raw_path, str):
-                continue
-            posix_path = PurePosixPath(raw_path)
-            if not is_distribution_metadata(posix_path):
-                continue
-            name = _metadata_name(
-                prefix_path / Path(*posix_path.parts)
-            ) or _metadata_directory_name(posix_path)
-            if name and canonicalize_name(name) == normalized:
-                fields = {
-                    key: record.get(key)
-                    for key in ("name", "version", "build", "channel", "subdir")
-                }
-                if all(isinstance(fields[key], str) for key in ("name", "version")):
-                    return fields
-    return None
 
 
 def ownership_problem(normalized, installed, ownership, prefix):
@@ -2450,7 +2650,7 @@ def ownership_problem(normalized, installed, ownership, prefix):
     ``installed`` is its inventory row, or None for a distribution that is not
     installed, which can only be refused as protected or Conda-owned.
     """
-    if normalized in PROTECTED_BOOTSTRAP_PACKAGES:
+    if normalized in PROTECTED_BOOTSTRAP_PACKAGES or normalized in CONDA_RUNTIME:
         return "bootstrap tooling is protected"
     if normalized in ownership["distributions"]:
         return "owned by conda"
@@ -2506,6 +2706,27 @@ def filter_outdated_packages(
             excluded.append((name, reason))
         else:
             eligible[normalized] = package_entry(name, package)
+    # pip list omits beta-only dependencies even when a beta is installed.
+    listed = {canonicalize_name(name) for name, _ in excluded} | eligible.keys()
+    for key, row in inventory_by_name.items():
+        if key in listed or not _on_prerelease(row["version"]):
+            continue
+        name = row["name"]
+        if not SAFE_PROJECT_NAME.fullmatch(name) or ownership_problem(
+            key, row, conda_ownership, prefix
+        ):
+            continue
+        try:
+            candidate = _same_build_update(prefix, name, row["version"], preview=True)
+        except UpdaterError as exc:
+            excluded.append((name, f"could not check prereleases ({exc})"))
+            continue
+        if candidate:
+            eligible[key] = {
+                "name": name,
+                "version": row["version"],
+                "latest_version": candidate,
+            }
     foreign, _shadowed = user_site_holders(prefix, inventory_by_name)
     holds = get_cached_holds(prefix)
     settled = _settled_holds(
@@ -2528,10 +2749,29 @@ def filter_outdated_packages(
             for name in upgrades:
                 settled.pop(name, None)
     for normalized, cappers in settled.items():
-        how = (
-            "shares files with " if holds[normalized].get("files") else "held back by "
-        )
-        excluded.append((eligible.pop(normalized)["name"], how + cappers))
+        hold = holds[normalized]
+        if hold.get("files"):
+            wheels = sorted(
+                {
+                    pair[0]
+                    for pair in hold.get("refused", [])
+                    if isinstance(pair, list)
+                    and len(pair) == 2
+                    and isinstance(pair[0], str)
+                }
+            )
+            conflict = " and ".join([*(w for w in wheels if w != normalized), cappers])
+            reason = "shares files with " + conflict
+        else:
+            # Cyclic pins can list the same dependents twice. Prefer the
+            # packages outside the held group that prevent it from moving.
+            external = [
+                name
+                for name in cappers.split(", ")
+                if canonicalize_name(name) not in settled
+            ]
+            reason = "held back by " + (", ".join(external) or cappers)
+        excluded.append((eligible.pop(normalized)["name"], reason))
     offered = _by_name(eligible.values())
     return offered, excluded
 
@@ -2564,7 +2804,7 @@ def _recheck_holds(prefix, inventory, foreign, eligible, holds, settled, progres
                 and SAFE_PROJECT_NAME.fullmatch(pair[0])
                 and SAFE_VERSION.fullmatch(pair[1])
             ):
-                refused[tuple(pair)] = ()
+                refused[tuple(pair)] = (holds[name].get("cappers", {}), set())
     installed = dataclasses.replace(installed, refused=refused)
     try:
         report = _solve(
@@ -2723,12 +2963,50 @@ def scan_outdated_packages(prefix, *, report_exclusions=False, progress=None):
         eligible, excluded = filter_outdated_packages(
             packages, inventory, ownership, prefix, progress=progress
         )
+        progress.update(phase="Checking Conda for Python package updates")
+        progress.tick()
+        conda_reason = "Conda kept"
+        try:
+            offers = _conda_offers(
+                prefix, index_inventory(inventory, prefix), ownership, progress
+            )
+        except UpdaterError as exc:
+            if not eligible:
+                raise
+            offers = []
+            conda_reason = "Conda scan failed"
+            progress.warning = (
+                f"{progress.warning} Conda scan failed. Only pip updates are available. {exc}"
+            ).strip()
+        managed = {canonicalize_name(row["name"]) for row in offers}
+        versions = {
+            row["name"]: row.get("latest_version")
+            for row in packages
+            if isinstance(row, dict) and row.get("name")
+        }
+        remaining = []
+        for name, reason in excluded:
+            key = canonicalize_name(name)
+            if key in managed:
+                continue
+            if key in ownership["distributions"] and key not in CONDA_RUNTIME:
+                reason = conda_reason
+                if reason == "Conda kept" and key in ownership["records"]:
+                    current = ownership["records"][key]["version"]
+                    if key in progress.conda_changes:
+                        reason = "Conda needs other changes"
+                    name = f"{name} {current} (pip lists {versions.get(name, '?')})"
+            remaining.append((name, reason))
+        excluded = remaining
+        eligible = _by_name(eligible + offers)
         progress.update(found=len(eligible))
         success = True
     finally:
         progress.finish(success)
     if progress.warning and progress.render:
         announce("!", progress.warning)
+    if progress.conda_hold and progress.render:
+        announce("INFO", "Conda found no joint update plan for this environment.")
     if report_exclusions and excluded:
         print_excluded_packages(excluded)
     return eligible
@@ -2737,22 +3015,17 @@ def scan_outdated_packages(prefix, *, report_exclusions=False, progress=None):
 def print_excluded_packages(excluded):
     """Explain intentionally skipped packages without treating them as errors."""
     labels = (
-        ("owned by conda", "Conda-managed:", " (pip must not replace these)"),
+        ("Conda scan failed", "Conda scan failed", "warn"),
+        ("Conda kept", "Kept at the installed Conda version", "info"),
         (
-            "bootstrap tooling is protected",
-            "Core update tools:",
-            " (protected so the updater cannot break itself)",
+            "Conda needs other changes",
+            "Kept to avoid incompatible Conda changes",
+            "info",
         ),
-        (
-            "held back by",
-            "Version-capped:",
-            " (limited by installed package requirements)",
-        ),
-        (
-            "shares files with",
-            "Shared files:",
-            " (a newer wheel conflicts with files from another package)",
-        ),
+        ("owned by conda", "Managed by Conda", "info"),
+        ("bootstrap tooling is protected", "Protected tools", "info"),
+        ("held back by ", "Kept for compatibility", "info"),
+        ("shares files with ", "Kept to protect shared files", "info"),
     )
     groups = {key: [] for key, _, _ in labels}
     other = []
@@ -2761,14 +3034,29 @@ def print_excluded_packages(excluded):
         if key is None:
             other.append((name, reason))
         else:
-            groups[key].append(name)
-    other.sort(key=lambda item: item[0].lower())
-    print_section(f"Skipped automatically ({len(excluded)}) — no action is needed:")
-    for key, label, explanation in labels:
-        if groups[key]:
-            print_labeled(label, ", ".join(sorted(groups[key])) + explanation)
-    for name, reason in other:
-        print_labeled(f"{name}:", f"skipped for safety ({reason})")
+            groups[key].append((name, reason.removeprefix(key)))
+    for key, label, role in labels:
+        if not groups[key]:
+            continue
+        by_owner = {}
+        for name, owner in sorted(groups[key]):
+            by_owner.setdefault(owner, []).append(name)
+        print_labeled(f"{label} ({len(groups[key])})", "", role=role)
+        pad = min(22, max(map(len, by_owner)))
+        for owner, names in sorted(by_owner.items()):
+            if key == "shares files with ":
+                print_labeled("  " + ", ".join(names), f"({owner})", role="strong")
+            elif owner:
+                print_labeled(
+                    f"  With {owner:<{pad}}", "  " + ", ".join(names), role="strong"
+                )
+            else:
+                print_labeled("", " " + ", ".join(names))
+    for name, reason in sorted(other):
+        if "is a different build than the installed" in reason:
+            print_labeled(f"Kept {name}:", reason, role="info")
+        else:
+            print_labeled(f"{name}:", f"skipped for safety ({reason})")
 
 
 def get_outdated_packages(env_key, prefix, *, refresh=False):
@@ -2829,7 +3117,6 @@ def wait_for_background_scan(thread, progress, stream=None):
     while thread.is_alive():
         progress.paint()
         thread.join(timeout=PackageScanProgress.REFRESH_INTERVAL)
-    progress.paint(force=True)
     progress.end_display()
     return True
 
@@ -2848,15 +3135,6 @@ def _init_curses_colors():
         return curses.color_pair(2), curses.color_pair(3) | curses.A_BOLD
     except curses.error:
         return 0, 0
-
-
-def _check_mark(window):
-    """Return a check mark the window's encoding can draw."""
-    try:
-        "✓".encode(window.encoding)
-    except (UnicodeEncodeError, LookupError):
-        return "[ok]"
-    return "✓"
 
 
 def _screen_text(window, row, column, text, width, attr=0):
@@ -2947,6 +3225,7 @@ def _package_row(idx, packages, selected):
         return (
             f"  {mark}  {pkg['name']:<40} {pkg['version']:>12} "
             f"-> {pkg['latest_version']}"
+            + ("  [Conda]" if pkg.get("conda") or pkg.get("managed") else "")
         )
     selected_count = sum(1 for pkg in packages if pkg["name"].lower() in selected)
     return f"  >>> CONTINUE ({selected_count} selected) <<<"
@@ -3070,10 +3349,9 @@ def interactive_select_env(stdscr, env_names, up_to_date=frozenset()):
     """Curses-based selector for conda environment names.
 
     Environments in ``up_to_date`` were left with no offered update waiting
-    earlier in this run, and are shown in green with a check mark.
+    earlier in this run, and are shown in green with an [ok] label.
     """
     colors = _init_curses_colors()
-    mark = _check_mark(stdscr)
     nav = ListCursor()
     list_top = 3
     while True:
@@ -3091,7 +3369,7 @@ def interactive_select_env(stdscr, env_names, up_to_date=frozenset()):
             attr = curses.A_REVERSE if nav.scroll + offset == nav.cursor else 0
             line = f"  {name}"
             if name in up_to_date:
-                line += f" {mark}"
+                line += " [ok]"
                 attr |= colors[1]
             _screen_text(stdscr, list_top + offset, 0, line.ljust(safe_w), safe_w, attr)
         stdscr.refresh()
@@ -3189,7 +3467,10 @@ def activate_environment(prefix, root_prefix):
         ],
         f"Activating Conda environment {prefix}",
         timeout=60,
-        env=PROCESS_START_ENVIRONMENT,
+        env={
+            **PROCESS_START_ENVIRONMENT,
+            "CONDA_PREFIX_DATA_INTEROPERABILITY": "false",
+        },
     )
     activated = parse_json_output(
         result.stdout, f"activating Conda environment {prefix}"
@@ -3218,10 +3499,6 @@ def activate_environment(prefix, root_prefix):
 
     os.environ.clear()
     os.environ.update(activated)
-    announce(
-        "OK",
-        f"Activated Conda environment '{Path(prefix).name}'.",
-    )
 
 
 def resolve_environment(requested, environments):
@@ -3322,11 +3599,9 @@ def print_existing_conflicts(conflicts):
     )
     for line in sorted(conflicts):
         print(f"      {describe_pip_conflict(line)}")
-    print("\n    This is not something the updater did, and it is not fatal.")
-    print("    The update plan repairs them: by updating, by downgrading when only")
-    print("    an older release fits, or by removing a package nothing depends on")
-    print("    whose requirements no version choice can satisfy.")
-    print("    If an update introduces any *new* conflict, it is undone automatically.")
+    print(
+        "\n    The plan may include upgrades, downgrades or removal of unused packages."
+    )
 
 
 def print_user_site_shadowing(prefix, inventory):
@@ -3366,9 +3641,7 @@ def print_conda_inconsistencies(issues):
                     break_long_words=False,
                 )
             )
-    print("\n    Nothing is damaged: every Conda file is present and unaltered.")
-    print("    This is about Conda's records, not your packages, and it is not")
-    print("    fatal. Any change that makes it worse is undone automatically.")
+    print("\n    The updater checks for new conflicts after each change.")
 
 
 # Every check `conda doctor` runs prints one headline containing its own
@@ -3378,6 +3651,8 @@ DOCTOR_CHECK_KEYWORDS = (
     ("missing", "missing-files"),
     ("consistent", "consistency"),
 )
+DOCTOR_PASS = "\u2705"
+DOCTOR_FAIL = "\u274c"
 
 
 def doctor_sections(snapshot):
@@ -3391,12 +3666,12 @@ def doctor_sections(snapshot):
     sections = []
     for raw_line in snapshot.splitlines():
         line = raw_line.strip()
-        if line.startswith(("✅", "❌")):
+        if line.startswith((DOCTOR_PASS, DOCTOR_FAIL)):
             kind = next(
                 (k for word, k in DOCTOR_CHECK_KEYWORDS if word in line.lower()), None
             )
             sections.append(
-                {"failed": line.startswith("❌"), "kind": kind, "detail": []}
+                {"failed": line.startswith(DOCTOR_FAIL), "kind": kind, "detail": []}
             )
         elif sections and line:
             sections[-1]["detail"].append(line)
@@ -3417,7 +3692,9 @@ def parse_consistency_detail(text):
     expected = None
     for raw_line in text.splitlines():
         body = raw_line.strip()
-        if not body or body.startswith(("✅", "❌", "Environment Health")):
+        if not body or body.startswith(
+            (DOCTOR_PASS, DOCTOR_FAIL, "Environment Health")
+        ):
             continue
         indent = len(raw_line) - len(raw_line.lstrip())
         if indent == 0:
@@ -3772,6 +4049,7 @@ def explain_conda_damage(prefix, sections, snapshot, *, preview=False):
             "A real run repairs this automatically. Use --confirm to review "
             "the repair before it runs."
             if preview
+            and not any(record["name"] in CONDA_RUNTIME for record in records)
             else "No automatic repair was attempted."
         )
         lines = [f"Conda reports damaged files in {names}. {status}", *steps]
@@ -3800,7 +4078,7 @@ def repair_conda_damage(target, prefix, sections, snapshot):
         lines, steps, manual = conda_repair_plan(prefix, records)
     except (UpdaterError, OSError):
         raise UpdaterError(explain_conda_damage(prefix, sections, snapshot)) from None
-    if manual:
+    if manual or any(record["name"] in CONDA_RUNTIME for record in records):
         raise UpdaterError(explain_conda_damage(prefix, sections, snapshot))
     names = ", ".join(record["name"] for record in records)
     announce(
@@ -3825,6 +4103,7 @@ def repair_conda_damage(target, prefix, sections, snapshot):
             raise UpdaterError(
                 f"{failure}\n\nRun the remaining steps by hand, in order:\n{remaining}"
             ) from failure
+    target.result = "Repaired"
 
 
 def explain_unknown_doctor_report(snapshot):
@@ -3851,15 +4130,126 @@ def _checked_doctor_sections(snapshot):
     return sections
 
 
-def _file_damage(sections):
+def _verified_alterations(prefix, summary):
+    """
+    Conda compares a shared path with each owner's hash independently. Accept
+    the on-disk copy only when another owner records its exact installed hash.
+    A generated loader cache must also match fresh output from the same build.
+    """
+    expected = {}
+    for line in summary:
+        dist, _, count = line.partition(":")
+        if not CONDA_DIST_PATTERN.fullmatch(dist) or not count.strip().isdigit():
+            return False
+        expected[dist] = int(count)
+    if not expected or len(expected) != len(summary):
+        return False
+    report = conda_doctor(
+        prefix, ["altered-files", "--verbose"], "Checking changed files"
+    )
+    sections = doctor_sections(report)
+    if len(sections) != 1 or sections[0]["kind"] != "altered-files":
+        raise UpdaterError("Conda could not identify the altered files.")
+    paths = {}
+    dist = None
+    for line in sections[0]["detail"]:
+        if line.endswith(":") and line[:-1] in expected:
+            dist = line[:-1]
+            paths[dist] = []
+        elif dist and line:
+            paths[dist].append(line)
+        else:
+            raise UpdaterError("Unexpected altered-file report from Conda.")
+    if {key: len(value) for key, value in paths.items()} != expected:
+        raise UpdaterError("Conda's list of altered files changed during verification.")
+
+    root = Path(prefix)
+    query = "bin/gdk-pixbuf-query-loaders"
+    owners = {path: {} for files in paths.values() for path in files}
+    owners[query] = {}
+    for record in (root / "conda-meta").glob("*.json"):
+        if record.is_symlink():
+            raise UpdaterError(f"Unsafe Conda record {record}.")
+        data = parse_json_output(
+            record.read_text(encoding="utf-8"), "reading Conda records"
+        )
+        if not isinstance(data, dict) or not isinstance(data.get("files"), list):
+            raise UpdaterError(f"Invalid Conda record {record}.")
+        details = data.get("paths_data") or {}
+        if not isinstance(details, dict) or not isinstance(
+            details.get("paths", []), list
+        ):
+            raise UpdaterError(f"Invalid Conda paths in {record}.")
+        for entry in details.get("paths", []):
+            if not isinstance(entry, dict) or not isinstance(entry.get("_path"), str):
+                raise UpdaterError(f"Invalid Conda file entry in {record}.")
+            path = entry["_path"]
+            if (
+                path in owners
+                and entry.get("path_type") == "hardlink"
+                and path in data["files"]
+            ):
+                owners[path][record.stem] = entry.get("sha256_in_prefix")
+
+    def digest(path):
+        target = root / path
+        if target.is_symlink() or not _is_within(target, root) or not target.is_file():
+            raise UpdaterError(f"Cannot verify altered file {path}.")
+        return file_sha256(target).hexdigest()
+
+    verified = []
+    for dist, files in paths.items():
+        for path in files:
+            if dist not in owners[path]:
+                continue
+            actual = digest(path)
+            if any(
+                other != dist and value == actual
+                for other, value in owners[path].items()
+            ):
+                verified.append(path)
+            elif (
+                dist.startswith("gdk-pixbuf-")
+                and path == "lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"
+                and owners[query].get(dist) == digest(query)
+            ):
+                result = run_checked(
+                    [str(root / query)],
+                    "Checking the generated GdkPixbuf cache",
+                    timeout=15,
+                    env={
+                        **os.environ,
+                        "GDK_PIXBUF_MODULEDIR": str((root / path).with_name("loaders")),
+                    },
+                )
+                if (
+                    result.stdout
+                    and hashlib.sha256(result.stdout.encode()).hexdigest() == actual
+                ):
+                    verified.append(path)
+    if verified and len(verified) != sum(expected.values()):
+        raise UpdaterError(
+            "Conda found additional changes alongside shared or generated files. Automatic reinstall would overwrite verified files."
+        )
+    return bool(verified)
+
+
+def _file_damage(sections, prefix):
     return [
         section
         for section in sections
-        if section["failed"] and section["kind"] in {"altered-files", "missing-files"}
+        if section["failed"]
+        and (
+            section["kind"] == "missing-files"
+            or (
+                section["kind"] == "altered-files"
+                and not _verified_alterations(prefix, section["detail"])
+            )
+        )
     ]
 
 
-def preflight_health(prefix, *, dry_run=False, repair=None):
+def preflight_health(prefix, *, dry_run=False, repair=None, allow_missing_pip=False):
     """Read health; repair damaged Conda files only through ``repair``.
 
     Restoring a Conda package can change builds, erase a pip overwrite, or
@@ -3871,12 +4261,12 @@ def preflight_health(prefix, *, dry_run=False, repair=None):
     """
     snapshot = doctor_snapshot(prefix)
     sections = _checked_doctor_sections(snapshot)
-    blocking = _file_damage(sections)
+    blocking = _file_damage(sections, prefix)
     if blocking and repair is not None:
         repair(prefix, blocking, snapshot)
         snapshot = doctor_snapshot(prefix)
         sections = _checked_doctor_sections(snapshot)
-        blocking = _file_damage(sections)
+        blocking = _file_damage(sections, prefix)
         if blocking:
             raise UpdaterError(
                 "The automatic repair did not restore Conda's files.\n"
@@ -3891,12 +4281,28 @@ def preflight_health(prefix, *, dry_run=False, repair=None):
     inconsistent = any(
         section["failed"] and section["kind"] == "consistency" for section in sections
     )
+    missing = (
+        allow_missing_pip
+        and "pip" not in ownership["distributions"]
+        and json_command(
+            [
+                environment_python(prefix),
+                "-I",
+                "-B",
+                "-c",
+                "import importlib.util,json; print(json.dumps(importlib.util.find_spec('pip') is None))",
+            ],
+            "Checking for pip in the target environment",
+        )
+        is True
+    )
     return {
         "doctor": snapshot,
         "conda_records_digest": ownership["records_digest"],
         "repair_pending": False,
         "conda_issues": conda_consistency_issues(prefix) if inconsistent else {},
-        "pip_broken": sorted(pip_check_report(prefix)),
+        "pip_broken": [] if missing else sorted(pip_check_report(prefix)),
+        **({"missing_pip": True} if missing else {}),
     }
 
 
@@ -3908,6 +4314,7 @@ def plan_signature(plan):
             item["version"],
             item["sha256"],
             bool(item["requested"]),
+            item.get("conda", ""),
         )
         for item in plan
     )
@@ -4258,8 +4665,8 @@ def print_held_back(held, inventory, reasons):
     """
     announce(
         "INFO",
-        f"{count_label(len(held), 'selected package')} held back to stay "
-        "compatible with other packages:",
+        f"Keeping {count_label(len(held), 'selected package')} at the current "
+        "version for compatibility.",
     )
     for normalized, (name, latest) in sorted(held.items()):
         installed = str((inventory.get(normalized) or {}).get("version") or "")
@@ -4292,7 +4699,7 @@ def print_capped(capped, plan, reasons):
 
 def _cause_suffix(causes):
     texts = list(dict.fromkeys(cause["text"] for cause in causes))[:3]
-    return " " + paint("(" + "; ".join(texts) + ")", "note") if texts else ""
+    return " " + paint("(" + "; ".join(texts) + ")", "muted") if texts else ""
 
 
 def _ownership_refusal(name, inventory, ownership, prefix):
@@ -4559,8 +4966,9 @@ class InstalledRequirements:
         is kept too, so a selection moves only to repair that conflict, except
         the ``dropped_caps`` a group repair has proven no upgrade can satisfy.
         ``fixed`` names packages the request itself places (pinned by a spec,
-        or floored so the solve may move them). A refused wheel excludes
-        only that version, even when it is a new transitive dependency.
+        or floored so the solve may move them). A shared-file conflict
+        keeps the selected package installed. New dependencies can still
+        resolve to another version.
         """
         moving = set(targets) | set(fixed)
         for owner, requirement in self.edges:
@@ -4583,7 +4991,18 @@ class InstalledRequirements:
                 or canonicalize_name(requirement.name) not in self.inventory
             )
         }
-        caps.update(f"{name}!={version}" for name, version in self.refused)
+        for (name, version), (owners, _) in self.refused.items():
+            if owners and name in targets and name in self.inventory:
+                # Walking every older release repeats the whole solve and
+                # download for a file already provided by a different owner.
+                current = self.inventory[name]["version"]
+                if not SAFE_VERSION.fullmatch(current):
+                    raise UpdaterError(
+                        f"Cannot safely pin {name} at its installed version."
+                    )
+                caps.add(f"{name}=={current}")
+            else:
+                caps.add(f"{name}!={version}")
         return retained_environment_pins(self.inventory, moving) + sorted(caps)
 
     def exposure(self, targets):
@@ -6000,7 +6419,16 @@ def _newest_wheels(prefix, names, inventory, repairable, hooks):
     candidates = [*names, *_repair_candidates(repairable, inventory, wanted)]
     if not candidates:
         return {}, ({}, {}), {}
-    found, newest_requires = _compatible_wheel_targets(prefix, candidates, hooks)
+    constraints = []
+    for name in names:
+        version = inventory[canonicalize_name(name)]["version"]
+        if _on_prerelease(version):
+            candidate = _same_build_update(prefix, name, version, preview=True)
+            if candidate:
+                constraints.append(f"{name}=={candidate}")
+    found, newest_requires = _compatible_wheel_targets(
+        prefix, candidates, hooks, constraints=constraints
+    )
     found, rebuilt = _split_rebuilt(found, inventory)
     matching = {}
     for key, (name, current, _) in rebuilt.items():
@@ -6191,7 +6619,7 @@ def removal_problem(normalized, inventory, ownership, prefix, dependents, shared
     installed = inventory.get(normalized)
     if installed is None:
         return "it is not installed"
-    if normalized in PROTECTED_BOOTSTRAP_PACKAGES:
+    if normalized in PROTECTED_BOOTSTRAP_PACKAGES or normalized in CONDA_RUNTIME:
         return "bootstrap tooling is protected"
     if normalized in ownership["distributions"]:
         return "owned by conda"
@@ -6302,12 +6730,8 @@ def _announce_set_aside(outcome):
         )
 
 
-# Conda refreshes these on every install (``conda config --show
-# aggressive_update_packages``); a move that also touches them is still a
-# move of one package.
-CONDA_AGGRESSIVE_UPDATES = frozenset({"ca-certificates", "certifi", "openssl"})
-# The updater runs the environment's pip; Conda is never asked to move it.
-CONDA_NEVER_MOVED = frozenset({"pip", "python"})
+# A conflict repair must never replace the interpreter or its installer.
+CONDA_NEVER_MOVED = CONDA_RUNTIME | {"pip"}
 MAX_CONDA_CANDIDATES = 5
 
 
@@ -6344,7 +6768,7 @@ def _conda_candidates(record, specifier):
         command += ["--override-channels", "-c", base]
     result = run_command([*command, record["name"]], capture_output=True, timeout=300)
     if result.returncode != 0:
-        return []
+        raise command_failure("Searching Conda", result, max_lines=8)
     found = parse_json_output(result.stdout, f"searching Conda for {record['name']}")
     entries = found.get(record["name"]) if isinstance(found, dict) else None
     versions = {}
@@ -6361,14 +6785,14 @@ def _conda_candidates(record, specifier):
     return sorted(versions, key=versions.get, reverse=True)
 
 
-def _conda_dry_run(prefix, specs, mode):
-    """Return the Conda package names a solve of ``specs`` would change, or None.
-
-    ``mode`` is ``--freeze-installed`` (Conda checks the dependencies against
-    the installed set) or ``--no-deps`` (only the named packages).  None
-    means Conda found no solution.
-    """
-    result = run_command(
+def _conda_actions(prefix, specs, mode, progress=None):
+    """Read exact before/after builds. Never treat a solver error as no updates."""
+    hooks = (
+        StreamHooks(on_start=progress.watch, on_tick=progress.tick)
+        if progress
+        else None
+    )
+    result = stream_command(
         [
             conda_executable(),
             "install",
@@ -6379,41 +6803,182 @@ def _conda_dry_run(prefix, specs, mode):
             mode,
             *specs,
         ],
-        capture_output=True,
         timeout=600,
+        merge_stderr=False,
+        hooks=hooks,
     )
-    if result.returncode != 0:
-        return None
+    if result.returncode:
+        with contextlib.suppress(ValueError):
+            error = json.loads(result.stdout)
+            if isinstance(error, dict) and error.get("exception_name") in {
+                "UnsatisfiableError",
+                "LibMambaUnsatisfiableError",
+                "PackagesNotFoundError",
+                "PackagesNotFoundInChannelsError",
+            }:
+                raise UnsolvableError(
+                    str(error.get("message") or "No compatible Conda plan.")
+                )
+        raise command_failure("Checking Conda updates", result, max_lines=8)
     report = parse_json_output(result.stdout, "reading Conda's dry run")
-    if not isinstance(report, dict) or not report.get("success"):
-        return None
-    actions = report.get("actions") or {}
-    return {
-        str(entry.get("name"))
-        for key in ("LINK", "UNLINK")
-        for entry in (actions.get(key) or [])
-        if isinstance(entry, dict)
-    }
+    if not isinstance(report, dict) or report.get("success") is not True:
+        raise UpdaterError("Conda did not confirm a successful solve.")
+    actions = report.get("actions", {})
+    if not isinstance(actions, dict) or (
+        actions and actions.get("PREFIX") != str(prefix)
+    ):
+        raise UpdaterError("Conda returned an invalid plan or a different environment.")
+    changes = {}
+    for key in ("UNLINK", "LINK"):
+        entries = actions.get(key, [])
+        if not isinstance(entries, list):
+            raise UpdaterError(f"Invalid Conda {key} plan.")
+        builds = {}
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise UpdaterError(f"Invalid Conda {key} record.")
+            name, version, build, channel = (
+                entry.get(field)
+                for field in ("name", "version", "build_string", "base_url")
+            )
+            if (
+                not all(
+                    isinstance(value, str) and value
+                    for value in (name, version, build, channel)
+                )
+                or not SAFE_PROJECT_NAME.fullmatch(name)
+                or not SAFE_VERSION.fullmatch(version)
+                or not SAFE_VERSION.fullmatch(build)
+                or name in builds
+            ):
+                raise UpdaterError(f"Invalid or duplicate Conda {key} package.")
+            builds[name] = (version, build, channel.rstrip("/"))
+        changes[key] = builds
+    return changes["UNLINK"], changes["LINK"]
 
 
-def conda_move_problem(prefix, spec, name):
-    """Return why Conda cannot move ``name`` to ``spec`` alone, or None.
+def _conda_offers(prefix, inventory, ownership, progress):
+    """Ask the owning channel about Python distributions independently of PyPI."""
+    from packaging.version import InvalidVersion, Version
 
-    Conda must find a solution with every other package frozen that changes
-    only the package (and the ones Conda refreshes anyway), and a solution
-    without dependencies that changes exactly the package: the first proves
-    the dependencies are satisfied, the second is what gets applied.
-    """
-    checked = _conda_dry_run(prefix, [spec], "--freeze-installed")
-    if checked is None:
-        return "Conda found no solution with the other packages frozen"
-    others = sorted(checked - {name} - CONDA_AGGRESSIVE_UPDATES)
-    if others:
-        return "it would also change " + ", ".join(others)
-    alone = _conda_dry_run(prefix, [spec], "--no-deps")
-    if alone != {name}:
-        return "Conda's plan for the package alone does not change exactly it"
-    return None
+    records = {}
+    specs = set()
+    for key, record in ownership["records"].items():
+        name, version = record["name"], record["version"]
+        channel = _conda_channel_base(record)
+        if (
+            key not in inventory
+            or not channel
+            or name in CONDA_RUNTIME
+            or not isinstance(name, str)
+            or not SAFE_PROJECT_NAME.fullmatch(name)
+            or not isinstance(version, str)
+            or not SAFE_VERSION.fullmatch(version)
+            or inventory[key]["version"] != version
+            or inventory[key]["metadata_path"] != record["metadata_path"]
+        ):
+            continue
+        records[name] = (key, record)
+        specs.add(f"{channel}::{name}>={version}")
+    if not specs:
+        return []
+    try:
+        before, after = _conda_actions(
+            prefix, sorted(specs), "--freeze-installed", progress
+        )
+    except UnsolvableError:
+        if progress is None:
+            raise
+        progress.conda_hold = True
+        return []
+    if progress is not None:
+        progress.conda_changes = {records[name][0] for name in after if name in records}
+    if not after:
+        return []
+    foreign, _ = user_site_holders(prefix, inventory)
+    installed = InstalledRequirements.load(
+        inventory, marker_environment(prefix), foreign
+    )
+    offers = []
+    for name, (version, build, channel) in after.items():
+        if name not in records:
+            continue
+        key, record = records[name]
+        old = record["version"]
+        if channel != _conda_channel_base(record) or before.get(name) != (
+            old,
+            record["build"],
+            channel,
+        ):
+            continue
+        try:
+            if Version(version) <= Version(old):
+                continue
+        except InvalidVersion:
+            continue
+        if any(
+            canonicalize_name(req.name) == key
+            and (req.url or (req.specifier and version not in req.specifier))
+            for _, req in installed.edges
+        ):
+            continue
+        offers.append(
+            {
+                "name": inventory[key]["name"],
+                "version": old,
+                "latest_version": version,
+                "conda": f"{channel}::{name}=={version}={build}",
+                "conda_name": name,
+                "before": before[name],
+                "after": after[name],
+            }
+        )
+    # Filtering a joint solve can remove a dependency of another offer.
+    # Recheck that subset before exposing it to the menu or --all.
+    offered = {item["conda_name"] for item in offers}
+    if (
+        offers
+        and not (before.keys() == after.keys() == offered)
+        and not _conda_selection_matches(prefix, offers, progress)
+    ):
+        compatible = []
+        for item in offers:
+            if _conda_selection_matches(prefix, [*compatible, item], progress):
+                compatible.append(item)
+        return compatible
+    return offers
+
+
+def _conda_selection_matches(prefix, items, progress=None):
+    """Prove the selected builds solve together and apply without side effects."""
+    specs = [item["conda"] for item in items]
+    expected = tuple(
+        {item["conda_name"]: item[key] for item in items if item[key] is not None}
+        for key in ("before", "after")
+    )
+    try:
+        for mode in ("--freeze-installed", "--no-deps"):
+            actions = _conda_actions(prefix, specs, mode, progress)
+            # Mixed channels can move the CA bundle even with aggressive
+            # updates disabled. Require a solution with its current build.
+            if mode == "--freeze-installed" and "ca-certificates" in actions[0]:
+                version, build, channel = actions[0]["ca-certificates"]
+                if CONDA_CHANNEL_URL.fullmatch(channel) and "/t/" not in channel:
+                    pin = f"{channel}::ca-certificates=={version}={build}"
+                    actions = _conda_actions(prefix, [*specs, pin], mode, progress)
+            if actions != expected:
+                return False
+    except UnsolvableError:
+        return False
+    return True
+
+
+def _check_conda_selection(prefix, items):
+    with _FileProgress().track("Checking Conda plan"):
+        if not _conda_selection_matches(prefix, items):
+            raise UpdaterError(
+                "Conda cannot install the selected builds alone. Nothing was installed."
+            )
 
 
 def _conda_moves(prefix, installed, capped):
@@ -6421,7 +6986,7 @@ def _conda_moves(prefix, installed, capped):
 
     ``capped`` is ResolverOutcome.conda_capped.  For each capped package the
     newest Conda release inside every applicable installed requirement on it
-    that conda_move_problem accepts becomes a plan item (``conda`` is the
+    that can move alone becomes a plan item (``conda`` is the
     spec Conda installs).  Returns ``(items, kept)``, ``kept`` explaining
     each package Conda cannot move; its holders stay as they are, never
     removed: the cap is Conda's, not theirs.
@@ -6436,6 +7001,7 @@ def _conda_moves(prefix, installed, capped):
         for package in caps:
             by_package.setdefault(package, []).append(holder)
     items, kept = [], []
+    records = load_conda_ownership(prefix)["records"] if by_package else {}
     for package, holders in sorted(by_package.items()):
         row = installed.inventory[package]
         reason = "; ".join(
@@ -6448,8 +7014,14 @@ def _conda_moves(prefix, installed, capped):
                 f"{reason} (Conda owns {row['name']}; the updater never moves it)"
             )
             continue
-        record = conda_record_for_distribution(prefix, package)
-        if record is None:
+        record = records.get(package)
+        if (
+            not record
+            or record["version"] != row["version"]
+            or record["metadata_path"] != row["metadata_path"]
+            or not isinstance(record["name"], str)
+            or not SAFE_PROJECT_NAME.fullmatch(record["name"])
+        ):
             kept.append(f"{reason} (Conda owns {row['name']}, but no record names it)")
             continue
         specifier = SpecifierSet(
@@ -6464,11 +7036,20 @@ def _conda_moves(prefix, installed, capped):
         chosen = None
         for version in _conda_candidates(record, specifier)[:MAX_CONDA_CANDIDATES]:
             tried.append(version)
-            if (
-                conda_move_problem(
-                    prefix, f"{record['name']}=={version}", record["name"]
+            name = record["name"]
+            channel = _conda_channel_base(record)
+            if not channel or name in CONDA_RUNTIME:
+                break
+            try:
+                before, after = _conda_actions(
+                    prefix, [f"{channel}::{name}=={version}"], "--freeze-installed"
                 )
-                is None
+            except UnsolvableError:
+                continue
+            if (
+                set(before) == set(after) == {name}
+                and after[name][0] == version
+                and after[name][2] == channel
             ):
                 chosen = version
                 break
@@ -6491,8 +7072,10 @@ def _conda_moves(prefix, installed, capped):
                 "requested": False,
                 "requires": [],
                 "repair": f"{reason}; Conda owns {row['name']}",
-                "conda": f"{record['name']}=={chosen}",
-                "conda_name": str(record["name"]),
+                "conda": f"{channel}::{name}=={chosen}={after[name][1]}",
+                "conda_name": name,
+                "before": before[name],
+                "after": after[name],
             }
         )
     return items, kept
@@ -6525,96 +7108,125 @@ def _conda_revision(prefix):
     return max(numbers)
 
 
-def _conda_move_failures(prefix, items, baseline):
-    """Return what is wrong after Conda's move, or an empty list."""
-    problems = []
-    inventory = index_inventory(get_environment_inventory(prefix), prefix)
-    for item in items:
-        installed = str(
-            (inventory.get(canonicalize_name(item["name"])) or {}).get("version") or ""
+def _conda_state(prefix):
+    """Compare builds rather than record bytes, which change on reinstall."""
+    state = {}
+    for path in (Path(prefix) / "conda-meta").glob("*.json"):
+        record = parse_json_output(
+            path.read_text(encoding="utf-8"), "reading Conda records"
         )
-        if installed != item["version"]:
-            problems.append(
-                f"{item['name']} is {installed or 'missing'} instead of {item['version']}"
-            )
-    try:
-        preflight_health(prefix)
-    except UpdaterError as exc:
-        problems.append(str(exc))
-    worse = sorted(pip_check_report(prefix) - set(baseline["pip_broken"]))
-    problems.extend(f"new conflict: {line}" for line in worse)
-    return problems
+        if (
+            not isinstance(record, dict)
+            or not record.get("name")
+            or record["name"] in state
+        ):
+            raise UpdaterError(f"Invalid or duplicate Conda record: {path}")
+        state[record["name"]] = (
+            record.get("version"),
+            record.get("build"),
+            _conda_channel_base(record),
+        )
+    return state
+
+
+def _verify_conda_health(prefix, baseline, *, restoring=False):
+    health = preflight_health(
+        prefix, allow_missing_pip=restoring and baseline.get("missing_pip", False)
+    )
+    problems = sorted(set(health["pip_broken"]) - set(baseline["pip_broken"]))
+    for name, issues in health.get("conda_issues", {}).items():
+        if any(
+            issue not in baseline.get("conda_issues", {}).get(name, [])
+            for issue in issues
+        ):
+            problems.append(f"new Conda conflict for {name}")
+    if problems:
+        raise UpdaterError("New dependency conflicts: " + "; ".join(problems))
 
 
 def apply_conda_moves(prefix, env_label, items):
-    """Let Conda move the packages in ``items``, verified before and after.
-
-    Each move is checked again under the environment lock (the Conda plan
-    must still change exactly that package), applied with ``--no-deps``
-    (what the check proved sufficient), and then verified: the versions, a
-    clean Conda health report, and no pip conflict that was not there
-    before.  Any failure reverts to the Conda revision taken just before.
+    """
+    Recheck the whole selection under lock. Only the approved builds may change.
+    Defer termination while linking so verification or rollback can finish.
     """
     with environment_lock(prefix):
         recover_incomplete_transactions(prefix)
-        baseline = preflight_health(prefix)
-        for item in items:
-            problem = conda_move_problem(prefix, item["conda"], item["conda_name"])
-            if problem:
+        adding_pip = any(
+            item["conda_name"] == "pip" and item["before"] is None for item in items
+        )
+        baseline = preflight_health(prefix, allow_missing_pip=adding_pip)
+        if adding_pip:
+            inventory = index_inventory(get_environment_inventory(prefix), prefix)
+            if not baseline.get("missing_pip") or any(
+                item["conda_name"] in inventory for item in items
+            ):
                 raise UpdaterError(
-                    f"Conda's plan for {item['name']} changed during recheck "
-                    f"({problem}). Nothing was modified."
+                    "The missing pip installation would replace existing packages."
                 )
+        original = _conda_state(prefix)
+        _check_conda_selection(prefix, items)
+        expected = original.copy()
+        for item in items:
+            name = item["conda_name"]
+            if original.get(name) != item["before"] or name in CONDA_RUNTIME:
+                raise UpdaterError(
+                    f"Unexpected Conda record for {name}. Nothing was installed."
+                )
+            expected[name] = item["after"]
         revision = _conda_revision(prefix)
-        names = ", ".join(
-            f"{item['name']} {item['current_version']} -> {item['version']}"
-            for item in items
-        )
-        announce("INFO", f"Conda is moving {names} in '{env_label}'...")
-        result = run_command(
-            [
-                conda_executable(),
-                "install",
-                "-p",
-                str(prefix),
-                "--no-deps",
-                "--yes",
-                "--json",
-                *(item["conda"] for item in items),
-            ],
-            capture_output=True,
-            timeout=1800,
-        )
-        if result.returncode != 0:
-            raise command_failure(f"Conda moving {names}", result)
-        problems = _conda_move_failures(prefix, items, baseline)
-        if problems:
-            revert = run_command(
-                [
-                    conda_executable(),
-                    "install",
-                    "-p",
-                    str(prefix),
-                    "--revision",
-                    str(revision),
-                    "--yes",
-                    "--json",
-                ],
-                capture_output=True,
+        command = [conda_executable(), "install", "-p", str(prefix), "--yes", "--json"]
+        specs = [item["conda"] for item in items]
+        with _FileProgress().track("Downloading Conda packages"):
+            run_checked(
+                [*command, "--no-deps", "--download-only", *specs],
+                "Downloading Conda packages",
                 timeout=1800,
             )
-            status = (
-                f"reverted to Conda revision {revision}"
-                if revert.returncode == 0
-                else f"the revert to Conda revision {revision} failed too:\n"
-                + (revert.stderr or revert.stdout or "").strip()
-            )
-            raise UpdaterError(
-                f"Conda's move of {names} left the environment worse ("
-                + "; ".join(problems)
-                + f"); {status}."
-            )
-        announce("OK", f"Conda moved {names}; Conda's files are intact.")
+        with (
+            _defer_termination(),
+            _FileProgress().track("Installing Conda packages") as progress,
+        ):
+            try:
+                run_checked(
+                    [*command, "--offline", "--no-deps", *specs],
+                    f"Installing Conda packages in {env_label}",
+                    timeout=1800,
+                )
+                progress.current = "Verifying installed packages"
+                if _conda_state(prefix) != expected:
+                    raise UpdaterError(
+                        "Installed Conda builds differ from the approved plan."
+                    )
+                inventory = index_inventory(get_environment_inventory(prefix), prefix)
+                for item in items:
+                    row = inventory.get(canonicalize_name(item["name"]))
+                    if not row or row["version"] != item["version"]:
+                        raise UpdaterError(
+                            f"Unexpected Python metadata for {item['name']}."
+                        )
+                _verify_conda_health(prefix, baseline)
+            except BaseException as exc:
+                progress.current = f"Restoring Conda revision {revision}"
+                try:
+                    run_checked(
+                        [*command, "--revision", str(revision)],
+                        "Restoring Conda revision",
+                        timeout=1800,
+                    )
+                    if _conda_state(prefix) != original:
+                        raise UpdaterError(
+                            "Restored builds differ from the original environment."
+                        )
+                    _verify_conda_health(prefix, baseline, restoring=True)
+                except (UpdaterError, OSError) as recovery:
+                    raise UpdaterError(
+                        f"Conda update failed ({exc}). Could not verify recovery to revision {revision}: {recovery}"
+                    ) from recovery
+                if not isinstance(exc, Exception):
+                    raise
+                raise UpdaterError(
+                    f"Conda update failed ({exc}). Restored revision {revision}."
+                ) from exc
 
 
 MAX_REMOVAL_PASSES = 3
@@ -7095,14 +7707,16 @@ def inspect_wheelhouse(directory, prefix):
         raise UpdaterError(
             "Only binary wheels are allowed; found: " + ", ".join(unexpected)
         )
-    for path in files:
-        wheel = inspect_wheel(path, prefix, layout)
-        normalized = canonicalize_name(wheel["name"])
-        if normalized in wheels:
-            raise UpdaterError(
-                f"Wheelhouse contains multiple artifacts for {wheel['name']}."
-            )
-        wheels[normalized] = wheel
+    with _FileProgress().track("Wheel inspection") as progress:
+        for index, path in enumerate(files, 1):
+            progress.current = f"{index}/{len(files)}  {path.name.partition('-')[0]}"
+            wheel = inspect_wheel(path, prefix, layout)
+            normalized = canonicalize_name(wheel["name"])
+            if normalized in wheels:
+                raise UpdaterError(
+                    f"Wheelhouse contains multiple artifacts for {wheel['name']}."
+                )
+            wheels[normalized] = wheel
     return wheels
 
 
@@ -7687,9 +8301,9 @@ class _WheelOwnershipCheck:
         self.planned = {canonicalize_name(item["name"]) for item in plan}
         self.downloaded = set(new_wheels)
         self.conda_paths = ownership["paths"]
-        self.owners, with_records, self.shared = installed_file_owners(
-            prefix, inventory
-        )
+        self.owners, with_records, self.shared = ownership.get(
+            "installed_files"
+        ) or installed_file_owners(prefix, inventory)
         self.proposed = {}
         self.wheels = new_wheels
         self.inventory = inventory
@@ -7908,8 +8522,9 @@ def validate_wheels(prefix, plan, new_wheels, inventory, ownership, *, complete)
     set, judged against the complete plan, and the assembled wheelhouse is
     checked again complete.
     """
-    _check_downloaded_artifacts(plan, new_wheels, require_complete=complete)
-    _check_wheel_ownership(prefix, plan, new_wheels, inventory, ownership)
+    with _FileProgress().track("File ownership checks"):
+        _check_downloaded_artifacts(plan, new_wheels, require_complete=complete)
+        _check_wheel_ownership(prefix, plan, new_wheels, inventory, ownership)
 
 
 def _cache_subdir(name):
@@ -8019,7 +8634,10 @@ def _verify_transaction_result(prefix, versions, baseline, failures, removed=())
     digest = load_conda_ownership(prefix)["records_digest"]
     if digest != baseline["conda_records_digest"]:
         raise UpdaterError(records)
-    if doctor_snapshot(prefix) != baseline["doctor"]:
+    snapshot = doctor_snapshot(prefix)
+    if snapshot != baseline["doctor"] or _file_damage(
+        _checked_doctor_sections(snapshot), prefix
+    ):
         raise UpdaterError(health)
 
 
@@ -8414,7 +9032,7 @@ def _download_new_wheels(
     if early and remaining:
         announce(
             "INFO",
-            "Checking new dependencies and replacement wheels first...",
+            "Checking shared files, new dependencies and replacements first.",
         )
         download_exact_wheels(
             prefix,
@@ -8480,10 +9098,20 @@ def prepare_transaction(prefix, plan, baseline, *, recheck=frozenset()):
         removed = {
             item["name"]: item["current_version"] for item in plan if item.get("remove")
         }
+        # Use one inventory throughout preparation. The final check reads
+        # every RECORD again before touching the environment.
+        with _FileProgress().track("Checking installed file ownership"):
+            ownership["installed_files"] = installed_file_owners(prefix, inventory)
+        owners, _, shared = ownership["installed_files"]
+        shared_names = {name for group in shared.values() for name in group}
         new_wheels = _download_new_wheels(
-            prefix, installs, transaction_dir, inventory, ownership, recheck
+            prefix,
+            installs,
+            transaction_dir,
+            inventory,
+            ownership,
+            recheck | shared_names,
         )
-        owners, _, shared = installed_file_owners(prefix, inventory)
         # A removed package's files are saved too, so a rollback restores it.
         planned = {canonicalize_name(item["name"]) for item in plan}
         targets = {
@@ -8494,11 +9122,8 @@ def prepare_transaction(prefix, plan, baseline, *, recheck=frozenset()):
             for target, owner in owners.items()
             if shared.get(target, {owner}) & planned
         )
-        announce(
-            "INFO",
-            f"Saving exact recovery copies of {count_label(len(targets), 'package file')}...",
-        )
-        snapshot, directories = _snapshot_files(transaction_dir, prefix, targets)
+        with _FileProgress().track(f"Saving recovery data for {len(targets):,} paths"):
+            snapshot, directories = _snapshot_files(transaction_dir, prefix, targets)
         manifest = {
             "version": 2,
             "prefix": str(Path(prefix).resolve()),
@@ -8641,13 +9266,17 @@ def apply_transaction(transaction_dir, manifest):
     """
     prefix = manifest["prefix"]
     removed = manifest.get("removed") or {}
-    _validate_snapshot(transaction_dir, manifest)
-    _verify_snapshot(prefix, manifest["files"])
-    inventory = _recorded_inventory(
-        prefix,
-        manifest,
-        "Installed metadata changed after preparation; no packages were changed.",
-    )
+    with _FileProgress().track("Verifying recovery data") as progress:
+        progress.current = "Backup files"
+        _validate_snapshot(transaction_dir, manifest)
+        progress.current = "Installed files"
+        _verify_snapshot(prefix, manifest["files"])
+        progress.current = "Package metadata"
+        inventory = _recorded_inventory(
+            prefix,
+            manifest,
+            "Installed metadata changed after preparation; no packages were changed.",
+        )
     wheels = inspect_wheelhouse(Path(transaction_dir) / "new", prefix)
     validate_wheels(
         prefix,
@@ -8659,10 +9288,11 @@ def apply_transaction(transaction_dir, manifest):
     )
     # Detect file/health changes during potentially long downloads before pip
     # starts, instead of rolling back somebody else's work afterward.
-    if preflight_health(prefix) != manifest["baseline"]:
-        raise UpdaterError(
-            "Environment health changed during preparation; no packages were changed."
-        )
+    with _FileProgress().track("Final environment check"):
+        if preflight_health(prefix) != manifest["baseline"]:
+            raise UpdaterError(
+                "Environment health changed during preparation; no packages were changed."
+            )
     manifest["status"] = "applying"
     _save_manifest(transaction_dir, manifest)
     try:
@@ -8972,8 +9602,10 @@ class HelpParser(argparse.ArgumentParser):
 # (what it does, arguments after the program name)
 HELP_EXAMPLES = [
     ("Pick an environment, then packages, from menus", ""),
+    ("Update every environment, with base last", "--all"),
+    ("Preview all environments without installing anything", "--all --dry-run"),
     ("Pick packages in the 'myenv' environment", "myenv"),
-    ("Preview every update without installing anything", "myenv --all --dry-run"),
+    ("Update every eligible package in 'myenv' only", "myenv --all"),
     ("Ask before applying updates and repairs", "myenv --all --confirm"),
     ("Update just two packages", "myenv --packages numpy,requests"),
 ]
@@ -8981,14 +9613,17 @@ HELP_EXAMPLES = [
 
 def parse_args():
     parser = HelpParser(
-        title="Conda pip Updater",
+        title="Conda Environment Updater",
+        # A partial option such as --a must never start a run across every environment.
+        allow_abbrev=False,
         description=(
-            "Update pip- and uv-installed packages in a named Conda environment. "
+            "Update Python packages with Conda and pip in one or all named environments. "
             "Updates and repairs run without confirmation by default. Repairs may "
             "upgrade packages, downgrade them when only an older release fits, or "
             "remove an unused package whose requirements cannot be satisfied. "
-            "The updater protects base and Conda-owned packages and saves verified "
-            "recovery files before installing."
+            "Conda updates its own Python packages first, including pip. "
+            "Python and Conda itself stay in place. Packages already on a prerelease "
+            "may advance within their release stage. Each run saves a private log in /tmp."
         ),
         examples=HELP_EXAMPLES,
     )
@@ -8996,14 +9631,17 @@ def parse_args():
         "env_name",
         nargs="?",
         metavar="ENV",
-        help="Conda environment to update. Leave it out to pick one from a menu",
+        help="Limit updates to one Conda environment. Omit to choose from a menu unless using --all",
     )
     what = parser.add_argument_group("What to update (pick one, or use the menu)")
     choice = what.add_mutually_exclusive_group()
     choice.add_argument(
         "--all",
         action="store_true",
-        help="Update every outdated package, skipping the selection menu",
+        help=(
+            "Update all eligible packages without menus. Conda installs missing "
+            "pip first. Omit ENV to update each environment in sequence, ending with base"
+        ),
     )
     choice.add_argument(
         "--packages",
@@ -9119,7 +9757,7 @@ def format_plan_change(item, name_width=0, version_width=0):
     """
     current = item.get("current_version") or "not installed"
     name = paint(f"{item['name'] + ':':<{name_width}}", "strong")
-    arrow = paint("→" if paint.enabled else "->", "muted")
+    arrow = paint("->", "muted")
     line = (
         f"  {name} {paint(f'{current:<{version_width}}', 'muted')} {arrow} "
         f"{paint(item['version'] or 'removed', 'new')}"
@@ -9128,7 +9766,7 @@ def format_plan_change(item, name_width=0, version_width=0):
         note = f"(newest is {item['newest']}; limited by compatibility checks)"
         line += " " + paint(note, "note")
     if item.get("conda"):
-        line += " " + paint(f"(Conda moves it: {item['repair']})", "note")
+        line += " " + paint(f"({item['repair']})", "note")
     elif item.get("remove"):
         line += " " + paint(f"(unsatisfiable: {item['remove']})", "note")
     elif item.get("repair"):
@@ -9190,8 +9828,9 @@ def print_resolved_plan(plan, *, show_details=False):
     groups = _plan_groups(plan)
     repaired = len(groups["repairs"]) + len(groups["downgrades"])
     print_section("PACKAGE CHANGES")
+    selected_count = sum(1 for item in plan if item["requested"])
     print(
-        f"  {count_label(len(groups['selected']), 'package')} you selected; "
+        f"  {count_label(selected_count, 'selected package')}, "
         + (
             count_label(
                 repaired,
@@ -9209,8 +9848,7 @@ def print_resolved_plan(plan, *, show_details=False):
         )
         + f"{count_label(len(groups['dependencies']), 'required dependency change')}"
         + (
-            f"; {count_label(len(groups['conda']), 'Conda-managed package')} "
-            "moved by Conda"
+            f", {count_label(len(groups['conda']), 'Conda update')}"
             if groups["conda"]
             else ""
         )
@@ -9218,10 +9856,10 @@ def print_resolved_plan(plan, *, show_details=False):
     )
     for title, key in (
         (
-            "Conda-managed packages Conda moves first (pip packages require them)",
+            "Conda updates",
             "conda",
         ),
-        ("Review carefully — major-version updates can change behavior", "major"),
+        ("Review major-version updates for behavior changes", "major"),
         (
             "Other selected updates" if groups["major"] else "Selected updates",
             "routine",
@@ -9257,7 +9895,7 @@ def build_apply_command(env_name, args, selected):
     With nothing selected the plan holds only conflict repairs, which every
     mode plans on its own; ``--all`` reaches them without a selector.
     """
-    if args.all or not selected:
+    if args.all or (not selected and not args.packages):
         selection = ["--all"]
     else:
         selection = ["--packages", args.packages or ",".join(selected)]
@@ -9335,7 +9973,7 @@ def print_dry_run_result(env_name, args, selected, plan, baseline=None):
         item for item in plan if not item["requested"] and is_major_version_change(item)
     ]
     conda_moves = groups["conda"]
-    print_banner("PREVIEW COMPLETE — NO CHANGES WERE MADE", "preview")
+    print("\n  " + paint("Preview complete. No changes made.", "preview"))
     if conda_moves:
         names = ", ".join(
             f"{item['name']} to {item['version']}" for item in _by_name(conda_moves)
@@ -9343,7 +9981,7 @@ def print_dry_run_result(env_name, args, selected, plan, baseline=None):
         announce(
             "INFO",
             f"A real run lets Conda move {names} first, then plans the pip "
-            "updates again and shows them before applying.",
+            "updates again. Any pip changes shown here are provisional.",
         )
     if repair_pending:
         announce(
@@ -9351,15 +9989,6 @@ def print_dry_run_result(env_name, args, selected, plan, baseline=None):
             "The damaged Conda files require a separate repair before updating.",
         )
     if existing_conflicts:
-        if conda_moves:
-            announce(
-                "OK",
-                "Conda-managed packages are healthy; Conda itself makes the move above.",
-            )
-        elif not repair_pending:
-            announce(
-                "OK", "Conda-managed packages are healthy and will stay untouched."
-            )
         _print_conflict_outlook(existing_conflicts, plan)
     elif not repair_pending:
         announce("OK", "The environment health and package-ownership checks passed.")
@@ -9369,14 +9998,8 @@ def print_dry_run_result(env_name, args, selected, plan, baseline=None):
         if _conda_only(plan)
         else "pip found a compatible installation plan.",
     )
-    untouched = "Conda-managed packages and core update tools will stay untouched."
-    if conda_moves:
-        untouched = (
-            "Apart from Conda's own move, " + untouched[0].lower() + untouched[1:]
-        )
-    elif repair_pending:
-        untouched = "Apart from that repair, " + untouched[0].lower() + untouched[1:]
-    announce("OK", untouched)
+    if not conda_moves and not repair_pending:
+        announce("OK", "This plan leaves Conda-managed packages untouched.")
     announce(
         "INFO", "Package files are downloaded and inspected only during a real update."
     )
@@ -9441,27 +10064,22 @@ def print_no_updates_result(env_name, *, all_held=False, waiting=()):
     ``waiting`` lists offered updates left unselected, so the result must not
     claim the whole environment is current.
     """
-    print_banner(
-        "NO SELECTED UPDATES TO APPLY" if waiting else "NOTHING TO UPDATE", "ok"
-    )
+    name = paint(env_name, "env")
     if all_held:
-        announce(
-            "OK",
-            "Every selected package is already as new as this updater can "
-            "install (see the reasons above).",
+        print(
+            "  " + paint("[INFO]", "info"),
+            "Keeping the current versions for compatibility.",
         )
-    elif waiting:
-        announce("OK", "Nothing you selected still needs an update.")
-    else:
-        announce(
-            "OK", f"All eligible pip packages in '{env_name}' are already current."
-        )
+    elif not waiting:
+        message = "has no eligible updates."
+        if len(env_name) + len(message) + 8 > LiveDisplay.width():
+            print("  " + paint("[OK]", "ok"), "No eligible updates.")
+        else:
+            print("  " + paint("[OK]", "ok"), name, message)
     if waiting:
-        names = ", ".join(package["name"] for package in waiting)
-        announce("INFO", f"Not selected, still waiting: {names}")
-    announce(
-        "INFO", "Automatically skipped Conda-managed/core packages need no action."
-    )
+        print_labeled(
+            f"Unselected ({len(waiting)}):", ", ".join(p["name"] for p in waiting)
+        )
 
 
 def print_update_success(env_name, plan, before_conflicts=(), after_conflicts=()):
@@ -9485,7 +10103,7 @@ def print_update_success(env_name, plan, before_conflicts=(), after_conflicts=()
         if repair_count
         else "and "
     )
-    print_banner("UPDATE COMPLETED SUCCESSFULLY", "ok")
+    print("\n  " + paint("[Updated]", "ok"), paint(env_name, "env"))
     for item in conda_moves:
         announce(
             "OK",
@@ -9561,27 +10179,16 @@ class _UpdateTarget:
     env_name: str
     prefix: str
     fixed: bool
+    position: str = ""
+    result: str = "No changes"
     env_key: str = dataclasses.field(init=False)
     # Set when this pass leaves no offered update waiting: everything was
     # installed or held back, or nothing was outdated.  The picker then shows
-    # the environment in green with a check mark.
+    # the environment in green with an [ok] label.
     up_to_date: bool = dataclasses.field(default=False, init=False)
 
     def __post_init__(self):
         self.env_key = str(Path(self.prefix).resolve())
-
-
-def _fixed_environment(args, environments, root_prefix):
-    """Return the ``(name, prefix)`` named on the command line, if any."""
-    if not args.env_name:
-        return None
-    fixed = resolve_environment(args.env_name, environments)
-    if fixed[1] == root_prefix:
-        raise UpdaterError(
-            "Refusing to update Conda's base environment. Base contains Conda's own "
-            "control plane; create or select a named environment instead."
-        )
-    return fixed
 
 
 def _choose_environment(selectable, environments, up_to_date):
@@ -9603,18 +10210,63 @@ def _choose_environment(selectable, environments, up_to_date):
     return env_name, environments[env_name]
 
 
+def _install_missing_pip(target):
+    """Add pip and its required packaging tools only to a pip-free prefix."""
+    prefix = target.prefix
+    with _FileProgress().track("Planning pip installation"):
+        before, after = _conda_actions(prefix, ["pip"], "--freeze-installed")
+    inventory = index_inventory(get_environment_inventory(prefix), prefix)
+    if (
+        before
+        or "pip" not in after
+        or after.keys() & inventory.keys()
+        or not after.keys() <= PROTECTED_BOOTSTRAP_PACKAGES | {"packaging"}
+    ):
+        raise UpdaterError("Conda cannot add pip without changing other packages.")
+    plan = []
+    for name, (version, build, channel) in after.items():
+        if not CONDA_CHANNEL_URL.fullmatch(channel) or "/t/" in channel:
+            raise UpdaterError(f"Cannot verify the Conda channel for {name}.")
+        plan.append(
+            {
+                "name": name,
+                "current_version": None,
+                "version": version,
+                "requested": name == "pip",
+                "repair": "needed to run pip",
+                "conda": f"{channel}::{name}=={version}={build}",
+                "conda_name": name,
+                "before": None,
+                "after": after[name],
+            }
+        )
+    print_plan_group("Conda packages needed before the first pip scan", plan)
+    if target.args.dry_run:
+        _check_conda_selection(prefix, plan)
+        target.result = "Planned"
+        announce("PREVIEW", "The package scan will run after pip is installed.")
+        return False
+    if not _confirmed(target):
+        target.result = "Declined"
+        announce("INFO", "Pip installation declined. Skipping this environment.")
+        return False
+    apply_conda_moves(prefix, target.env_name, plan)
+    target.result = "Updated"
+    announce("OK", "Conda installed pip. Continuing the package scan.")
+    return True
+
+
 def _check_environment(target, root_prefix):
     """
     Activate, recover interrupted updates, and read environment health.
 
     Damaged Conda files are repaired here in a real run.
-    Returns ``(baseline, inventory)``: the health check's baseline (see
-    preflight_health) and the installed packages indexed by normalized name,
-    read after every repair so they describe the environment as it is now.
+    Return the baseline and inventory after any repairs, or None if installing
+    pip was previewed or declined and the package scan cannot run yet.
     """
     prefix = target.prefix
     dry_run = target.args.dry_run
-    print_step("1/3", "Activating and checking the environment...")
+    print_step("1/3", "Checking environment health")
     activate_environment(prefix, root_prefix)
     with environment_lock(prefix):
         recover_incomplete_transactions(prefix, dry_run=dry_run)
@@ -9622,12 +10274,17 @@ def _check_environment(target, root_prefix):
             prefix,
             dry_run=dry_run,
             repair=None if dry_run else functools.partial(repair_conda_damage, target),
+            allow_missing_pip=target.args.all,
         )
+    if baseline.get("missing_pip"):
+        if not _install_missing_pip(target):
+            return None
+        baseline = preflight_health(prefix)
     existing_conflicts = set(baseline["pip_broken"])
     conda_issues = baseline.get("conda_issues") or {}
     if existing_conflicts or conda_issues:
-        announce("OK", "Conda's own files are all present and unaltered.")
-    else:
+        announce("OK", "Conda's files passed verification.")
+    elif target.args.details:
         announce("OK", "Environment health checks passed.")
     print_conda_inconsistencies(conda_issues)
     if existing_conflicts:
@@ -9673,12 +10330,11 @@ def _find_outdated(target, inventory):
     package changed since that scan is not offered from stale data.
     """
     args = target.args
-    print_step("2/3", "Looking for pip packages that can be safely updated...")
+    print_step("2/3", "Scanning for package updates")
     packages, from_cache = get_outdated_packages(
         target.env_key, target.prefix, refresh=args.refresh
     )
     if from_cache:
-        announce("OK", "Loaded the previous package scan; it will be rechecked live.")
         packages, changed = _verify_cached_offers(packages, inventory)
         if changed:
             announce(
@@ -9686,25 +10342,22 @@ def _find_outdated(target, inventory):
                 "Changed since that scan, no longer offered: " + ", ".join(changed),
             )
             set_cached_packages(target.env_key, packages)
-    else:
-        announce("OK", "Fresh package scan completed.")
     if args.details:
         announce("DETAIL", f"Scan cache: {CACHE_FILE}")
     if packages:
-        announce(
-            "OK", f"Found {count_label(len(packages), 'package')} that can be updated."
-        )
+        if from_cache and not (args.all or args.packages):
+            announce(
+                "INFO",
+                f"Showing {count_label(len(packages), 'cached update')} while scanning.",
+            )
         return packages, from_cache, not from_cache
     if not from_cache or args.refresh:
         return None
-    print("Cached result is empty; verifying with a live scan...")
+    if args.details:
+        announce("DETAIL", "Cache empty. Checking the package index.")
     packages = _live_scan(target)
     if not packages:
         return None
-    announce(
-        "OK",
-        f"Live scan found {count_label(len(packages), 'package')} that can be updated.",
-    )
     return packages, from_cache, True
 
 
@@ -9717,7 +10370,8 @@ def _choose_non_interactive(target, packages, live):
     """Apply --all/--packages; return ``(selected, packages)``, or None."""
     # For non-interactive modes, prefer correctness over stale cache.
     if not live:
-        announce("INFO", "Confirming the cached list with a live scan...")
+        if target.args.details:
+            announce("DETAIL", "Rechecking cached updates.")
         cached = packages
         packages = _live_scan(target)
         if not packages:
@@ -9846,8 +10500,8 @@ def _another_environment_wanted(target):
     """After a result, wait for a key before the environment picker returns.
 
     The picker takes over the whole terminal, so reopening it at once would
-    wipe the result off the screen before it could be read.  A named
-    environment has no picker to return to, so the run simply ends.
+    wipe the result off the screen before it could be read. Named and batch
+    targets have no picker to return to.
     """
     if target.fixed:
         return False
@@ -9874,6 +10528,8 @@ def _nothing_to_update(target, waiting=(), *, all_held=False):
     ``waiting`` lists the outdated packages the user left unselected.
     """
     print_no_updates_result(target.env_name, all_held=all_held, waiting=waiting)
+    if all_held and target.result == "No changes":
+        target.result = "Kept"
     target.up_to_date = not waiting
     return _another_environment_wanted(target)
 
@@ -9910,7 +10566,12 @@ def _plan_and_apply(target, selected, live_packages, baseline):
     are planned again. A repeated move stops the run.
     """
     args = target.args
-    print_step("3/3", "Building and checking the exact update plan...")
+    print_step(
+        "3/3",
+        "Checking updates and dependencies"
+        if selected
+        else "Checking for dependency repairs",
+    )
     if live_packages is None:
         live_packages = _live_scan(target, report_exclusions=False)
     selected, dropped = reconcile_selected(selected, live_packages)
@@ -9919,14 +10580,42 @@ def _plan_and_apply(target, selected, live_packages, baseline):
     waiting = _unselected(live_packages, selected)
 
     moved = set()
-    plan = resolve_update_plan(target.prefix, selected)
+    requested = list(selected)
+    conda_plan = [
+        dict(
+            pkg,
+            current_version=pkg["version"],
+            version=pkg["latest_version"],
+            requested=True,
+            sha256=None,
+            repair="managed by Conda",
+        )
+        for pkg in live_packages
+        if pkg.get("conda") and pkg["name"] in selected
+    ]
+    if conda_plan:
+        managed = {item["name"] for item in conda_plan}
+        selected = [name for name in selected if name not in managed]
+        if args.dry_run:
+            _check_conda_selection(target.prefix, conda_plan)
+            provisional = (
+                resolve_update_plan(target.prefix, selected) if selected else []
+            )
+            preview = conda_plan + provisional
+            print_resolved_plan(preview, show_details=args.details)
+            target.result = "Planned"
+            print_dry_run_result(target.env_name, args, requested, preview, baseline)
+            return _another_environment_wanted(target)
+    plan = conda_plan or resolve_update_plan(target.prefix, selected)
     while True:
         if not plan:
             if selected:
                 remove_cached_packages(target.env_key, selected)
+            if moved and not selected and not waiting:
+                target.up_to_date = True
+                return _another_environment_wanted(target)
             return _nothing_to_update(target, waiting, all_held=bool(selected))
         if _conda_only(plan):
-            announce("OK", "Conda can move the package pip packages cap.")
             print_resolved_plan(plan, show_details=args.details)
             if args.dry_run:
                 break
@@ -9942,24 +10631,27 @@ def _plan_and_apply(target, selected, live_packages, baseline):
             _report_success(target, plan, baseline)
             announce("INFO", "Planning the pip updates again after Conda's move.")
             baseline = preflight_health(target.prefix)
-            if args.all or args.packages:
-                # A hold the moved package capped has lapsed; the scan sees it.
-                live_packages = _live_scan(target, report_exclusions=False)
-                selected = select_non_interactive(
-                    live_packages, select_all=args.all, requested_csv=args.packages
-                )
-                waiting = _unselected(live_packages, selected)
+            live_packages = _live_scan(target, report_exclusions=False)
+            pip_offers = [pkg for pkg in live_packages if not pkg.get("conda")]
+            if args.all:
+                selected = [pkg["name"] for pkg in pip_offers]
+            else:
+                selected, _ = reconcile_selected(selected, pip_offers)
+            waiting = _unselected(live_packages, selected)
             plan = resolve_update_plan(target.prefix, selected)
             continue
         announce("OK", "pip found a compatible update plan.")
         print_resolved_plan(plan, show_details=args.details)
         try:
-            print_shared_file_warning(shared_file_report(target.prefix, plan))
+            with _FileProgress().track("Finding shared files"):
+                shared = shared_file_report(target.prefix, plan)
+            print_shared_file_warning(shared)
         except (UpdaterError, OSError) as exc:
             announce("INFO", f"Could not check for shared files ({exc}).")
         break
 
     if args.dry_run:
+        target.result = "Planned"
         print_dry_run_result(target.env_name, args, selected, plan, baseline)
         return _another_environment_wanted(target)
     refused = {}
@@ -9994,6 +10686,7 @@ def _unheld(selected, hold):
 
 def _report_success(target, plan, baseline):
     """Report an applied plan against the health baseline it started from."""
+    target.result = "Updated"
     print_update_success(
         target.env_name,
         plan,
@@ -10017,13 +10710,16 @@ def _refused_wheels(plan, refusal):
 
 def _apply_with_holds(target, selected, plan, refused=None):
     """
-    Reject only the wheel versions that failed ownership checks. Replanning
-    keeps the selected packages eligible and rechecks every replacement.
+    Keep conflicting installed packages in place and recheck the remaining plan.
+    A refused new dependency can still be replaced by a compatible version.
     """
     if refused is None:
         refused = {}
     while True:
         if not _confirmed(target):
+            target.result = (
+                "Partial" if target.result in {"Updated", "Repaired"} else "Declined"
+            )
             print(paint("Cancelled. This plan was not applied.", "warn"))
             return None
         try:
@@ -10037,19 +10733,50 @@ def _apply_with_holds(target, selected, plan, refused=None):
                 raise UpdaterError(
                     "The resolver repeated a refused wheel. No packages were changed."
                 ) from refusal
-            announce("!", str(refusal))
+            announce("INFO", str(refusal))
             refused.update(rejected)
-            versions = ", ".join(
-                f"{name} {version}" for name, version in sorted(rejected)
-            )
-            announce(
-                "INFO", f"Checking the highest compatible versions without {versions}."
-            )
+            held = {
+                canonicalize_name(item["name"])
+                for item in plan
+                if canonicalize_name(item["name"]) in refusal.wheels
+                and item.get("requested")
+                and item.get("current_version")
+                and refusal.cappers
+            }
+            if held:
+                announce(
+                    "INFO",
+                    "Keeping the installed version of "
+                    + ", ".join(sorted(held))
+                    + " to protect shared files. Rechecking the remaining updates.",
+                )
+            else:
+                versions = ", ".join(
+                    f"{name} {version}" for name, version in sorted(rejected)
+                )
+                announce("INFO", f"Checking for alternatives to {versions}.")
+            previous = [
+                item for item in plan if canonicalize_name(item["name"]) not in held
+            ]
             plan = resolve_update_plan(target.prefix, selected, refused=refused)
+            if any(canonicalize_name(item["name"]) in held for item in plan):
+                raise UpdaterError(
+                    "The revised plan still changes a protected shared file."
+                )
             if not plan:
                 announce("OK", "Nothing else can be updated or repaired right now.")
                 return selected, []
-            print_resolved_plan(plan, show_details=target.args.details)
+            if (
+                target.args.confirm
+                or target.args.details
+                or plan_signature(previous) != plan_signature(plan)
+            ):
+                print_resolved_plan(plan, show_details=target.args.details)
+            else:
+                announce(
+                    "INFO",
+                    f"The remaining {count_label(len(plan), 'change')} can proceed.",
+                )
 
 
 MAX_REPAIR_ROUNDS = 3
@@ -10093,14 +10820,13 @@ def _repair_until_settled(target, refused=None):
 def _update_environment(target, root_prefix):
     """One full pass over an environment; True means choose another one."""
     args = target.args
-    print_banner("PIP PACKAGE UPDATE PREVIEW" if args.dry_run else "PIP PACKAGE UPDATE")
-    print(paint("Environment:", "strong"), paint(target.env_name, "env"))
+    print_environment_header(target.env_name, target.position)
     if args.dry_run:
-        print(
-            paint("Mode:", "strong"),
-            "preview only — this command will not change any packages",
-        )
-    baseline, inventory = _check_environment(target, root_prefix)
+        print("  " + paint("Preview only. No packages will change.", "preview"))
+    checked = _check_environment(target, root_prefix)
+    if checked is None:
+        return _another_environment_wanted(target)
+    baseline, inventory = checked
 
     found = _find_outdated(target, inventory)
     if found is None:
@@ -10132,6 +10858,65 @@ def _update_environment(target, root_prefix):
     return _plan_and_apply(target, selected, packages if live else None, baseline)
 
 
+def _update_all_environments(args, selectable, environments, root_prefix):
+    """Process each target once and report failures after the last one."""
+    started = time.monotonic()
+    results = []
+    failed = []
+    print_section(
+        "CONDA ENVIRONMENT UPDATE PREVIEW"
+        if args.dry_run
+        else "CONDA ENVIRONMENT UPDATE"
+    )
+    digits = len(str(len(selectable)))
+    for index, name in enumerate(selectable, 1):
+        target = _UpdateTarget(
+            args,
+            name,
+            environments[name],
+            fixed=True,
+            position=f"{index:0{digits}d}/{len(selectable)}",
+        )
+        before = time.monotonic()
+        try:
+            _update_environment(target, root_prefix)
+        except (UpdaterError, OSError) as exc:
+            target.result = "Failed"
+            failed.append(name)
+            sys.stdout.flush()
+            report_fatal(f"Failed in {name}:", exc, lead="\n")
+        results.append((name, target.result, format_elapsed(time.monotonic() - before)))
+
+    roles = {
+        "Updated": "ok",
+        "Repaired": "ok",
+        "No changes": "info",
+        "Planned": "preview",
+        "Partial": "warn",
+        "Kept": "info",
+        "Declined": "warn",
+        "Failed": "error",
+    }
+    print_banner("PREVIEW SUMMARY" if args.dry_run else "UPDATE SUMMARY")
+    print(paint("  Result       Time  Environment", "strong"))
+    for name, result, elapsed in results:
+        print(
+            "  " + paint(f"{result:<10}", roles[result]),
+            paint(elapsed, "strong"),
+            paint(name, "env"),
+            sep="  ",
+        )
+    total = count_label(len(results), "environment")
+    print(
+        "\n" + paint(total, "strong"),
+        "processed in",
+        paint(format_elapsed(time.monotonic() - started), "info"),
+        flush=True,
+    )
+    if failed:
+        raise UpdaterError("Could not finish processing " + ", ".join(failed) + ".")
+
+
 def main():
     """Select an environment, choose updates, and apply them transactionally."""
     args = parse_args()
@@ -10141,16 +10926,16 @@ def main():
         prune_stale_cache()
 
     environments, root_prefix = get_known_environments()
-    selectable = sorted(
-        name for name, prefix in environments.items() if prefix != root_prefix
+    # Process the environment that runs Conda only after the others finish.
+    selectable = sorted(environments, key=lambda name: (name == "base", name))
+    fixed_environment = (
+        resolve_environment(args.env_name, environments)
+        if args.env_name is not None
+        else None
     )
-    if not selectable:
-        raise UpdaterError(
-            "No named Conda environments were found. Base is intentionally never "
-            "an update target."
-        )
+    if args.all and fixed_environment is None:
+        return _update_all_environments(args, selectable, environments, root_prefix)
 
-    fixed_environment = _fixed_environment(args, environments, root_prefix)
     # Remembered for this run only; the next run scans every environment anew.
     up_to_date = set()
     while True:
@@ -10180,19 +10965,24 @@ def report_fatal(label, *details, lead=""):
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except KeyboardInterrupt:
-        report_fatal("Cancelled.", lead="\n")
-        sys.exit(130)
-    except UpdateInterrupted as exc:
-        report_fatal("Stopped:", f"{exc}.", lead="\n")
-        sys.exit(143)
-    except UpdaterError as exc:
-        report_fatal("Error:", exc)
-        sys.exit(1)
-    except OSError as exc:
-        report_fatal("Filesystem or subprocess error:", exc)
-        sys.exit(1)
-    finally:
-        _shutdown_subprocesses()
+    with (
+        contextlib.nullcontext()
+        if {"-h", "--help"}.intersection(sys.argv[1:])
+        else run_log()
+    ):
+        try:
+            main()
+        except KeyboardInterrupt:
+            report_fatal("Cancelled.", lead="\n")
+            sys.exit(130)
+        except UpdateInterrupted as exc:
+            report_fatal("Stopped:", f"{exc}.", lead="\n")
+            sys.exit(143)
+        except UpdaterError as exc:
+            report_fatal("Error:", exc)
+            sys.exit(1)
+        except OSError as exc:
+            report_fatal("Filesystem or subprocess error:", exc)
+            sys.exit(1)
+        finally:
+            _shutdown_subprocesses()
