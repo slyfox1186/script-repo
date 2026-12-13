@@ -5,10 +5,59 @@ TMP=/tmp
 TEMP=/tmp
 export TMPDIR TMP TEMP
 
+chrome_user_agent() (
+    local -a fetch=()
+    case ${CHROME_UA_PLATFORM:-win} in
+        win)   platform=win; label=Windows; os='Windows NT 10.0; Win64; x64' ;;
+        linux) platform=linux; label=Linux; os='X11; Linux x86_64' ;;
+        *) echo 'CHROME_UA_PLATFORM must be win or linux.' >&2; exit 1 ;;
+    esac
+    ttl=${CHROME_UA_TTL:-21600}
+    [[ $ttl =~ ^[0-9]{1,9}$ ]] || { echo 'Invalid CHROME_UA_TTL.' >&2; exit 1; }
+    dir="/tmp/gnu-chrome-ua-$EUID"
+    mkdir -m 700 "$dir" 2>/dev/null ||
+        [[ -d $dir && -O $dir && ! -L $dir && $(stat -c %a "$dir") == 700 ]] || exit 1
+    cache="$dir/$platform"
+    major=""
+    [[ -f $cache && ! -L $cache ]] && major=$(<"$cache")
+    [[ $major =~ ^[1-9][0-9]{0,3}$ ]] || major=""
+    mtime=$(stat -c %Y "$cache" 2>/dev/null || echo 0)
+    if [[ -z $major ]] || (( EPOCHSECONDS < mtime || EPOCHSECONDS - mtime >= 10#$ttl )); then
+        fresh=false
+        seed=${USER_AGENT:-}
+        [[ -n $seed ]] || seed=$(setsid -w bash -ic "printf '%s' \"\${USER_AGENT:-}\" >&3" 3>&1 </dev/null >/dev/null 2>&1) || seed=""
+        fetch=(wget -qO- --timeout=6 --tries=1)
+        command -v curl >/dev/null && fetch=(curl -q -fsS --connect-timeout 3 --max-time 6)
+        for url in "https://versionhistory.googleapis.com/v1/chrome/platforms/$platform/channels/stable/versions?pageSize=1&order_by=version%20desc" \
+                   "https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=$label&num=1"; do
+            json=$("${fetch[@]}" ${seed:+--user-agent "$seed"} "$url" 2>/dev/null) || continue
+            [[ $json =~ \"version\"[[:space:]]*:[[:space:]]*\"([1-9][0-9]{0,3})\.[0-9]+\.[0-9]+\.[0-9]+\" ]] || continue
+            major=${BASH_REMATCH[1]}
+            tmp="$cache.$BASHPID"
+            if ! printf '%s\n' "$major" > "$tmp" || ! mv -fT "$tmp" "$cache"; then
+                rm -f -- "$tmp"
+            fi
+            fresh=true
+            break
+        done
+        [[ -n $major ]] || { echo 'Could not determine the stable Chrome version.' >&2; exit 1; }
+        [[ $fresh == true ]] || echo 'Warning: using the last cached Chrome version.' >&2
+    fi
+    printf 'Mozilla/5.0 (%s) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%s.0.0.0 Safari/537.36\n' "$os" "$major"
+)
+
+gnu_git() {
+    local agent
+    agent=$(chrome_user_agent) || return 1
+    GIT_HTTP_USER_AGENT="$agent" command git "$@"
+}
+
 gnu_curl() {
+    local agent
+    agent=$(chrome_user_agent) || return 1
     command curl -q --fail --location --show-error --retry 3 --retry-delay 2 \
         --connect-timeout 15 --max-time 600 --proto '=https' --proto-redir '=https' \
-        ${USER_AGENT:+--user-agent "$USER_AGENT"} "$@"
+        --user-agent "$agent" "$@"
 }
 
 # Purpose: build the latest stable release of the Ninja build system from source
@@ -186,6 +235,8 @@ print_usage() {
     help_example "See whether an update is available" "--check"
     help_example "Remove the installed files" "--remove"
 
+    printf '%sCHROME_UA_PLATFORM=linux%s uses Linux Chrome. %sCHROME_UA_TTL=0%s refreshes now.\n' \
+        "$YELLOW" "$NC" "$YELLOW" "$NC"
     printf '%sUse NO_COLOR to turn off terminal colors.%s\n' "$DIM" "$NC"
 }
 
@@ -288,7 +339,7 @@ list_versions() {
     local out
     out=""
     if command -v git >/dev/null; then
-        out="$(git ls-remote --tags --refs "$repo_url.git" 2>/dev/null | awk -F/ '{print $NF}')" || out=""
+        out="$(gnu_git ls-remote --tags --refs "$repo_url.git" 2>/dev/null | awk -F/ '{print $NF}')" || out=""
     fi
     if [[ -z "$out" ]] && command -v curl >/dev/null; then
         out="$(gnu_curl -fsSL --connect-timeout 15 "https://api.github.com/repos/ninja-build/ninja/tags?per_page=100" 2>/dev/null \
@@ -389,7 +440,7 @@ download_and_extract() {
         # Some proxies block GitHub archive downloads, so fall back to a shallow clone of the tag
         warn "Archive download failed, cloning the v$version tag with git instead."
         rm -f -- "$tar_file"
-        git -c advice.detachedHead=false clone --quiet --depth 1 --branch "v$version" "$repo_url.git" "$work_dir" \
+        gnu_git -c advice.detachedHead=false clone --quiet --depth 1 --branch "v$version" "$repo_url.git" "$work_dir" \
             || fail "Could not get ninja $version. Run ${0##*/} --list to see the valid versions."
     else
         fail "Failed to download $url. Run ${0##*/} --list to see the valid versions."
@@ -607,10 +658,6 @@ main() {
         uninstall_ninja
         exit 0
     fi
-    if [[ -z ${USER_AGENT:-} ]]; then
-        USER_AGENT=$(setsid -w bash -ic "printf '%s' \"\${USER_AGENT:-}\" >&3" 3>&1 </dev/null >/dev/null 2>&1)
-    fi
-
     case "$action" in
         list)
             log "Stable releases of ninja:"
