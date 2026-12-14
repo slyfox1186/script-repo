@@ -833,6 +833,7 @@ greps() {
         echo
         echo "${cyan}INTERACTIVE RESULTS${reset}"
         echo "  Esc, q, Ctrl+C                    Exit and stop the search"
+        echo "  Left mouse button                 Drag the scrollbar or click its track"
         echo "  Mouse wheel                       Scroll three rows per step"
         echo "  Arrows or j / k                   Scroll down or up one row"
         echo "  Home / End                        Jump to the first or last page"

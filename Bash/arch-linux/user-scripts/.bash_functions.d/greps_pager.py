@@ -12,8 +12,7 @@ from collections.abc import Iterator
 from typing import BinaryIO
 
 SGR = re.compile(r"(\x1b\[[0-9;]*m)")
-WHEEL_UP = curses.BUTTON4_PRESSED
-WHEEL_DOWN = curses.BUTTON5_PRESSED
+PRESS, RELEASE, DRAG, WHEEL_UP, WHEEL_DOWN = 0, 3, 32, 64, 65
 
 
 def wrap(line: str, width: int) -> Iterator[str]:
@@ -52,7 +51,7 @@ def wrap(line: str, width: int) -> Iterator[str]:
     yield "".join(row)
 
 
-def draw(screen, rows: list[str], top: int, colors: dict[str, int]) -> None:
+def draw(screen, rows: list[str], top: int, colors: dict[str, int]) -> range:
     height, width = screen.getmaxyx()
     height -= 1
     screen.erase()
@@ -65,15 +64,18 @@ def draw(screen, rows: list[str], top: int, colors: dict[str, int]) -> None:
             elif part and not SGR.fullmatch(part):
                 screen.addstr(part, attr)
 
+    thumb = range(0)
     hint = "Esc/q/Ctrl+C exit"
     if len(rows) > height:
-        thumb = max(1, height * height // len(rows))
-        start = round(top * (height - thumb) / (len(rows) - height))
+        length = max(1, height * height // len(rows))
+        start = round(top * (height - length) / (len(rows) - height))
+        thumb = range(start, start + length)
         for y in range(height):
-            screen.addstr(y, width - 1, "█" if start <= y < start + thumb else "│")
-        hint += "   Wheel or j/k scroll   Space/b page"
+            screen.addstr(y, width - 1, "█" if y in thumb else "│")
+        hint += "   Drag bar   Wheel or j/k scroll   Space/b page"
     screen.addnstr(height, 0, hint, width - 1, curses.A_REVERSE)
     screen.refresh()
+    return thumb
 
 
 def read_key(screen) -> int:
@@ -95,10 +97,49 @@ def read_key(screen) -> int:
     }.get(code, -1)
 
 
+def mouse_event(screen, sgr: bool) -> tuple[int, int, int] | None:
+    """Read one report after KEY_MOUSE. getmouse can merge a fast press into motion."""
+    screen.timeout(60)
+    if not sgr:
+        # Legacy X10 reports encode the button and one-based coordinates as bytes.
+        button, x, y = (screen.getch() - 32 for _ in range(3))
+        if min(button, x, y) < 0:
+            return None
+    else:
+        report = bytearray()
+        while len(report) < 24:
+            key = screen.getch()
+            if key in (ord("M"), ord("m")):
+                break
+            if not (48 <= key <= 57 or key == ord(";")):
+                return None
+            report.append(key)
+        else:
+            return None
+        fields = report.split(b";")
+        if len(fields) != 3 or not all(fields):
+            return None
+        button, x, y = map(int, fields)
+        if key == ord("m"):
+            button = RELEASE
+    return button, x - 1, y - 1
+
+
 def view(screen, stream: BinaryIO, pending: bytes) -> None:
     curses.curs_set(0)
     curses.set_escdelay(60)
-    curses.mousemask(WHEEL_UP | WHEEL_DOWN)
+    # Request button-held motion and match the prefix recognized by terminfo.
+    sgr = curses.tigetstr("kmous") == b"\x1b[<"
+    modes = "1002;1006" if sgr else "1002"
+    try:
+        print(f"\x1b[?{modes}h", end="", flush=True)
+        show_results(screen, stream, pending, sgr)
+    finally:
+        print(f"\x1b[?{modes}l", end="", flush=True)
+
+
+def show_results(screen, stream: BinaryIO, pending: bytes, sgr: bool) -> None:
+    grab = None
     colors = {"\x1b[m": 0}
     if curses.has_colors():
         curses.use_default_colors()
@@ -138,6 +179,7 @@ def view(screen, stream: BinaryIO, pending: bytes) -> None:
         if height < 1 or width < 8:
             return
         if size != (height, width):
+            grab = None
             rows.clear()
             processed = 0
             size = height, width
@@ -156,7 +198,7 @@ def view(screen, stream: BinaryIO, pending: bytes) -> None:
 
         limit = max(0, len(rows) - height)
         top = min(limit, max(0, top))
-        draw(screen, rows, top, colors)
+        thumb = draw(screen, rows, top, colors)
         if done:
             screen.timeout(-1)
         else:
@@ -165,11 +207,23 @@ def view(screen, stream: BinaryIO, pending: bytes) -> None:
         if key in (27, ord("q")):
             return
         if key == curses.KEY_MOUSE:
-            state = curses.getmouse()[-1]
-            if state & WHEEL_UP:
+            event = mouse_event(screen, sgr)
+            if event is None:
+                continue
+            button, x, y = event
+            if button == WHEEL_UP:
                 top -= 3
-            elif state & WHEEL_DOWN:
+            elif button == WHEEL_DOWN:
                 top += 3
+            elif button == RELEASE:
+                grab = None
+            elif thumb and len(thumb) < height and button in (PRESS, DRAG):
+                if button == PRESS:
+                    grab = None
+                    if x == width - 1 and 0 <= y < height:
+                        grab = y - thumb.start if y in thumb else len(thumb) // 2
+                if grab is not None and y - grab != thumb.start:
+                    top = round((y - grab) * limit / (height - len(thumb)))
         elif key in (curses.KEY_DOWN, ord("j")):
             top += 1
         elif key in (curses.KEY_UP, ord("k")):
