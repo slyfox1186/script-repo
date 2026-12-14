@@ -613,6 +613,7 @@ deepseek() {
                 fi
                 cat <<EOF
 ${heading}DEEPSEEK V4.1 FLASH${reset} (OpenRouter)
+
   ${heading}Usage${reset}  ${command}deepseek${reset} [OPTIONS] "QUESTION"
          ${command}deepseek${reset} [OPTIONS] ${command}-q${reset} ${value}TEXT${reset}
 
