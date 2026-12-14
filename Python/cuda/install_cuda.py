@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-CUDA Auto-Installer for Ubuntu
+CUDA Auto-Installer for Ubuntu and Debian, including under WSL
 Installs the newest CUDA toolkit from NVIDIA's network apt repository **if not already installed**,
 following https://docs.nvidia.com/cuda/cuda-installation-guide-linux/ (network repository method).
-Supports the Ubuntu releases and architectures NVIDIA publishes repositories for.
+Supports the Ubuntu and Debian releases and architectures NVIDIA publishes repositories for. WSL uses
+the same repositories: NVIDIA's separate wsl-ubuntu repository is deprecated and stops at CUDA 13.3.
 """
 
 import argparse
@@ -111,25 +112,26 @@ def simulate_purge(packages: Sequence[str]) -> tuple[set[str], list[str]]:
 
 
 class CudaInstaller:
-    def __init__(self, force=False, keep_old=False):
+    def __init__(self, force=False, keep_old=False, full=False):
         self.force = force
+        self.full = full
         self.keep_old = keep_old
         self.session = requests.Session()
         self.packages_content = None
-        self.ubuntu_version = None  # e.g. "24.04"
-        self.ubuntu_tag = None      # e.g. "ubuntu2404"
-        self.repo_url = None        # set after OS detection
+        self.repo_tag = None  # e.g. "ubuntu2404" or "debian12"
+        self.repo_url = None  # set after OS detection
 
     def check_os(self):
-        """Detect the Ubuntu release and architecture and select the matching NVIDIA repository."""
+        """Detect the distribution, release and architecture and select the matching NVIDIA repository."""
         try:
             os_release = platform.freedesktop_os_release()
         except OSError as e:
             print(f"Cannot verify OS: {e}")
             return False
 
-        if os_release['ID'] != 'ubuntu' or 'VERSION_ID' not in os_release:
-            print("This script is designed for Ubuntu only.")
+        distro = os_release['ID']
+        if distro not in ('ubuntu', 'debian') or 'VERSION_ID' not in os_release:
+            print("This script supports Ubuntu and Debian releases only.")
             return False
 
         arch = subprocess.run(["dpkg", "--print-architecture"],
@@ -138,10 +140,10 @@ class CudaInstaller:
             print(f"Unsupported architecture: {arch}")
             return False
 
-        self.ubuntu_version = os_release['VERSION_ID']
-        self.ubuntu_tag = "ubuntu" + self.ubuntu_version.replace(".", "")
-        self.repo_url = f"{REPO_BASE_URL}/{self.ubuntu_tag}/{REPO_ARCHES[arch]}"
-        print(f"Detected Ubuntu {self.ubuntu_version} ({self.ubuntu_tag}, {arch})")
+        version = os_release['VERSION_ID']
+        self.repo_tag = distro + version.replace(".", "")
+        self.repo_url = f"{REPO_BASE_URL}/{self.repo_tag}/{REPO_ARCHES[arch]}"
+        print(f"Detected {distro.capitalize()} {version} ({self.repo_tag}, {arch})")
         return True
 
     def check_sudo(self):
@@ -225,7 +227,7 @@ class CudaInstaller:
 
     def install_keyring(self):
         """Install NVIDIA's cuda-keyring package: the repository's signing key, apt source and pin file."""
-        if dpkg_status("cuda-keyring") and not self.force:
+        if self.keyring_configured() and not self.force:
             print("\ncuda-keyring is already installed; repository is configured.")
         else:
             with tempfile.TemporaryDirectory() as tmp:
@@ -234,23 +236,32 @@ class CudaInstaller:
                 self.run_command(["sudo", "dpkg", "-i", str(deb_path)], "Installing cuda-keyring")
         self.remove_legacy_source()
 
+    def keyring_sources(self) -> list[Path]:
+        """Existing apt source files owned by the installed cuda-keyring package."""
+        listed = subprocess.run(["dpkg-query", "-L", "cuda-keyring"],
+                                capture_output=True, text=True, check=False).stdout.split()
+        return [path for path in map(Path, listed)
+                if path.parent == Path("/etc/apt/sources.list.d") and path.is_file()]
+
+    def keyring_configured(self) -> bool:
+        """Whether cuda-keyring is installed for this repository; each repository ships its own build."""
+        return bool(dpkg_status("cuda-keyring")) and any(
+            self.repo_url in path.read_text() for path in self.keyring_sources())
+
     def remove_legacy_source(self):
         """Remove the apt source earlier versions of this script wrote, which duplicates cuda-keyring's.
 
         Only an unmodified copy is removed, and only while cuda-keyring's own
         sources file exists, so the repository never ends up unconfigured.
         """
-        legacy = Path(f"/etc/apt/sources.list.d/cuda-{self.ubuntu_tag}.list")
+        legacy = Path(f"/etc/apt/sources.list.d/cuda-{self.repo_tag}.list")
         written = f"deb [signed-by=/usr/share/keyrings/cuda-archive-keyring.gpg] {self.repo_url} /"
         try:
             if legacy.read_text().strip() != written:
                 return
         except FileNotFoundError:
             return
-        keyring_files = subprocess.run(["dpkg-query", "-L", "cuda-keyring"],
-                                       capture_output=True, text=True, check=False).stdout.split()
-        if not any(path.startswith("/etc/apt/sources.list.d/") and Path(path).is_file()
-                   for path in keyring_files):
+        if not self.keyring_sources():
             return
         self.run_command(["sudo", "rm", "--", str(legacy)],
                          f"Removing {legacy}, which duplicates cuda-keyring's apt source")
@@ -276,7 +287,7 @@ class CudaInstaller:
                 raise RuntimeError("purging outdated CUDA packages would also remove "
                                    f"{', '.join(sorted(unexpected))}; nothing was removed")
             targets.update(p for p in unneeded if NSIGHT_TOOL_RE.fullmatch(p))
-            self.run_command(["sudo", "apt-get", "-y", "remove", "--purge", *sorted(targets)],
+            self.run_command(["sudo", "apt", "-y", "remove", "--purge", *sorted(targets)],
                              f"Purging {len(targets)} outdated CUDA packages")
         else:
             print("\nNo outdated CUDA packages are installed.")
@@ -326,7 +337,7 @@ class CudaInstaller:
 
     def install_cuda(self):
         """Main installation process using the network repository method."""
-        print("CUDA Auto-Installer for Ubuntu")
+        print("CUDA Auto-Installer")
         print("=" * 50)
 
         # Pre-installation checks
@@ -349,7 +360,11 @@ class CudaInstaller:
             package, latest = self.get_latest_toolkit()
             print(f"Latest CUDA toolkit version: {format_version(latest)}")
 
-            if installed and installed >= latest and not self.force:
+            if self.full:
+                package = "cuda"
+            missing_full = self.full and not dpkg_status("cuda")
+
+            if installed and installed >= latest and not self.force and not missing_full:
                 state = "already installed" if installed == latest else "older than the installed version"
                 print(f"\nCUDA {format_version(latest)} is {state}. Nothing to do.")
                 print("Use --force to reinstall.")
@@ -364,8 +379,8 @@ class CudaInstaller:
                      f"purge CUDA older than {format_version(latest[:2])} and local-installer repositories"))
 
             self.install_keyring()
-            self.run_command(["sudo", "apt-get", "update"], "Updating package list")
-            install = ["sudo", "apt-get", "-y", "install"]
+            self.run_command(["sudo", "apt", "update"], "Updating package list")
+            install = ["sudo", "apt", "-y", "install"]
             if self.force:
                 install.append("--reinstall")
             self.run_command([*install, package], f"Installing {package}")
@@ -559,6 +574,7 @@ class HelpParser(argparse.ArgumentParser):
 # (what it does, arguments after the program name)
 HELP_EXAMPLES = [
     ("Install the newest CUDA toolkit unless it is already installed", ""),
+    ("Install the complete cuda package, not only the toolkit", "--full"),
     ("Reinstall it even if it is already up to date", "--force"),
     ("Install the newest toolkit but keep older CUDA versions alongside it", "--keep-old"),
 ]
@@ -568,7 +584,7 @@ def main():
     parser = HelpParser(
         title="CUDA Auto-Installer",
         description=(
-            "Detect your Ubuntu version, find the newest CUDA toolkit release (e.g. 13.4.2) "
+            "Detect your Ubuntu or Debian release (WSL included), find the newest CUDA toolkit release (e.g. 13.4.2) "
             "in NVIDIA's apt repository, and install it unless it is already installed. "
             "After a successful install it purges older CUDA toolkits and local-installer "
             "repositories. Run 'sudo -v' first: the script needs cached sudo access."
@@ -576,16 +592,18 @@ def main():
         examples=HELP_EXAMPLES,
     )
     options = parser.add_argument_group("Options")
-    options.add_argument("--force", action="store_true",
+    options.add_argument("-f", "--force", action="store_true",
                          help="Reinstall cuda-keyring and the toolkit package even if the "
                               "newest version is already installed")
+    options.add_argument("--full", action="store_true",
+                         help="Install NVIDIA's complete cuda package instead of only the toolkit")
     options.add_argument("--keep-old", action="store_true",
                          help="After installing, keep older CUDA toolkits and local-installer "
                               "repositories instead of purging them")
     options.add_argument("-h", "--help", action="help", help="Show this help and exit")
     args = parser.parse_args()
 
-    installer = CudaInstaller(force=args.force, keep_old=args.keep_old)
+    installer = CudaInstaller(force=args.force, keep_old=args.keep_old, full=args.full)
     try:
         succeeded = installer.install_cuda()
     except KeyboardInterrupt:

@@ -2,6 +2,12 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-14 Merged `update_cuda.py` into `install_cuda.py`
+
+- `Python/cuda/install_cuda.py` now supports Debian as well as Ubuntu, adds `--full` to install NVIDIA's complete `cuda` package, and accepts `-f` for `--force`. `Python/cuda/update_cuda.py` is deleted.
+- `cuda-keyring` is reinstalled when the installed copy points at a different NVIDIA repository, such as after a distribution upgrade or a move off `wsl-ubuntu`.
+- WSL uses the regular Ubuntu or Debian repository. NVIDIA's `wsl-ubuntu` repository is deprecated and stops at CUDA 13.3, so the WSL option in `update_cuda.py` requested a file that does not exist.
+
 ## 2026-12-13 `build-curl.sh` 2.0
 
 - Rewrote `Bash/installer-scripts/github-projects/build-curl.sh` (1.5 to 2.0). It now runs on the
