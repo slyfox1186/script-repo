@@ -811,8 +811,8 @@ greps() {
     # --------------------------------------------------------------------------
 
     local added arg case_sensitive fast glob has_inline item match_mode option output_mode pattern
-    local search_dir show_help suffix value color
-    local -a grep_args=() fast_dirs=() items=() positional=() exclude_dirs=()
+    local search_dir show_help suffix value color min_depth max_depth
+    local -a depth_args=() grep_args=() fast_dirs=() items=() positional=() exclude_dirs=()
     added=0
     case_sensitive=0
     fast=0
@@ -822,11 +822,14 @@ greps() {
     pattern=''
     search_dir="$(pwd)" || return 2
     show_help=0
+    min_depth=0
+    max_depth=''
 
     # Options that take a value, space-delimited with padding for lookups.
     local value_options
     value_options=' -C --context -A --after -B --before -m --max-count -t --type'
-    value_options+=' -d --directory -I --include -X --exclude -D --exclude-dir '
+    value_options+=' -d --directory -I --include -X --exclude -D --exclude-dir'
+    value_options+=' --min-depth --max-depth '
     value_options=${value_options//$'\n'/ }
 
     (( $# == 0 )) && show_help=1
@@ -915,13 +918,15 @@ greps() {
             # Options requiring a nonnegative integer
             # ------------------------------------------------------------------
 
-            -C|--context|-A|--after|-B|--before|-m|--max-count)
+            -C|--context|-A|--after|-B|--before|-m|--max-count|--min-depth|--max-depth)
                 if [[ ! $value =~ ^[0-9]+$ ]]; then
                     printf '%s %s requires a nonnegative integer.\n' "$err" "$option" >&2
                     return 2
                 fi
 
                 case $option in
+                    --min-depth)    min_depth=$value ;;
+                    --max-depth)    max_depth=$value ;;
                     -C|--context)   grep_args+=("--context=$value") ;;
                     -A|--after)     grep_args+=("--after-context=$value") ;;
                     -B|--before)    grep_args+=("--before-context=$value") ;;
@@ -1024,6 +1029,12 @@ greps() {
         echo "  -F, --fast                        Skip VCS, dependency, cache, and build directories"
         echo "  --                                End option processing"
         echo
+        echo "${cyan}RECURSION DEPTH${reset}"
+        echo "  --min-depth N                     First directory level to search"
+        echo "  --max-depth N                     Last directory level to search"
+        echo "  The starting directory is level 0. Both limits are inclusive."
+        echo "  By default, all levels are searched."
+        echo
         echo "${cyan}PATTERN MATCHING${reset}"
         echo "  -s, --case-sensitive              Enable case-sensitive matching"
         echo "  -w, --word                        Match whole words only"
@@ -1053,6 +1064,10 @@ greps() {
         echo "${cyan}EXAMPLES${reset}"
         echo "  ${green}greps \"timeout\"${reset}"
         echo "      Search all text files recursively"
+        echo "  ${green}greps --max-depth 0 \"timeout\"${reset}"
+        echo "      Search only files in the starting directory"
+        echo "  ${green}greps --min-depth 1 --max-depth 3 \"timeout\"${reset}"
+        echo "      Search one to three directories below the starting directory"
         echo "  ${green}greps -F -t py \"import\"${reset}"
         echo "      Search Python source files, skipping dependencies"
         echo "  ${green}greps -t py,sh,txt -D logs,tmp \"TODO\"${reset}"
@@ -1158,7 +1173,6 @@ greps() {
     # --------------------------------------------------------------------------
 
     grep_args+=(
-        --recursive
         --binary-files=without-match
         --devices=skip
         --line-number
@@ -1176,14 +1190,20 @@ greps() {
     grep_args+=(--regexp="$pattern" -- "$search_dir")
     color=auto
     [[ -v NO_COLOR ]] && color=never
-    if [[ ! -t 1 || ! -t 0 || $output_mode == --quiet || ${TERM:-dumb} == dumb ]]; then
+    if [[ $min_depth =~ ^0+$ && -z $max_depth ]]; then
+        grep_args=(--recursive "${grep_args[@]}")
+    else
+        depth_args=(--depth "$min_depth" "$max_depth")
+    fi
+    if [[ -t 1 && -t 0 && $output_mode != --quiet && ${TERM:-dumb} != dumb ]]; then
+        [[ $color == auto ]] && color=always
+    elif (( ${#depth_args[@]} == 0 )); then
         command grep --color="$color" "${grep_args[@]}"
         return
     fi
 
-    [[ $color == auto ]] && color=always
     "$HOME/miniconda3/bin/python" -I "$HOME/.bash_functions.d/greps_pager.py" \
-        --color="$color" "${grep_args[@]}"
+        "${depth_args[@]}" --color="$color" "${grep_args[@]}"
 }
 
 

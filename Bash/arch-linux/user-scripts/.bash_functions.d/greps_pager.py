@@ -9,7 +9,9 @@ import subprocess
 import sys
 import unicodedata
 from collections.abc import Iterator
-from typing import BinaryIO
+from contextlib import closing
+from fnmatch import fnmatchcase
+from itertools import batched
 
 SGR = re.compile(r"(\x1b\[[0-9;]*m)")
 PRESS, RELEASE, DRAG, WHEEL_UP, WHEEL_DOWN = 0, 3, 32, 64, 65
@@ -125,7 +127,7 @@ def mouse_event(screen, sgr: bool) -> tuple[int, int, int] | None:
     return button, x - 1, y - 1
 
 
-def view(screen, stream: BinaryIO, pending: bytes) -> None:
+def view(screen, stream: Iterator[bytes | int], pending: bytes) -> int:
     curses.curs_set(0)
     curses.set_escdelay(60)
     # Request button-held motion and match the prefix recognized by terminfo.
@@ -133,12 +135,14 @@ def view(screen, stream: BinaryIO, pending: bytes) -> None:
     modes = "1002;1006" if sgr else "1002"
     try:
         print(f"\x1b[?{modes}h", end="", flush=True)
-        show_results(screen, stream, pending, sgr)
+        return show_results(screen, stream, pending, sgr)
     finally:
         print(f"\x1b[?{modes}l", end="", flush=True)
 
 
-def show_results(screen, stream: BinaryIO, pending: bytes, sgr: bool) -> None:
+def show_results(
+    screen, stream: Iterator[bytes | int], pending: bytes, sgr: bool
+) -> int:
     grab = None
     colors = {"\x1b[m": 0}
     if curses.has_colors():
@@ -152,12 +156,14 @@ def show_results(screen, stream: BinaryIO, pending: bytes, sgr: bool) -> None:
     rows: list[str] = []
     top = processed = 0
     size = None
-    done = False
+    status = None
     while True:
-        if not done and select.select([stream], [], [], 0)[0]:
-            data = os.read(stream.fileno(), 65536)
-            done = not data
+        data = None if status is not None else next(stream)
+        if isinstance(data, int):
+            status = data
+        elif data:
             pending += data
+        done = status is not None
         if pending and (done or b"\n" in pending):
             batch = pending.split(b"\n")
             pending = batch.pop()
@@ -177,7 +183,7 @@ def show_results(screen, stream: BinaryIO, pending: bytes, sgr: bool) -> None:
         height, width = screen.getmaxyx()
         height -= 1
         if height < 1 or width < 8:
-            return
+            return status or 0
         if size != (height, width):
             grab = None
             rows.clear()
@@ -202,10 +208,10 @@ def show_results(screen, stream: BinaryIO, pending: bytes, sgr: bool) -> None:
         if done:
             screen.timeout(-1)
         else:
-            screen.timeout(0 if select.select([stream], [], [], 0)[0] else 50)
+            screen.timeout(0 if data else 50)
         key = read_key(screen)
         if key in (27, ord("q")):
-            return
+            return status or 0
         if key == curses.KEY_MOUSE:
             event = mouse_event(screen, sgr)
             if event is None:
@@ -238,30 +244,120 @@ def show_results(screen, stream: BinaryIO, pending: bytes, sgr: bool) -> None:
             top = limit
 
 
-def main() -> int:
-    args = ["grep", "--line-buffered", *sys.argv[1:]]
-    with subprocess.Popen(
-        args, stdout=subprocess.PIPE, env={**os.environ, "GREP_COLORS": "ne"}
-    ) as search:
-        assert search.stdout is not None
-        try:
-            first = os.read(search.stdout.fileno(), 65536)
-            if not first:
-                return search.wait()
-            curses.wrapper(view, search.stdout, first)
-        finally:
-            if search.poll() is None:
-                search.terminate()
+def files(
+    root: str, minimum: int, maximum: int | None, excluded: list[str]
+) -> Iterator[str]:
+    def fail(error: OSError) -> None:
+        raise error
+
+    base = root.rstrip(os.sep).count(os.sep)
+    for directory, dirs, names in os.walk(root, onerror=fail):
+        depth = directory.rstrip(os.sep).count(os.sep) - base
+        if maximum is not None and depth >= maximum:
+            dirs.clear()
+        elif excluded:
+            dirs[:] = [
+                d
+                for d in dirs
+                if not any(fnmatchcase(d, pattern) for pattern in excluded)
+            ]
+        if depth >= minimum:
+            for name in names:
+                path = os.path.join(directory, name)
+                if not os.path.islink(path):
+                    yield path
+
+
+def commands(args: list[str], minimum: int, maximum: int | None) -> Iterator[list[str]]:
+    if not minimum and maximum is None:
+        yield ["grep", *args]
+        return
+
+    options, root = args[:-1], args[-1]
+    excluded = [
+        arg.removeprefix("--exclude-dir=")
+        for arg in options
+        if arg.startswith("--exclude-dir=")
+    ]
+    # Keep command lines bounded even with long absolute filenames.
+    found = False
+    for batch in batched(files(root, minimum, maximum, excluded), 128):
+        found = True
+        yield ["grep", *options, *batch]
+    if not found:
+        # Still validate the regular expression when the selected range is empty.
+        yield ["grep", *options, os.devnull]
+
+
+def results(
+    args: list[str], minimum: int, maximum: int | None, page: bool
+) -> Iterator[bytes | int]:
+    """Stream output followed by the combined grep status. Empty bytes mean idle."""
+    status = 1
+    started = False
+    if page:
+        args = ["--line-buffered", *args]
+    for command in commands(args, minimum, maximum):
+        with subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE if page else None,
+            env={**os.environ, "GREP_COLORS": "ne"},
+        ) as search:
             try:
-                status = search.wait(timeout=1)
-            except subprocess.TimeoutExpired:
-                search.kill()
-                status = search.wait()
-    if status == -signal.SIGINT:
-        return 130
-    if status in (-signal.SIGTERM, -signal.SIGKILL):
-        return 0
-    return status
+                if search.stdout:
+                    while True:
+                        if started and not select.select([search.stdout], [], [], 0)[0]:
+                            yield b""
+                            continue
+                        data = os.read(search.stdout.fileno(), 65536)
+                        if not data:
+                            break
+                        started = True
+                        yield data
+                code = search.wait()
+            finally:
+                if search.poll() is None:
+                    search.terminate()
+                    try:
+                        search.wait(timeout=1)
+                    except subprocess.TimeoutExpired:
+                        search.kill()
+                        search.wait()
+        if code not in (0, 1):
+            yield 130 if code == -signal.SIGINT else 2
+            return
+        if code == 0:
+            status = 0
+            if "--quiet" in args:
+                break
+    yield status
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    minimum, maximum = 0, None
+    if args[0] == "--depth":
+        _, lower, upper, *args = args
+        try:
+            minimum = int(lower)
+            maximum = int(upper) if upper else None
+        except ValueError:
+            print("Error: invalid recursion depth.", file=sys.stderr)
+            return 2
+        if maximum is not None and minimum > maximum:
+            print("Error: --min-depth cannot exceed --max-depth.", file=sys.stderr)
+            return 2
+    page = (
+        sys.stdin.isatty()
+        and sys.stdout.isatty()
+        and os.environ.get("TERM") not in (None, "", "dumb")
+        and "--quiet" not in args
+    )
+    with closing(results(args, minimum, maximum, page)) as stream:
+        first = next(stream)
+        if isinstance(first, int):
+            return first
+        return curses.wrapper(view, stream, first)
 
 
 if __name__ == "__main__":
@@ -269,3 +365,6 @@ if __name__ == "__main__":
         sys.exit(main())
     except KeyboardInterrupt:
         sys.exit(130)
+    except OSError as error:
+        print(f"greps: {error}", file=sys.stderr)
+        sys.exit(2)
