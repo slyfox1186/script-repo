@@ -597,7 +597,7 @@ find_any() {
 }
 
 # Text search with optional recursion, filters and context.
-greps() {
+greps() (
     # --------------------------------------------------------------------------
     # Terminal colors (help and error messages only; grep colors its own output)
     # --------------------------------------------------------------------------
@@ -633,8 +633,9 @@ greps() {
     # --------------------------------------------------------------------------
 
     local arg glob item option search_dir suffix value added case_sensitive fast has_inline
-    local show_help match_mode output_mode pattern color min_depth max_depth recursive
+    local show_help match_mode output_mode pattern color min_depth max_depth recursive full_path
     local -a depth_args=() grep_args=() fast_dirs=() items=() positional=() exclude_dirs=()
+    local -a include_dirs=()
     match_mode=''
     output_mode=''
     pattern=''
@@ -645,13 +646,14 @@ greps() {
     search_dir="$(pwd)"
     show_help=0
     recursive=0
+    full_path=0
     min_depth=0
     max_depth=''
     
     # Options that take a value, space-delimited with padding for lookups.
     local value_options
     value_options=' -C --context -A --after -B --before -m --max-count -t --type'
-    value_options+=' -d --directory -I --include -X --exclude -D --exclude-dir'
+    value_options+=' -d --directory -I --include -X --exclude -D --exclude-dir --include-dir'
     value_options+=' --min-depth --max-depth '
     value_options=${value_options//$'\n'/ }
 
@@ -701,6 +703,8 @@ greps() {
             -F|--fast) fast=1 ;;
 
             -d|--directory) search_dir=$value ;;
+
+            -f|--full-path) full_path=1 ;;
 
             # Pattern matching
             # ------------------------------------------------------------------
@@ -762,7 +766,7 @@ greps() {
             # File filtering (each accepts a comma-separated list)
             # ------------------------------------------------------------------
 
-            -t|--type|-I|--include|-X|--exclude|-D|--exclude-dir)
+            -t|--type|-I|--include|-X|--exclude|-D|--exclude-dir|--include-dir)
                 IFS=, read -r -a items <<< "$value"
                 added=0
 
@@ -781,6 +785,7 @@ greps() {
                             ;;
                         -I|--include)     grep_args+=("--include=$item") ;;
                         -X|--exclude)     grep_args+=("--exclude=$item") ;;
+                        --include-dir)    include_dirs+=("--include-dir=$item") ;;
                         -D|--exclude-dir) exclude_dirs+=("$item") ;;
                     esac
 
@@ -834,7 +839,7 @@ greps() {
         echo
         echo "${cyan}DESCRIPTION${reset}"
         echo "  By default, searches the starting directory only, including hidden files."
-        echo "  Shows absolute paths, line numbers and highlighted matches."
+        echo "  Paths are relative to the search directory, including when using -d."
         echo "  Matches literal text without regard to case unless specified."
         echo "  Skips binary files, devices, FIFOs, sockets, and nested symlinks."
         echo "  Value options also accept --option=value."
@@ -851,6 +856,7 @@ greps() {
         echo "${cyan}GENERAL OPTIONS${reset}"
         echo "  -h, --help                        Display this help menu"
         echo "  -d, --directory DIR               Search a specific directory"
+        echo "  -f, --full-path                   Show absolute paths with each match"
         echo "  -r, --recursive                   Search all levels unless a depth limit is set"
         echo "  -F, --fast                        Skip VCS, dependency, cache, and build directories"
         echo "  --                                End option processing"
@@ -885,13 +891,17 @@ greps() {
         echo "  -t, --type EXT[,EXT...]           Search these extensions (py,sh,txt)"
         echo "  -I, --include GLOB[,GLOB...]      Include matching filenames ('*.conf,*.ini')"
         echo "  -X, --exclude GLOB[,GLOB...]      Exclude matching filenames ('*.bak,*.old')"
+        echo "  --include-dir GLOB[,GLOB...]      Search matching subtrees (src,tests)"
         echo "  -D, --exclude-dir GLOB[,GLOB...]  Exclude matching directories (logs,tmp)"
+        echo "  Use -r or a positive depth for subfolders. Exclusions take priority."
         echo
         echo "${cyan}EXAMPLES${reset}"
         echo "  ${green}greps \"timeout\"${reset}"
         echo "      Search only the current directory"
         echo "  ${green}greps -r \"timeout\"${reset}"
         echo "      Search the current directory and all subdirectories"
+        echo "  ${green}greps -r -f --include-dir src,tests -D cache \"timeout\"${reset}"
+        echo "      Show full paths under src and tests, skipping cache folders"
         echo "  ${green}greps --min-depth 1 --max-depth 3 \"timeout\"${reset}"
         echo "      Search one to three directories below the starting directory"
         echo "  ${green}greps -r -F -t py \"import\"${reset}"
@@ -949,7 +959,10 @@ greps() {
         return 2
     fi
 
-    search_dir=$(CDPATH='' cd -- "$search_dir" && pwd) || return 2
+    # Stay inside this function subshell so grep can emit relative paths directly.
+    [[ $search_dir == /* ]] || search_dir="./$search_dir"
+    CDPATH='' builtin cd -- "$search_dir" || return 2
+    search_dir=$PWD
 
     # --------------------------------------------------------------------------
     # Directory exclusions
@@ -1011,16 +1024,24 @@ greps() {
     # Execute search
     # --------------------------------------------------------------------------
 
-    grep_args+=(--regexp="$pattern" -- "$search_dir")
+    grep_args+=(--regexp="$pattern" --)
     color=auto
     [[ -v NO_COLOR ]] && color=never
     if (( ! recursive )) && [[ $min_depth =~ ^0+$ ]]; then
         max_depth=${max_depth:-0}
     fi
-    if [[ $min_depth =~ ^0+$ && -z $max_depth ]]; then
+    if (( ${#include_dirs[@]} )) && [[ $max_depth =~ ^0+$ ]]; then
+        printf '%s --include-dir requires -r or a positive depth limit.\n' "$err" >&2
+        return 2
+    fi
+    if [[ $min_depth =~ ^0+$ && -z $max_depth ]] && (( ${#include_dirs[@]} == 0 )); then
         grep_args=(--recursive "${grep_args[@]}")
+        # With no explicit root, GNU grep omits the leading ./ on recursive matches.
+        (( full_path )) && grep_args+=("$search_dir")
     else
         depth_args=(--depth "$min_depth" "$max_depth")
+        (( full_path )) || search_dir=.
+        grep_args=("${include_dirs[@]}" "${grep_args[@]}" "$search_dir")
     fi
     if [[ -t 1 && -t 0 && $output_mode != --quiet && ${TERM:-dumb} != dumb ]]; then
         [[ $color == auto ]] && color=always
@@ -1031,7 +1052,7 @@ greps() {
 
     "$HOME/miniconda3/bin/python" -I "$HOME/.bash_functions.d/greps_pager.py" \
         "${depth_args[@]}" --color="$color" "${grep_args[@]}"
-}
+)
 
 
 # ==============================================================================

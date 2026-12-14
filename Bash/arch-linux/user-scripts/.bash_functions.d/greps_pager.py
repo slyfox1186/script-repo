@@ -245,14 +245,19 @@ def show_results(
 
 
 def files(
-    root: str, minimum: int, maximum: int | None, excluded: list[str]
+    root: str,
+    minimum: int,
+    maximum: int | None,
+    included: list[str],
+    excluded: list[str],
 ) -> Iterator[str]:
     def fail(error: OSError) -> None:
         raise error
 
-    base = root.rstrip(os.sep).count(os.sep)
     for directory, dirs, names in os.walk(root, onerror=fail):
-        depth = directory.rstrip(os.sep).count(os.sep) - base
+        relative = directory.removeprefix(root).lstrip(os.sep)
+        parts = relative.split(os.sep) if relative else []
+        depth = len(parts)
         if maximum is not None and depth >= maximum:
             dirs.clear()
         elif excluded:
@@ -261,19 +266,33 @@ def files(
                 for d in dirs
                 if not any(fnmatchcase(d, pattern) for pattern in excluded)
             ]
-        if depth >= minimum:
-            for name in names:
-                path = os.path.join(directory, name)
-                if not os.path.islink(path):
-                    yield path
+        # Keep walking unmatched ancestors so a nested folder can still qualify.
+        if depth < minimum or (
+            included
+            and not any(
+                fnmatchcase(part, pattern) for part in parts for pattern in included
+            )
+        ):
+            continue
+        for name in names:
+            path = os.path.join(directory, name)
+            if not os.path.islink(path):
+                # GNU grep treats a bare "-" as standard input, even after --.
+                yield path if path == "./-" else path.removeprefix("./")
 
 
 def commands(args: list[str], minimum: int, maximum: int | None) -> Iterator[list[str]]:
-    if not minimum and maximum is None:
+    if "--recursive" in args:
         yield ["grep", *args]
         return
 
-    options, root = args[:-1], args[-1]
+    root = args[-1]
+    included = [
+        arg.removeprefix("--include-dir=")
+        for arg in args[:-1]
+        if arg.startswith("--include-dir=")
+    ]
+    options = [arg for arg in args[:-1] if not arg.startswith("--include-dir=")]
     excluded = [
         arg.removeprefix("--exclude-dir=")
         for arg in options
@@ -281,7 +300,7 @@ def commands(args: list[str], minimum: int, maximum: int | None) -> Iterator[lis
     ]
     # Keep command lines bounded even with long absolute filenames.
     found = False
-    for batch in batched(files(root, minimum, maximum, excluded), 128):
+    for batch in batched(files(root, minimum, maximum, included, excluded), 128):
         found = True
         yield ["grep", *options, *batch]
     if not found:
