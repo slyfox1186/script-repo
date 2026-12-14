@@ -586,17 +586,64 @@ os.execv(sys.executable, [sys.executable, sys.argv[1], *arguments])
 # ==============================================================================
 
 deepseek() {
-    local i session state
-    local -a role=()
-    role=(--role review)
+    local i session state default_role heading reset
+    local -a settings=() role=()
+    settings=(-m deepseek/deepseek-v4.1-flash-1017 -e high --zdr on -Q fp8)
+    default_role=review
+    role=(--role "$default_role")
     session=''
     for ((i = 1; i <= $#; i++)); do
         case ${!i} in
             --) break ;;
             -q|--query|-f|--file|-s|--system-prompt) ((i += 1)) ;;
-            --role|--role=*) role=(); break ;;
+            --role) role=(); ((i += 1)) ;;
+            --role=*) role=() ;;
             --session) ((i += 1)); session=${!i-} ;;
             --session=*) session=${!i#*=} ;;
+            -h|--help)
+                heading=''
+                reset=''
+                if [[ -t 1 && ! -v NO_COLOR ]]; then
+                    heading=$'\033[1;36m'
+                    reset=$'\033[0m'
+                fi
+                cat <<EOF
+${heading}USAGE${reset}
+  deepseek [OPTIONS] "QUESTION"
+  deepseek [OPTIONS] -q TEXT
+
+${heading}SETTINGS${reset}
+  ${settings[*]} --role $default_role
+
+${heading}QUESTION OPTIONS${reset}
+      --role plain|review    Default: $default_role.
+                             review gives a verdict and findings by severity.
+                             plain answers the question as written.
+  -f, --file FILE            Repeat for each file or quoted pattern.
+  -q, --query TEXT           Use -q - to read from stdin.
+  -s, --system-prompt TEXT   Add instructions from text or @FILE.
+      --session NAME         Save or resume a chat. Omit -s and --role
+                             on follow-ups.
+  -h, --help                 Show this help without sending a question.
+
+${heading}REASONING AND ROUTING${reset}
+      --hide-reasoning       Hide reasoning on stderr for this question.
+      --max-output-tokens N  Positive token limit including reasoning.
+  -p, --provider TAG         Override a saved provider. Repeat for more tags.
+      --any-provider         Ignore saved providers. Omit -p.
+      --service-tier TIER    default, flex, priority, fast or ultrafast.
+      --preflight            Check endpoint health. Omit --service-tier.
+      --preflight-strict     With --preflight, require a healthy route.
+
+${heading}EXAMPLES${reset}
+  deepseek -f ./old.rs -f ./new.rs "Check for regressions."
+  deepseek --role plain "What is FP8?"
+  git diff | deepseek -
+
+Each question is billed. See openrouter-cli --help for other options.
+EOF
+                return
+                ;;
         esac
     done
 
@@ -609,7 +656,7 @@ deepseek() {
         if [[ -f $state/sessions/$session.json ]]; then role=(); fi
     fi
 
-    openrouter-cli -m deepseek/deepseek-v4.1-flash-1017 -e high --zdr on -Q fp8 "${role[@]}" "$@"
+    openrouter-cli "${settings[@]}" "${role[@]}" "$@"
 }
 
 

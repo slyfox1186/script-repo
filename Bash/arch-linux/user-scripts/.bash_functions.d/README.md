@@ -13,7 +13,7 @@ Keep `function-search.sh` and `function_summaries.txt` together. Add one line pe
 - Functions resolve each other when called, not when loaded, so a function may call one defined in a later file.
 - `.bashrc` sources `startup/pip.sh` and `startup/reminders.sh` explicitly because the loader only reads first-level files. `pip.sh` routes `pip install` through `~/.local/bin/pip-aria2` when it exists and uses the normal pip otherwise; `reminders.sh` prints nothing when `~/.config/reminders.tsv` is missing. The pyenv wrapper `startup/pyenv.sh` was removed on 2026-11-14 along with pyenv's shell setup: pyenv had no Python versions installed, and Conda provides every environment.
 
-`deepseek` runs `openrouter-cli` with `-m deepseek/deepseek-v4.1-flash-1017 -e high --zdr on -Q fp8 --role review`. Repeat `-f` for each file and put the quoted question last, as in `deepseek -f ./old.txt -f "/tmp/new draft.txt" "What changed?"`. Use `--role plain` for a regular answer. Saved sessions keep their original role. Each question is billed. Use `-q` before a question that begins with a dash or matches a command name.
+`deepseek` runs `openrouter-cli` with `-m deepseek/deepseek-v4.1-flash-1017 -e high --zdr on -Q fp8 --role review`. Repeat `-f` for each file and put the quoted question last, as in `deepseek -f ./old.txt -f "/tmp/new draft.txt" "What changed?"`. Use `--role plain` for a regular answer. Saved sessions keep their original role. Each question is billed. Use `-q` before a question that begins with a dash or matches a command name. Use `deepseek --help` for the shortcut's defaults and examples.
 
 Functions that only exist on one PC:
 
