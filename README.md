@@ -34,11 +34,13 @@ bash <(curl -fsSL https://build-menu.optimizethis.net)
 ```
 
 ### Install [GCC](https://ftp.gnu.org/gnu/gcc/?C=M;O=D) Latest Version
-Directly source and install the latest GCC versions from the official GitHub repository. Note: Intended for personal/testing use only. Check the top of the script for build results.
-- **Supported OS:** Ubuntu (20.04/22.04/23.04), Debian 11/12, and possibly other Debian-based distros.
+Builds the newest stable GCC from its signed GNU release, tuned for the PC it runs on. Needs Python 3.9 or newer and asks for `sudo` when a step requires it.
+- **Supported OS:** Debian, Ubuntu, Fedora, RHEL and its rebuilds, openSUSE, Arch Linux and their derivatives.
 ```bash
-curl -LSso build-gcc.sh https://gcc.optimizethis.net
-sudo bash build-gcc.sh
+curl -LSso install_gcc.py https://gcc.optimizethis.net
+python3 install_gcc.py
+# or to choose the release series
+python3 install_gcc.py --major 15
 ```
 
 ### Install Latest [Clang](https://github.com/llvm/llvm-project) Release

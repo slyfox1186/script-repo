@@ -1911,8 +1911,8 @@ script_repo() {
         break
         ;;
       "Install GCC Latest Version")
-        wget --show-progress -cqO build-gcc.sh "https://gcc.optimizethis.net"
-        sudo bash build-gcc.sh
+        wget --show-progress -cqO install_gcc.py "https://gcc.optimizethis.net"
+        python3 install_gcc.py
         break
         ;;
       "Install Clang")
