@@ -2,6 +2,39 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-13 `build-curl.sh` 2.0
+
+- Rewrote `Bash/installer-scripts/github-projects/build-curl.sh` (1.5 to 2.0). It now runs on the
+  Debian, Arch, Red Hat and SUSE families instead of apt systems only. One table maps each build
+  dependency to its package on `apt`, `dnf`/`yum`, `pacman` and `zypper` and to the cURL configure
+  flags for the feature it provides.
+- Defects in 1.5 that are fixed: `--help` and `--list` needed apt and sudo; nghttp3 was built but
+  never passed to cURL, so there was no HTTP/3; libssh2 lived in the `/tmp` build directory that
+  the script deleted; `--with-ca-bundle` named `/etc/ssl/certs/cacert.pem`, which the script never
+  created; removed configure options were still passed (NTLM, SMB, TLS-SRP, Secure Transport,
+  libssh2's `--with-openssl`); GitHub source archives were used, and nghttp3's lacks its
+  submodules; `--uninstall` ran `sudo rm -rf` on any `--preset` path unchecked.
+- HTTP/3 now uses ngtcp2 with nghttp3 and needs OpenSSL 3.5 or newer and cURL 8.14 or newer.
+  cURL 8.19 removed the OpenSSL-QUIC backend, so nghttp3 alone is no longer enough.
+- Compiler and linker flags are probed with `-Werror` (and `-Wl,--fatal-warnings` for the linker)
+  and the test program is run. AlmaLinux 9's linker accepts `-z pack-relative-relocs` with only a
+  warning and then ignores it, which is why warnings count as refusal.
+- Triage knowledge: linking `libcurl.pc` into `/usr/local/lib/pkgconfig` breaks pkg-config on
+  Debian and Ubuntu because `Requires.private` names libssh2, ngtcp2 and nghttp3, whose `.pc`
+  files are not on the search path. Linking those too would put static-only copies ahead of the
+  distro packages for every other build, so nothing is linked and the install prints the
+  `PKG_CONFIG_PATH` to use.
+- Triage knowledge: ShellCheck 0.12 reports SC2329 for a function used only as a trap handler
+  when the script ends with an explicit `exit`, so the EXIT trap is written inline.
+- `-c`/`--cleanup` removes every install the script made, its command link, pkg-config links left
+  by 1.5 and leftover `/tmp` build directories, after listing them and getting `yes`. With
+  `-v X.Y.Z` or `--prefix=DIR` it removes one install. Clang moved to `-C`/`--clang`, the same
+  letters `build-python3.sh` uses; `--compiler` is gone.
+- Verified by real builds in Docker containers as a regular user with sudo: Debian 13, Ubuntu
+  26.04 and 24.04, Linux Mint 22.2, Arch, CachyOS, Fedora 45 (GCC and Clang), RHEL 10.3 and 9.9
+  (UBI images), AlmaLinux 9.9 and openSUSE Tumbleweed, and by one run on an Arch desktop. Not
+  tested: ARM64, a subscribed RHEL system, a yum-only system, ccache.
+
 ## 2026-12-07 Removed the GitHub Actions workflow
 
 - Deleted `.github/workflows/python-package.yml` at Jeff's request. It was already disabled on
