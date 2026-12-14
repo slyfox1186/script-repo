@@ -2,6 +2,10 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-14 Moved the Python installers
+
+- `install_clang.py`, `install_cuda.py`, `install_gcc.py` and `install_llama_cpp.py` moved from `Python/` to `Python/installer-scripts/`. `gcc.optimizethis.net` redirects to the new `install_gcc.py` path.
+
 ## 2026-12-14 Merged `update_cuda.py` into `install_cuda.py`
 
 - `Python/cuda/install_cuda.py` now supports Debian as well as Ubuntu, adds `--full` to install NVIDIA's complete `cuda` package, and accepts `-f` for `--force`. `Python/cuda/update_cuda.py` is deleted.
