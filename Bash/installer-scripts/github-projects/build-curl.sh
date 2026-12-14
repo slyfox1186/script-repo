@@ -4,7 +4,7 @@ set -Eeuo pipefail
 # GitHub: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-curl.sh
 # Purpose: Build the latest release version of cURL from source code including nghttp3 support
 # Updated: 11.09.2025
-# Version: 1.4
+# Version: 1.5
 
 # Define color variables
 RED='\033[0;31m'
@@ -82,7 +82,7 @@ github_latest_tag() {
 
 # Define program variables
 program="curl"
-cwd="$PWD/curl-build-script"
+cwd=""
 curl_tag=""
 version=""
 formatted_version=""
@@ -131,7 +131,8 @@ set_env_vars() {
 }
 
 apt_pkgs() {
-    local -a apt_cmd available_packages install_cmd missing_packages pkgs unavailable_packages
+    local -a apt_cmd=() available_packages=() install_cmd=() missing_packages=() pkgs=()
+    local -a unavailable_packages=()
     apt_cmd=(sudo env DEBIAN_FRONTEND=noninteractive apt)
     pkgs=(
         autoconf autoconf-archive autotools-dev build-essential curl libcurl4 libcurl4-openssl-dev
@@ -139,9 +140,6 @@ apt_pkgs() {
         libzstd-dev pkg-config sed sort tar zlib1g-dev
     )
 
-    missing_packages=()
-    available_packages=()
-    unavailable_packages=()
 
     log "Checking package installation status..."
 
@@ -246,9 +244,9 @@ get_libssh2_source() {
     (
         cd "$libssh2_install_dir" || fail "Failed to change directory to $libssh2_install_dir"
         run autoreconf -fi
-        run ./configure --prefix="$libssh2_install_dir" --with-openssl
+        run ./configure --prefix="$libssh2_install_dir" --with-openssl --disable-shared --enable-static
         run make -j"$CPU_THREADS"
-        run sudo make install
+        run make install
     )
 }
 
@@ -262,15 +260,15 @@ get_nghttp3_source() {
     (
         cd "$nghttp3_install_dir" || fail "Failed to change directory to $nghttp3_install_dir"
         run autoreconf -fi
-        run ./configure --prefix="$nghttp3_install_dir" --enable-lib-only
+        run ./configure --prefix="$nghttp3_install_dir" --enable-lib-only --disable-shared --enable-static
         run make -j"$CPU_THREADS"
-        run sudo make install
+        run make install
     )
 }
 
 # Download and build cURL with nghttp3 support
 build_and_install_curl() {
-    local -a dopts eopts wopts
+    local -a dopts=() eopts=() wopts=()
     dopts=('--disable-'{get-easy-options,shared,verbose,versioned-symbols})
     eopts=('--enable-'{alt-svc,cookies,dict,dnsshuffle,doh,file,ftp,gopher})
     eopts+=('--enable-'{headers-api,hsts,http,http-auth,imap,ipv6,ldap,ldaps,libcurl-option,libgcc,manual})
@@ -420,6 +418,12 @@ main() {
     ensure_sudo_access
     parse_args "$@"
     resolve_versions
+    if [[ $install_mode == install ]]; then
+        cwd=$(mktemp -d -- /tmp/curl-build.XXXXXXXX) || exit 1
+        TMPDIR=$cwd
+        export TMPDIR
+        printf 'Build directory: %s\n' "$cwd" >&2
+    fi
     update_paths
 
     if [[ "$install_mode" == "uninstall" ]]; then

@@ -3,7 +3,7 @@ set -Eeuo pipefail
 
 # Script to build LLVM Clang
 # Updated: 09.23.24
-# Script version: 2.6
+# Script version: 2.7
 # Modified to dynamically set LLVM_TARGETS_TO_BUILD based on host architecture
 # Enhanced to handle Conda environments and ensure Python shared library is used
 
@@ -116,8 +116,8 @@ get_system_python() {
 }
 
 install_required_packages() {
-    local -a apt_cmd install_cmd missing_packages
-    local pkg pkgs
+    local pkg
+    local -a apt_cmd=() install_cmd=() missing_packages=() pkgs=()
     apt_cmd=(sudo env DEBIAN_FRONTEND=noninteractive apt)
     pkgs=(
         autoconf autoconf-archive automake autopoint binutils binutils-dev
@@ -128,7 +128,6 @@ install_required_packages() {
         wget
     )
 
-    missing_packages=()
     for pkg in "${pkgs[@]}"; do
         if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
             missing_packages+=("$pkg")
@@ -152,8 +151,8 @@ install_required_packages() {
 }
 
 set_highest_clang_version() {
-    local -a available_versions
     local highest_version
+    local -a available_versions=()
     mapfile -t available_versions < <(apt-cache search --names-only '^clang-[0-9]+$' | cut -d' ' -f1 | sort -rV)
     if [[ ${#available_versions[@]} -eq 0 ]]; then
         fail "No clang versions found in the package manager."
@@ -378,7 +377,8 @@ parse_arguments() {
 }
 
 build_llvm_clang() {
-    local c_release_flags cxx_release_flags llvm_force_vc_repository llvm_native_arch llvm_tar_filename llvm_tar_url system_triplet llvm_targets_to_build
+    local c_release_flags cxx_release_flags llvm_force_vc_repository llvm_native_arch
+    local llvm_tar_filename llvm_tar_url system_triplet llvm_targets_to_build
 
     llvm_tar_url="https://github.com/llvm/llvm-project/archive/refs/tags/llvmorg-$llvm_version.tar.gz"
     llvm_tar_filename="$cwd/llvmorg-$llvm_version.tar.gz"
@@ -479,7 +479,7 @@ build_llvm_clang() {
 
 create_symlinks() {
     local llvm_version_trim tool
-    local -a tools
+    local -a tools=()
     llvm_version_trim="${llvm_version%%.*}"
     tools=(
         "clang-format" "clang-tidy" "clangd" "llvm-ar" "llvm-nm"
@@ -545,18 +545,6 @@ set_ccache_dir() {
     echo "$ccache_dir"
 }
 
-resolve_build_root() {
-    local base_dir
-
-    base_dir="$PWD"
-    if [[ "$base_dir" == *" "* ]]; then
-        base_dir="${TMPDIR:-/tmp}"
-        warn "Current directory contains spaces. Using space-safe build root: ${base_dir}"
-    fi
-
-    printf '%s\n' "${base_dir}/llvm-build-script"
-}
-
 display_help() {
     echo "Usage: $0 [OPTIONS]"
     echo
@@ -574,7 +562,7 @@ display_help() {
     echo
     echo "Examples:"
     echo "  $0                           # Build the latest release version of LLVM Clang available"
-    echo "  $0 -k -v 19.1.0              # Build LLVM Clang version 19.1.0 and then clean up the build files"
+    echo "  $0 -k -v 19.1.0              # Build LLVM Clang version 19.1.0 and keep the build files"
     echo "  $0 --python /usr/bin/python3  # Use a specific Python executable for building"
     echo "  $0 -l                        # List available LLVM versions"
     echo
@@ -593,10 +581,12 @@ main() {
     PATH="$(set_ccache_dir):$PATH"
     export PATH
 
-    cwd="$(resolve_build_root)"
+    cwd=$(mktemp -d -- /tmp/llvm-build.XXXXXXXX) || exit 1
+    TMPDIR=$cwd
+    export TMPDIR
+    printf 'Build directory: %s\n' "$cwd" >&2
     workspace="$cwd/workspace"
 
-    [[ -d "$workspace" ]] && rm -fr "$workspace"
     mkdir -p "$workspace/build" || fail "Failed to create workspace/build directory."
 
     install_required_packages

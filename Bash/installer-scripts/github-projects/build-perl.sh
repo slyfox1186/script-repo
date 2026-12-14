@@ -4,7 +4,7 @@ set -Eeuo pipefail
 ## GitHub: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-perl.sh
 ## Purpose: Install the latest even Perl version from source code
 ## Updated: 03.20.2026
-## Script version: 2.0
+## Script version: 2.1
 
 base_url="https://github.com/Perl/perl5"
 install_dir="/usr/local/programs/perl"
@@ -102,13 +102,9 @@ ensure_sudo_access() {
     run sudo -v
 }
 
-resolve_build_root() {
-    printf '%s\n' "$(mktemp -d "${TMPDIR:-/tmp}/perl-build-script.XXXXXX")"
-}
-
 install_required_packages() {
-    local -a apt_cmd install_cmd missing_packages packages
     local pkg
+    local -a apt_cmd=() install_cmd=() missing_packages=() packages=()
 
     apt_cmd=(sudo env DEBIAN_FRONTEND=noninteractive apt)
     packages=(
@@ -120,7 +116,6 @@ install_required_packages() {
         wget
     )
 
-    missing_packages=()
     for pkg in "${packages[@]}"; do
         if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
             missing_packages+=("$pkg")
@@ -162,9 +157,11 @@ resolve_version_metadata() {
 }
 
 prepare_environment() {
-    log "Perl Build Script - v2.0"
+    log "Perl Build Script - v2.1"
     cpu_threads="$(detect_cpu_threads)"
-    build_root="$(resolve_build_root)"
+    build_root=$(mktemp -d -- /tmp/perl-build.XXXXXXXX) || exit 1
+    TMPDIR=$build_root
+    export TMPDIR
     log_file="${build_root}/perl_install.log"
     : >"$log_file"
     log "Build workspace: ${build_root}"
@@ -225,7 +222,7 @@ cleanup() {
     fi
 
     case "$build_root" in
-        "${TMPDIR:-/tmp}"/perl-build-script.*)
+        /tmp/perl-build.*)
             warn "Build workspace contains root-owned artifacts; removing it with sudo."
             run sudo rm -rf "$build_root"
             ;;

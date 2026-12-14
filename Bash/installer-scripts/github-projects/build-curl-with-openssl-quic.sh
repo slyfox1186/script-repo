@@ -16,7 +16,7 @@ chrome_user_agent() {
 ##  Github Script: https://github.com/slyfox1186/script-repo/edit/main/util-linux/Installer-Scripts/GNU-Software/build-curl
 ##  Purpose: Build cURL with OpenSSL QUIC enabled to support experimental HTTP3.
 ##  Updated: 12.03.23
-##  Script version: 1.1
+##  Script version: 1.2
 
 if [ "$EUID" -eq 0 ]; then
     echo "You must run this script without root or sudo."
@@ -25,7 +25,7 @@ fi
 
 # Set the variables
 
-script_ver=1.1
+script_ver=1.2
 curl_ver=8.4.0
 archive_dir=${curl_ver}
 archive_dir1=${curl_ver//./_}
@@ -34,6 +34,8 @@ archive_ext="${archive_url//*.}"
 archive_name="$archive_dir.tar.${archive_ext}"
 user_agent=$(chrome_user_agent) || exit 1
 cwd=$(mktemp -d -- /tmp/curl-build.XXXXXXXX) || exit 1
+TMPDIR=$cwd
+export TMPDIR
 printf 'Build directory: %s\n' "$cwd"
 install_dir=/usr/local
 cert_dir=/etc/ssl/certs

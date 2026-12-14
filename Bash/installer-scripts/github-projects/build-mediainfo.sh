@@ -3,7 +3,7 @@
 # Github: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-mediainfo.sh
 # Purpose: Build MediaInfo
 # Updated: 07.03.24
-# Script version: 1.1
+# Script version: 1.2
 
 install_dir="/usr/local/programs/mediainfo"
 
@@ -68,24 +68,25 @@ get_latest_version() {
 
 # Function to download the source code
 download_source_code() {
-    local url_zenlib="https://github.com/MediaArea/ZenLib/archive/refs/tags/v${latest_zenlib_version}.tar.gz"
-    local url_mediainfo="https://github.com/MediaArea/MediaInfo/archive/refs/tags/v${latest_mediainfo_version}.tar.gz"
-    local url_mediainfolib="https://github.com/MediaArea/MediaInfoLib/archive/refs/tags/v${latest_mediainfolib_version}.tar.gz"
+    local url_zenlib url_mediainfo url_mediainfolib
+    url_zenlib="https://github.com/MediaArea/ZenLib/archive/refs/tags/v${latest_zenlib_version}.tar.gz"
+    url_mediainfo="https://github.com/MediaArea/MediaInfo/archive/refs/tags/v${latest_mediainfo_version}.tar.gz"
+    url_mediainfolib="https://github.com/MediaArea/MediaInfoLib/archive/refs/tags/v${latest_mediainfolib_version}.tar.gz"
     
     echo "Downloading ZenLib source code..."
-    if ! curl -Lso "mediainfo-build-script/ZenLib-${latest_zenlib_version}.tar.gz" "$url_zenlib"; then
+    if ! curl -Lso "$cwd/ZenLib-${latest_zenlib_version}.tar.gz" "$url_zenlib"; then
         echo "Failed to download the source code of ZenLib."
         exit 1
     fi
 
     echo "Downloading MediaInfoLib source code..."
-    if ! curl -Lso "mediainfo-build-script/MediaInfoLib-${latest_mediainfolib_version}.tar.gz" "$url_mediainfolib"; then
+    if ! curl -Lso "$cwd/MediaInfoLib-${latest_mediainfolib_version}.tar.gz" "$url_mediainfolib"; then
         echo "Failed to download the source code of MediaInfoLib."
         exit 1
     fi
 
     echo "Downloading MediaInfo source code..."
-    if ! curl -Lso "mediainfo-build-script/MediaInfo-${latest_mediainfo_version}.tar.gz" "$url_mediainfo"; then
+    if ! curl -Lso "$cwd/MediaInfo-${latest_mediainfo_version}.tar.gz" "$url_mediainfo"; then
         echo "Failed to download the source code of MediaInfo."
         exit 1
     fi
@@ -94,22 +95,22 @@ download_source_code() {
 # Function to extract the source code
 extract_source_code() {
     echo "Extracting the source code of ZenLib..."
-    mkdir -p "mediainfo-build-script/ZenLib-${latest_zenlib_version}"
-    if ! tar -xzf "mediainfo-build-script/ZenLib-${latest_zenlib_version}.tar.gz" -C "mediainfo-build-script/ZenLib-${latest_zenlib_version}" --strip-components=1; then
+    mkdir -p "$cwd/ZenLib-${latest_zenlib_version}"
+    if ! tar -xzf "$cwd/ZenLib-${latest_zenlib_version}.tar.gz" -C "$cwd/ZenLib-${latest_zenlib_version}" --strip-components=1; then
         echo "Failed to extract the source code of ZenLib."
         exit 1
     fi
 
     echo "Extracting the source code of MediaInfoLib..."
-    mkdir -p "mediainfo-build-script/MediaInfoLib-${latest_mediainfolib_version}"
-    if ! tar -xzf "mediainfo-build-script/MediaInfoLib-${latest_mediainfolib_version}.tar.gz" -C "mediainfo-build-script/MediaInfoLib-${latest_mediainfolib_version}" --strip-components=1; then
+    mkdir -p "$cwd/MediaInfoLib-${latest_mediainfolib_version}"
+    if ! tar -xzf "$cwd/MediaInfoLib-${latest_mediainfolib_version}.tar.gz" -C "$cwd/MediaInfoLib-${latest_mediainfolib_version}" --strip-components=1; then
         echo "Failed to extract the source code of MediaInfoLib."
         exit 1
     fi
 
     echo "Extracting the source code of MediaInfo..."
-    mkdir -p "mediainfo-build-script/MediaInfo-${latest_mediainfo_version}"
-    if ! tar -xzf "mediainfo-build-script/MediaInfo-${latest_mediainfo_version}.tar.gz" -C "mediainfo-build-script/MediaInfo-${latest_mediainfo_version}" --strip-components=1; then
+    mkdir -p "$cwd/MediaInfo-${latest_mediainfo_version}"
+    if ! tar -xzf "$cwd/MediaInfo-${latest_mediainfo_version}.tar.gz" -C "$cwd/MediaInfo-${latest_mediainfo_version}" --strip-components=1; then
         echo "Failed to extract the source code of MediaInfo."
         exit 1
     fi
@@ -117,7 +118,7 @@ extract_source_code() {
 
 # Function to configure and build ZenLib
 build_zenlib() {
-    cd "mediainfo-build-script/ZenLib-${latest_zenlib_version}/Project/GNU/Library" || exit 1
+    cd "$cwd/ZenLib-${latest_zenlib_version}/Project/GNU/Library" || exit 1
 
     autoreconf -fi
 
@@ -139,12 +140,12 @@ build_zenlib() {
         exit 1
     fi
 
-    cd ../../../../..
+    cd "$cwd" || exit 1
 }
 
 # Function to configure and build MediaInfoLib
 build_mediainfolib() {
-    cd "mediainfo-build-script/MediaInfoLib-${latest_mediainfolib_version}/Project/GNU/Library" || exit 1
+    cd "$cwd/MediaInfoLib-${latest_mediainfolib_version}/Project/GNU/Library" || exit 1
 
     autoreconf -fi
 
@@ -166,12 +167,12 @@ build_mediainfolib() {
         exit 1
     fi
 
-    cd ../../../../..
+    cd "$cwd" || exit 1
 }
 
 # Function to configure and build MediaInfo
 build_mediainfo() {
-    cd "mediainfo-build-script/MediaInfo-${latest_mediainfo_version}/Project/GNU/CLI" || exit 1
+    cd "$cwd/MediaInfo-${latest_mediainfo_version}/Project/GNU/CLI" || exit 1
 
     autoreconf -fi
 
@@ -193,14 +194,13 @@ build_mediainfo() {
         exit 1
     fi
 
-    cd ../../../../..
+    cd "$cwd" || exit 1
 }
 
 # Function to clean up
 clean_up() {
-    rm -rf "mediainfo-build-script/ZenLib-${latest_zenlib_version}" "mediainfo-build-script/ZenLib-${latest_zenlib_version}.tar.gz"
-    rm -rf "mediainfo-build-script/MediaInfoLib-${latest_mediainfolib_version}" "mediainfo-build-script/MediaInfoLib-${latest_mediainfolib_version}.tar.gz"
-    rm -rf "mediainfo-build-script/MediaInfo-${latest_mediainfo_version}" "mediainfo-build-script/MediaInfo-${latest_mediainfo_version}.tar.gz"
+    cd /tmp || exit 1
+    rm -rf -- "$cwd" || exit 1
     echo "Cleanup completed."
 }
 
@@ -221,7 +221,10 @@ main() {
         esac
     done
 
-    mkdir -p mediainfo-build-script
+    cwd=$(mktemp -d -- /tmp/mediainfo-build.XXXXXXXX) || exit 1
+    TMPDIR=$cwd
+    export TMPDIR
+    printf 'Build directory: %s\n' "$cwd" >&2
 
     set_optimization_flags
     get_latest_version

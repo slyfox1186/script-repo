@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # GitHub: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-node.sh
-# Script version: 1.1
+# Script version: 1.2
 # Last update: 05-28-24
 
 if [[ "$EUID" -eq 0 ]]; then
@@ -14,17 +14,6 @@ cyan='\033[0;36m'
 green='\033[0;32m'
 red='\033[0;31m'
 reset='\033[0m'
-
-cwd="$PWD/nodejs-build-script"
-
-if [[ -d "$cwd" ]]; then
-    read -p "An existing build directory was found. Do you want to delete it before continuing? (y/n): " delChoice
-    case "$delChoice" in
-        [yY]*) sudo rm -fr "$cwd" ;;
-        [nN]*) ;;
-        *) echo -e "${red}Invalid choice. Exiting.${reset}"; exit 1 ;;
-    esac
-fi
 
 # Function to print colored text
 print_color() {
@@ -73,7 +62,10 @@ version=$(curl -fsSL "https://nodejs.org/en/download/source-code/" | grep -oP 'n
 print_color green "Latest LTS version: $version"
 
 # Create the build directory and change into it
-mkdir -p "$cwd"
+cwd=$(mktemp -d -- /tmp/node-build.XXXXXXXX) || exit 1
+TMPDIR=$cwd
+export TMPDIR
+printf 'Build directory: %s\n' "$cwd" >&2
 cd "$cwd" || error "Failed to change directory to $cwd"
 
 # Download Node.js source code

@@ -16,7 +16,7 @@ chrome_user_agent() {
 ##  Github Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-libboost.sh
 ##  Purpose: build libboost
 ##  Updated: 09.13.23
-##  Script version: 1.1
+##  Script version: 1.2
 
 if [ "$EUID" -eq 0 ]; then
     echo "You must run this script without root or sudo."
@@ -25,10 +25,12 @@ fi
 
 # Set the variables
 
-script_ver=1.1
+script_ver=1.2
 archive_dir=b2-git
 archive_url=https://github.com/bfgroup/b2.git
 cwd=$(mktemp -d -- /tmp/boost-build.XXXXXXXX) || exit 1
+TMPDIR=$cwd
+export TMPDIR
 printf 'Build directory: %s\n' "$cwd"
 install_dir=/usr/local
 web_repo=https://github.com/slyfox1186/script-repo

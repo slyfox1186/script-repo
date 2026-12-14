@@ -3,7 +3,7 @@
 ##  Github Script: https://github.com/slyfox1186/script-repo/edit/main/util-linux/Installer-Scripts/GNU-Software/build-curl-git
 ##  Purpose: Build cURL with OpenSSL backend
 ##  Updated: 03.09.24
-##  Script version: 1.1
+##  Script version: 1.2
 
 if [ "$EUID" -ne 0 ]; then
     echo "You must run this script with root or sudo."
@@ -11,10 +11,13 @@ if [ "$EUID" -ne 0 ]; then
 fi
 
 # Set the variables
-script_ver=1.1
+script_ver=1.2
 archive_dir=curl-git
 git_url=https://github.com/curl/curl.git
-cwd="$PWD/curl-git-build-script"
+cwd=$(mktemp -d -- /tmp/curl-git-build.XXXXXXXX) || exit 1
+TMPDIR=$cwd
+export TMPDIR
+printf 'Build directory: %s\n' "$cwd" >&2
 install_prefix=/usr/local
 pem_file=cacert.pem
 certs_dir="/etc/ssl/certs"
@@ -25,8 +28,6 @@ printf "%s\n%s\n\n" \
     '==============================================='
 sleep 2
 
-[[ -d "$cwd" ]] && sudo rm -fr "$cwd"
-mkdir -p "$cwd"
 
 CC="gcc"
 CXX="g++"
@@ -75,9 +76,11 @@ cleanup_fn() {
 }
 
 install_required_packages() {
-    local libgcc_ver="$(apt list libgcc-* 2>/dev/null | grep -Eo 'libgcc-[0-9]*-dev' | uniq | head -n1)"
-    local libgtk_ver="$(apt list libgtk-* 2>/dev/null | grep -Eo 'libgtk-[0-9]+-doc' | head -n1)"
-    local pkgs=(
+    local libgcc_ver libgtk_ver
+    local -a pkgs=() missing_packages=()
+    libgcc_ver="$(apt list libgcc-* 2>/dev/null | grep -Eo 'libgcc-[0-9]*-dev' | uniq | head -n1)"
+    libgtk_ver="$(apt list libgtk-* 2>/dev/null | grep -Eo 'libgtk-[0-9]+-doc' | head -n1)"
+    pkgs=(
             apt-transport-https apt-utils autoconf autoconf-archive autogen automake autopoint autotools-dev
             build-essential bzip2 ca-certificates ccache clang cmake curl gfortran git google-perftools graphviz
             jq lcov libaria2-0 libaria2-0-dev libc-ares-dev libcppunit-dev libcunit1-dev libcurl4 libcurl4-openssl-dev
@@ -90,8 +93,6 @@ install_required_packages() {
             pkg-config python3-dev python3-numpy python3-packaging python3-pip python3-pytest python3-setuptools python3-wheel
             re2c rsync unzip valgrind zip zlib1g-dev
        )
-
-    local missing_packages=()
 
     for pkg in "${pkgs[@]}"; do
         if ! dpkg-query -W -f='${Status}' "$pkg" | grep -q "ok installed"; then
@@ -115,11 +116,6 @@ if [ ! -f "$pem_out" ]; then
         '================================================'
     curl -Lso "$cwd/$pem_file" "https://curl.se/ca/$pem_file"
     cp -f "$cwd/$pem_file" "$pem_out"
-fi
-
-# Create output directory curl
-if [ -d "$cwd/$archive_dir" ]; then
-    rm -fr "$cwd/$archive_dir"
 fi
 
 # Download the archive file curl

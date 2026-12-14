@@ -4,7 +4,7 @@ set -Eeuo pipefail
 # Build OpenSSL
 # Updated: 04.30.24
 # GitHub: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-openssl.sh
-# Script Version: 1.6
+# Script Version: 1.7
 
 list_versions_flag=0
 list_commands_flag=0
@@ -157,7 +157,7 @@ ensure_sudo_access() {
 
 # Function to install required packages
 install_required_packages() {
-    local -a apt_cmd install_cmd missing_packages pkgs
+    local -a apt_cmd=() install_cmd=() missing_packages=() pkgs=()
     apt_cmd=(sudo env DEBIAN_FRONTEND=noninteractive apt)
     pkgs=(
         autoconf autogen automake build-essential ca-certificates
@@ -168,7 +168,6 @@ install_required_packages() {
         ccache perl wget zlib1g-dev
     )
 
-    missing_packages=()
     for pkg in "${pkgs[@]}"; do
         if ! dpkg-query -W -f='$Status' "$pkg" 2>/dev/null | grep -q "ok installed"; then
             missing_packages+=("$pkg")
@@ -242,7 +241,7 @@ add_openssl_to_path() {
 
 # Function to create softlinks for pkgconfig files
 create_pkgconfig_softlinks() {
-    local openssl_pkgconfig_dir pkgconfig_dir
+    local openssl_pkgconfig_dir pkgconfig_dir pc_filename
     pkgconfig_dir="/usr/local/lib/pkgconfig"
     openssl_pkgconfig_dir="$install_dir/$openssl_libdir/pkgconfig"
 
@@ -254,7 +253,7 @@ create_pkgconfig_softlinks() {
 
     for pc_file in "$openssl_pkgconfig_dir"/*.pc; do
         if [[ -e "$pc_file" ]]; then
-            local pc_filename="${pc_file##*/}"
+            pc_filename="${pc_file##*/}"
             run sudo ln -sfn "$pc_file" "$pkgconfig_dir/$pc_filename"
         fi
     done
@@ -367,7 +366,7 @@ extract_openssl() {
 
 # Function to configure OpenSSL
 configure_openssl() {
-    local -a config_options
+    local -a config_options=()
     log "Configuring OpenSSL..."
     config_options=(
         "--libdir=$openssl_libdir"
@@ -450,8 +449,6 @@ prepare_certificates_directory() {
 
 # Main function
 main() {
-    local temp_dir
-
     if [[ "$EUID" -eq 0 ]]; then
         fail "You must run this script without root or sudo."
     fi
@@ -472,8 +469,10 @@ main() {
 
     ensure_sudo_access
 
-    temp_dir=$(mktemp -d)
-    cwd="$temp_dir/openssl-build"
+    cwd=$(mktemp -d -- /tmp/openssl-build.XXXXXXXX) || exit 1
+    TMPDIR=$cwd
+    export TMPDIR
+    printf 'Build directory: %s\n' "$cwd" >&2
 
     if [[ -z "$version" ]]; then
         version="$(detect_latest_openssl_version)"
@@ -486,7 +485,6 @@ main() {
     require_commands perl
     get_highest_clang_version
     set_compiler_flags
-    mkdir -p "$cwd"
     log "Targeting OpenSSL version $version"
     download_openssl
     extract_openssl

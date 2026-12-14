@@ -3,7 +3,7 @@
 # Github Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-git.sh
 # Purpose: Build Git
 # Updated: 11.09.2025
-# Script version: 1.7
+# Script version: 1.8
 
 if [[ "$EUID" -eq 0 ]]; then
     echo "You must run this script without root or sudo."
@@ -17,7 +17,7 @@ YELLOW='\033[0;33m'
 NC='\033[0m' # No Color
 
 # Set the variables
-script_ver="1.6"
+script_ver="1.8"
 prog_name="git"
 version=$(curl -fsS "https://github.com/git/git/tags/" | grep -o 'href="[^"]*/tag/v\([0-9.]\+\)"' | sed 's/.*v\([0-9.]\+\).*/\1/' | sort -ruV | head -n1)
 dir_name="$prog_name-$version"
@@ -25,7 +25,6 @@ archive_url="https://github.com/git/git/archive/v$version.tar.gz"
 archive_ext="gz"
 tar_file="$dir_name.tar.$archive_ext"
 install_dir="/usr/local/programs/$dir_name"
-cwd="$PWD/$dir_name-build-script"
 keep_build="false"
 compiler="gcc"
 verbose="true"
@@ -124,14 +123,13 @@ cleanup() {
 }
 
 install_required_packages() {
-    local -a missing_pkgs pkgs
     local pkg
+    local -a missing_pkgs=() pkgs=()
     pkgs=(
         autoconf autoconf-archive build-essential gettext libcurl4-gnutls-dev libexpat1-dev
         libpcre2-dev libssl-dev libticonv-dev libtool m4 perl "$compiler" zlib1g-dev
    )
 
-    missing_pkgs=()
     for pkg in "${pkgs[@]}"; do
         if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
             missing_pkgs+=("$pkg")
@@ -162,7 +160,6 @@ download_archive() {
 }
 
 extract_archive() {
-    [[ -d "$cwd/$dir_name" ]] && sudo rm -fr "$cwd/$dir_name"
     mkdir -p "$cwd/$dir_name"
     tar -zxf "$cwd/$tar_file" -C "$cwd/$dir_name" --strip-components 1 || fail "Failed to extract: $cwd/$tar_file"
 }
@@ -190,13 +187,11 @@ create_soft_links() {
 }
 
 main_menu() {
-    # Create output directory
-    if [[ -d "$cwd" ]]; then
-        sudo rm -fr "$cwd/$dir_name"
-    fi
-    mkdir -p "$cwd"
-
     parse_arguments "$@"
+    cwd=$(mktemp -d -- /tmp/git-build.XXXXXXXX) || exit 1
+    TMPDIR=$cwd
+    export TMPDIR
+    printf 'Build directory: %s\n' "$cwd" >&2
     install_required_packages
     set_compiler_flags
     download_archive

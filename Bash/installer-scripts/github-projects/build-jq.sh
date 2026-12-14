@@ -3,7 +3,7 @@
 ##  Github Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-jq.sh
 ##  Purpose: Build jq
 ##  Updated: 05.06.24
-##  Script version: 1.2
+##  Script version: 1.4
 
 if [[ "$EUID" -eq 0 ]]; then
     echo "You must run this script without root or sudo."
@@ -15,7 +15,7 @@ RED='\033[31m'
 NC='\033[0m'
 
 # Set the variables
-script_ver=1.3
+script_ver=1.4
 prog_name="jq"
 version=$(curl -fsS "https://github.com/jqlang/jq/tags/" | grep -oP '/tag/jq-\K\d+\.\d+\.\d+' | sort -ruV | head -n1)
 dir_name="$prog_name-$version"
@@ -23,7 +23,10 @@ archive_url="https://github.com/jqlang/jq/releases/download/$prog_name-$version/
 archive_ext="${archive_url//*.}"
 tar_file="$dir_name.tar.$archive_ext"
 install_dir="/usr/local/programs/$dir_name"
-cwd="$PWD/$dir_name-build-script"
+cwd=$(mktemp -d -- /tmp/jq-build.XXXXXXXX) || exit 1
+TMPDIR=$cwd
+export TMPDIR
+printf 'Build directory: %s\n' "$cwd" >&2
 
 # Enhanced logging and error handling
 log() {
@@ -54,8 +57,8 @@ cleanup() {
 }
 
 install_required_packages() {
-    local -a missing_pkgs=() pkgs=()
     local pkg
+    local -a missing_pkgs=() pkgs=()
     pkgs=(
         autoconf autoconf-archive build-essential ccache curl git libtool m4 pkg-config
    )
@@ -122,9 +125,6 @@ create_linker_config_file() {
 
 main_menu() {
     # Create output directory
-    if [[ -d "$dir_name" ]]; then
-        sudo rm -fr "$dir_name"
-    fi
     mkdir -p "$cwd/$dir_name/build"
 
     install_required_packages

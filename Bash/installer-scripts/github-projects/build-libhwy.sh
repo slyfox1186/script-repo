@@ -3,7 +3,7 @@
 ##  Github: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-libhwy.sh
 ##  Purpose: build libhwy
 ##  Updated: 07.03.24
-##  Script version: 1.3
+##  Script version: 1.4
 
 if [[ "$EUID" -eq 0 ]]; then
     echo "You must run this script without root or sudo."
@@ -31,9 +31,6 @@ fail() {
     exit 1
 }
 
-echo "$prog_name build script - version $script_ver"
-echo "================================================="
-echo
 
 # Create functions
 exit_function() {
@@ -49,8 +46,8 @@ cleanup() {
 }
 
 required_packages() {
-    local -a missing_pkgs pkgs
     local pkg
+    local -a missing_pkgs=() pkgs=()
     log "Installing dependencies..."
     pkgs=(
          autoconf autoconf-archive autogen automake autotools-dev
@@ -58,7 +55,6 @@ required_packages() {
          libtool-bin m4 ninja-build pkg-config
     )
 
-    missing_pkgs=()
     for pkg in "${pkgs[@]}"; do
         if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
             missing_pkgs+=("$pkg")
@@ -141,6 +137,7 @@ create_soft_links() {
         log "Created /usr/local/lib/pkgconfig directory"
     fi
     if [[ -d "$install_dir/lib/pkgconfig" ]]; then
+        local -a pc_files=()
         pc_files=("$install_dir/lib/pkgconfig"/*.pc)
         if [[ ${#pc_files[@]} -eq 0 ]]; then
             warn "No .pc files found in $install_dir/lib/pkgconfig"
@@ -204,15 +201,18 @@ while [[ "$#" -gt 0 ]]; do
 done
 
 main_menu() {
-    script_ver=1.3
+    script_ver=1.4
     prog_name="libhwy"
+    echo "$prog_name build script - version $script_ver"
     version=$(curl -fsS "https://github.com/google/highway/tags" | grep -oP '/tag/\K\d+\.\d+\.\d+' | sort -ruV | head -n1)
     archive_name="$prog_name-$version"
     install_dir="/usr/local/programs/$archive_name"
-    cwd="$PWD/$archive_name-build-script"
+    cwd=$(mktemp -d -- /tmp/libhwy-build.XXXXXXXX) || exit 1
+    TMPDIR=$cwd
+    export TMPDIR
+    printf 'Build directory: %s\n' "$cwd" >&2
 
     # Create output directory
-    [[ -d "$cwd/$archive_name" ]] && sudo rm -fr "$cwd/$archive_name"
     mkdir -p "$cwd/$archive_name"
 
     if [[ -n "$libhwy_version" ]]; then

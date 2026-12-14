@@ -5,7 +5,7 @@
 # Features: Static and shared build
 # Changed: Static build to both
 # Updated: 05.06.24
-# Script version: 1.3
+# Script version: 1.4
 
 if [[ "$EUID" -eq 0 ]]; then
     echo "You must run this script without root or sudo."
@@ -19,7 +19,7 @@ YELLOW='\033[0;33m'
 NC='\033[0m' # No Color
 
 # Set the variables
-script_ver=1.3
+script_ver=1.4
 prog_name="zlib"
 version=$(curl -fsS "https://github.com/madler/$prog_name/tags/" | grep -oP 'href="[^"]*/tag/v?\K([0-9.])+' | sort -ruV | head -n1)
 archive_name="$prog_name-$version"
@@ -27,7 +27,10 @@ archive_url="https://github.com/madler/$prog_name/archive/refs/tags/v$version.ta
 archive_ext="${archive_url//*.}"
 tar_file="$archive_name.tar.$archive_ext"
 install_dir="/usr/local/programs/$archive_name"
-cwd="$PWD/$archive_name-build-script"
+cwd=$(mktemp -d -- /tmp/zlib-build.XXXXXXXX) || exit 1
+TMPDIR=$cwd
+export TMPDIR
+printf 'Build directory: %s\n' "$cwd" >&2
 
 
 # Enhanced logging and error handling
@@ -59,11 +62,10 @@ cleanup() {
 }
 
 required_packages() {
-    local -a missing_pkgs pkgs
     local pkg
+    local -a missing_pkgs=() pkgs=()
     pkgs=(build-essential ccache zlib1g-dev)
 
-    missing_pkgs=()
     for pkg in "${pkgs[@]}"; do
         if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
             missing_pkgs+=("$pkg")
@@ -128,7 +130,6 @@ create_soft_links() {
 
 main_menu() {
     # Create output directory
-    [[ -d "$cwd/$archive_name" ]] && sudo rm -fr "$cwd/$archive_name"
     mkdir -p "$cwd/$archive_name/build"
 
     required_packages

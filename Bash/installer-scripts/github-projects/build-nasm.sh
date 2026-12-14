@@ -4,7 +4,7 @@
 # Github: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-nasm.sh
 # Purpose: Build NASM
 # Updated: 07.03.24
-# Script version: 1.3
+# Script version: 1.4
 
 if [[ "$EUID" -eq 0 ]]; then
     echo "You must run this script without root or sudo."
@@ -12,13 +12,13 @@ if [[ "$EUID" -eq 0 ]]; then
 fi
 
 # Set global variables
-script_ver="1.3"
-cwd="$PWD/nasm-build-script"
+script_ver="1.4"
+cwd=$(mktemp -d -- /tmp/nasm-build.XXXXXXXX) || exit 1
+TMPDIR=$cwd
+export TMPDIR
+printf 'Build directory: %s\n' "$cwd" >&2
 install_dir="/usr/local/programs/nasm"
 debug=OFF
-
-# Create output directories
-mkdir -p "$cwd"
 
 # Figure out which compilers to use
 CC="gcc"

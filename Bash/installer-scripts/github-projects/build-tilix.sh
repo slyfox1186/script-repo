@@ -3,19 +3,22 @@
 ##  Github: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-tilix.sh
 ##  Purpose: Compile the advanced Linux Terminal, Tilix, using source code from its official GitHub repository
 ##  Updated: 04.04.24
-##  Version: 1.5
+##  Version: 1.6
 
 if [[ "$EUID" -eq 0 ]]; then
     echo "You must run this script without using root or sudo."
     exit 1
 fi
 
-script_ver="1.4"
-cwd="$PWD/tilix-build-script"
+script_ver="1.6"
+cwd=$(mktemp -d -- /tmp/tilix-build.XXXXXXXX) || exit 1
+TMPDIR=$cwd
+export TMPDIR
+printf 'Build directory: %s\n' "$cwd" >&2
 program_name="tilix"
 
 # Create the output folder and change into the build folder
-mkdir -p "$cwd" "$HOME/.config/tilix/schemes"
+mkdir -p "$HOME/.config/tilix/schemes"
 cd "$cwd" || exit 1
 
 # Print script banner

@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 
-cwd="$PWD/build-all-git-master"
+cwd=$(mktemp -d -- /tmp/all-git-build.XXXXXXXX) || exit 1
+TMPDIR=$cwd
+export TMPDIR
+printf 'Build directory: %s\n' "$cwd" >&2
 
-[[ ! -d "$cwd/completed" ]] && mkdir -p "$cwd/completed"
+mkdir "$cwd/completed" || exit 1
 
 exit_function() {
     printf "\n%s\n\n%s\n\n" \
@@ -34,7 +37,7 @@ cleanup() {
     echo
 
     case "${choice}" in
-        1) sudo rm -fr "$cwd" "$0" ;;
+        1) sudo rm -rf -- "$cwd" ;;
         2) ;;
         *) unset choice
            cleanup
@@ -64,7 +67,8 @@ if [[ -n "$missing_pkgs" ]]; then
 fi
 
 install_scripts() {
-    local script scripts
+    local script
+    local -a scripts=()
 
     mapfile -t scripts < <(sudo find ./ -maxdepth 1 -type f | sort -V)
 

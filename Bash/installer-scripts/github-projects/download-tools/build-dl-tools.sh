@@ -2,7 +2,7 @@
 
 # Purpose: install or update CMake, Ninja, Meson, and Go
 # Target:  Ubuntu 24.04 (works on other Debian/Ubuntu releases as well)
-# Script version: 5.5
+# Script version: 5.6
 #
 # CMake and Ninja are compiled with the newest gcc installed, or with the
 # newest clang when --clang is given.
@@ -24,7 +24,7 @@
 
 set -Eeuo pipefail
 
-script_ver="5.5"
+script_ver="5.6"
 all_tools="ninja cmake meson go"
 version_regex='^[0-9]+(\.[0-9]+)+$'
 # The key ID that https://cmake.org/download/ lists for release signatures
@@ -40,7 +40,7 @@ use_lto=true use_hardening=true verify=true install_deps=true
 # Working state
 state_dir="" work_dir="" probe_dir="" user_path="$PATH"
 job_pid="" job_out="" job_text="" job_sh="/bin/sh" found_version="" login_search_path=""
-made_temp_base=false created_build_base=false needs_root=false
+created_build_base=false needs_root=false
 progress_pid="" progress_on=false progress_label=""
 CC="" CXX="" cc_base="" cc_suffix="" cc_version="" tool_prefix="" cc_ar="" cc_ranlib=""
 cppflags="" cxxflags="" ldflags="" lto_flags=""
@@ -110,8 +110,18 @@ trap 'fail "Command failed on line $LINENO: $BASH_COMMAND"' ERR
 # a saved timing the bar follows the marks. Either way it stops at 99%
 # until the command has really finished.
 run_task() {
-    local bar="" label logfile start="$SECONDS" status=0 offset interrupted=false
-    local start_ms=-1 end_ms=-1 points="" profile="" key="" key_jobs="-"
+    local bar label logfile start status offset interrupted start_ms end_ms points profile key
+    local key_jobs
+    bar=""
+    start="$SECONDS"
+    status=0
+    interrupted=false
+    start_ms=-1
+    end_ms=-1
+    points=""
+    profile=""
+    key=""
+    key_jobs="-"
     if [[ "$1" == --bar ]]; then
         bar="$2"
         shift 2
@@ -128,7 +138,7 @@ run_task() {
                 [[ "$bar" != cmake ]] || key_jobs="$jobs"
                 printf -v key 'cc=%s ccv=%s lto=%s jobs=%s' "$CC" "${cc_version:-unknown}" \
                     "${lto_flags:-off}" "$key_jobs"
-                points="$(mktemp "${work_dir:-${TMPDIR:-/tmp}}/$bar.points.XXXXXX" 2>/dev/null || true)"
+                points="$(mktemp "${work_dir:-/tmp}/$bar.points.XXXXXX" 2>/dev/null || true)"
             fi
             # A Ctrl+C before the PID is recorded is held back until it is,
             # so cleanup always knows what to stop
@@ -169,7 +179,9 @@ run_task() {
 # /proc/uptime with builtins. It is a monotonic clock, so a change of the
 # system time cannot bend the timings, and it needs no process.
 uptime_ms() {
-    local up="" rest=""
+    local up rest
+    up=""
+    rest=""
     read -r up rest </proc/uptime 2>/dev/null || true
     [[ "$up" =~ ^([0-9]{1,9})\.([0-9]{2})$ ]] || return 1
     printf -v "$1" '%d' "$(( 10#${BASH_REMATCH[1]} * 1000 + 10#${BASH_REMATCH[2]} * 10 ))"
@@ -186,7 +198,14 @@ uptime_ms() {
 # runs this with "|| true", where errexit does not apply, so every step is
 # checked here.
 save_timing() {
-    local profile="$1" points="$2" key="$3" total="$4" dir tmp line ms body="" count=0 complete=false
+    local profile points key total dir tmp line ms body count complete
+    profile="$1"
+    points="$2"
+    key="$3"
+    total="$4"
+    body=""
+    count=0
+    complete=false
     (( total > 0 && total <= 999999999 )) || return 1
     [[ -f "$points" ]] || return 1
     while IFS= read -r line; do
@@ -248,12 +267,43 @@ stop_progress() {
 # are printed as bytes. The progress_ helpers work on the variables declared
 # here.
 progress_monitor() {
-    local label="$1" log="$2" skip="$3" bar="$4" start="$5" start_ms="$6"
-    local profile="$7" points="$8" key="$9" LC_ALL=C
-    local stop=false resize=true cols=80 frame=0 pct=-1 shown=-1 tick_fd="" log_fd="" tty_fd=""
-    local chunk="" carry="" skip_line=false at_eof=false drained=false n read_status=0 REPLY=""
-    local prof_end=0 j=0 record="" recorded=0
-    local -a prof_p=(-1) prof_t=(0) anchor=(0)
+    local label log skip bar start start_ms profile points key LC_ALL stop resize cols frame pct
+    local shown tick_fd log_fd tty_fd chunk carry skip_line at_eof drained n read_status REPLY
+    local prof_end j record recorded
+    local -a prof_p=() prof_t=() anchor=()
+    label="$1"
+    log="$2"
+    skip="$3"
+    bar="$4"
+    start="$5"
+    start_ms="$6"
+    profile="$7"
+    points="$8"
+    key="$9"
+    LC_ALL=C
+    stop=false
+    resize=true
+    cols=80
+    frame=0
+    pct=-1
+    shown=-1
+    tick_fd=""
+    log_fd=""
+    tty_fd=""
+    chunk=""
+    carry=""
+    skip_line=false
+    at_eof=false
+    drained=false
+    read_status=0
+    REPLY=""
+    prof_end=0
+    j=0
+    record=""
+    recorded=0
+    prof_p=(-1)
+    prof_t=(0)
+    anchor=(0)
     trap - ERR INT
     set +e +x
     trap 'stop=true' TERM
@@ -323,8 +373,15 @@ progress_monitor() {
 # run's key, and its marks rise and its times do not fall; otherwise the
 # bar runs without it.
 progress_load() {
-    local fd="" text="" end p t last_p=-1 last_t=0 i read_status=0
-    local -a lines=() ps=(-1) ts=(0)
+    local fd text end p t last_p last_t i read_status
+    local -a lines=() ps=() ts=()
+    fd=""
+    text=""
+    last_p=-1
+    last_t=0
+    read_status=0
+    ps=(-1)
+    ts=(0)
     [[ -f "$profile" ]] || return 1
     exec {fd}<"$profile" || return 1
     # Only a read that ends at the end of the file is accepted: one that
@@ -359,8 +416,12 @@ progress_load() {
 # A NUL byte ends a read and is dropped, so reads repeat until 256 KiB were
 # taken or the end of the log; at_eof says whether the end was reached.
 progress_scan() {
-    local line value total now=-1 before="$pct" part="" taken=0 read_status
+    local line value total now before part taken read_status
     local -a lines=()
+    now=-1
+    before="$pct"
+    part=""
+    taken=0
     chunk="" at_eof=false
     while (( taken < 262144 )); do
         read_status=0
@@ -424,7 +485,10 @@ progress_scan() {
 # highest mark. shown never goes down and stays under 100% (990) while the
 # command runs.
 progress_estimate() {
-    local now=-1 tj aj next r=1000 seg est=-1
+    local now tj aj next r seg est
+    now=-1
+    r=1000
+    est=-1
     if (( prof_end > 0 )) && uptime_ms now; then
         now=$(( now - start_ms ))
         tj=${prof_t[j]} aj=${anchor[j]:-0}
@@ -449,7 +513,9 @@ progress_estimate() {
 # glyph_run VARIABLE COUNT GLYPH sets VARIABLE to GLYPH repeated COUNT times,
 # without a subshell
 glyph_run() {
-    local -n glyph_out="$1"
+    local glyph_out
+    glyph_out="$1"
+    local -n glyph_out
     printf -v glyph_out '%*s' "$2" ''
     glyph_out="${glyph_out// /$3}"
 }
@@ -464,8 +530,12 @@ glyph_run() {
 # bar is left out; when even the text does not fit, the label is shortened
 # with "…", and below 30 columns nothing is drawn.
 progress_frame() {
-    local elapsed="$(( SECONDS - start ))s" spin width labelw=44 text="$label"
-    local content tail tail_w=0 cells=0 steps full half filled empty
+    local elapsed spin width labelw text content tail tail_w cells steps full half filled empty
+    elapsed="$(( SECONDS - start ))s"
+    labelw=44
+    text="$label"
+    tail_w=0
+    cells=0
     spin="${spin_frames[frame % ${#spin_frames[@]}]}"
     width=$(( cols - 1 ))
     (( width >= 30 )) || return 0
@@ -530,7 +600,7 @@ opt_table="$(cat <<EOF
 |--no-lto||use_lto=false|Turn off link time optimization.
 |--no-hardening||use_hardening=false|Turn off the security hardening flags.
 -j|--jobs|N|jobs|Parallel build jobs.|@$jobs
--b|--build-directory|DIR|build_base|Where to download and compile.|@a new temporary directory
+-b|--build-directory|DIR|build_base|Where to download and compile.|@a private directory under /tmp
 -k|--keep-build||keep_build=true|Keep the build directory when finished.
 #BEHAVIOR
 -f|--force||force=true|Reinstall even when the installed version is|already the wanted one.
@@ -551,8 +621,8 @@ EOF
 # they take are cyan, section titles are bold yellow (color first, because the
 # color code resets bold), and defaults are dim.
 print_usage() {
-    local -a f
     local flags pad line desc args
+    local -a f=()
     printf '%s%s%s %sv%s%s\n%s\n' "$CYAN$BOLD" "build-tools.sh" "$NC" "$DIM" "$script_ver" "$NC" \
         "Install or update CMake, Ninja, Meson, and Go."
     printf '\n%sUSAGE%s\n  %s%s%s [%sOPTIONS%s]\n' "$YELLOW$BOLD" "$NC" "$BOLD" "${0##*/}" "$NC" "$CYAN" "$NC"
@@ -589,8 +659,9 @@ EOF
 }
 
 parse_args() {
-    local arg short long value target rest key tool entry tilde='~'
+    local arg short long value target rest key tool entry tilde
     local -A takes=() sets=()
+    tilde='~'
 
     while IFS='|' read -r short long value target rest; do
         [[ -n "$long" ]] || continue
@@ -604,6 +675,7 @@ parse_args() {
         # Accept both "--option value" and "--option=value"
         if [[ "$1" == --*=* ]]; then
             arg="$1"
+            [[ -n ${takes[${arg%%=*}]:-} ]] || fail "Invalid option: $1"
             shift
             set -- "${arg%%=*}" "${arg#*=}" "$@"
         fi
@@ -616,10 +688,11 @@ parse_args() {
         if [[ -n "${takes[$1]}" ]]; then
             [[ $# -ge 2 && -n "$2" ]] || fail "Option $1 requires a value."
             [[ "$2" != -* ]] || fail "Option $1 requires a value, but got another option: $2"
-            declare -g "${sets[$1]}=$2"
+            printf -v "${sets[$1]}" '%s' "$2"
             shift 2
         else
-            declare -g "${sets[$1]}"
+            target=${sets[$1]}
+            printf -v "${target%%=*}" '%s' "${target#*=}"
             shift
         fi
     done
@@ -686,7 +759,8 @@ setup_toolchain() {
 # reports. GCC's -dumpversion gives only the major version (since GCC 7), so
 # GCC is asked for -dumpfullversion. Clang's -dumpversion is the full version.
 compiler_version() {
-    local flag="-dumpversion" out
+    local flag out
+    flag="-dumpversion"
     [[ "$compiler" != gcc ]] || flag="-dumpfullversion"
     out="$("$1" "$flag" 2>/dev/null)" || return 1
     [[ "$out" =~ $version_regex ]] || return 1
@@ -705,7 +779,9 @@ version_newer() {
 # With no pair installed, CC and CXX stay the plain names, which the package
 # check then installs.
 find_compiler() {
-    local cxx_name="g++" name_regex="^$compiler(-[0-9]+(\.[0-9]+)*)?$" dir bin cxx ver cxx_ver
+    local cxx_name name_regex dir bin cxx ver cxx_ver
+    cxx_name="g++"
+    name_regex="^$compiler(-[0-9]+(\.[0-9]+)*)?$"
     [[ "$compiler" != clang ]] || cxx_name="clang++"
     CC="$compiler" CXX="$cxx_name" cc_version=""
     for dir in /usr/bin /bin /usr/local/bin; do
@@ -726,7 +802,8 @@ find_compiler() {
 # compiler_tool NAME prints the path of the archive tool NAME (ar or ranlib)
 # that matches the compiler, looked for beside the compiler first, or nothing
 compiler_tool() {
-    local name="$tool_prefix$1$cc_suffix"
+    local name
+    name="$tool_prefix$1$cc_suffix"
     if [[ "$CC" == */* && -x "${CC%/*}/$name" ]]; then
         printf '%s\n' "${CC%/*}/$name"
     else
@@ -749,7 +826,8 @@ require_root() {
 # check_prefix_access MESSAGE: root is only needed when the prefix is not
 # writable by the current user. A dry run notes it and carries on.
 check_prefix_access() {
-    local probe="$install_dir"
+    local probe
+    probe="$install_dir"
     while [[ ! -e "$probe" ]]; do
         probe="$(dirname "$probe")"
     done
@@ -764,8 +842,9 @@ fetch()  { curl -fsSL --connect-timeout 15 --retry 3 --retry-delay 2 "$@"; }
 sha256() { sha256sum "$1" | cut -d' ' -f1; }
 
 required_packages() {
-    local -a pkgs=(ca-certificates curl git tar gzip python3) missing=() apt_opts=()
     local pkg
+    local -a pkgs=() missing=() apt_opts=()
+    pkgs=(ca-certificates curl git tar gzip python3)
     [[ "$install_deps" == true ]] || return 0
 
     if wants cmake || wants ninja; then
@@ -850,8 +929,12 @@ timeout_bin() { type -P gnutimeout || type -P timeout; }
 # ends; background commands ignore Ctrl+C themselves. The timeout stops
 # COMMAND after SECONDS and kills it 5 seconds later if it ignores that.
 run_bounded() {
-    local secs="$1" search_path="$2" status=0 interrupted=false tool_timeout tool_setsid start
+    local secs search_path status interrupted tool_timeout tool_setsid start
     local -a prefix=()
+    secs="$1"
+    search_path="$2"
+    status=0
+    interrupted=false
     shift 2
     tool_timeout="$(timeout_bin)" || return 1
     tool_setsid="$(type -P setsid)" || return 1
@@ -889,7 +972,9 @@ run_bounded() {
 # job is already gone, and cleanup runs this, so none of them can stop the
 # script or change its exit status.
 end_job() {
-    local leader="" pid tries=0
+    local leader pid tries
+    leader=""
+    tries=0
     [[ -n "$job_pid" ]] || return 0
     leader="$(sed -n '1s/^@@LEADER@@//p' -- "$job_out" 2>/dev/null || true)"
     if [[ "${1:-}" != reaped ]]; then
@@ -919,8 +1004,13 @@ end_job() {
 # version. 1: it failed or timed out, even if it printed a version first.
 # 2: it ran but printed no version.
 run_version() {
-    local bin="$1" tool="$2" search_path="${3:-}" status=0
-    local -a cmd=("$bin" --version)
+    local bin tool search_path status
+    local -a cmd=()
+    bin="$1"
+    tool="$2"
+    search_path="${3:-}"
+    status=0
+    cmd=("$bin" --version)
     found_version=""
     [[ "$tool" != go ]] || cmd=("$bin" version)
     run_bounded 10 "$search_path" "${cmd[@]}" || status=$?
@@ -931,7 +1021,8 @@ run_version() {
 
 # Sets found_version to the version of TOOL that this prefix provides, or nothing
 installed_version() {
-    local bin="$install_dir/bin/$1"
+    local bin
+    bin="$install_dir/bin/$1"
     found_version=""
     [[ -x "$bin" ]] || return 0
     run_version "$bin" "$1" || true
@@ -978,9 +1069,11 @@ probe() {
 # Each GROUP is one flag, or several that only make sense together. A group
 # that passes the probe is appended to VARIABLE, the rest are remembered.
 add_flags() {
-    local -n target="$1"
-    local extra="$2" group
-    local -a words extra_words=()
+    local target extra group
+    local -a words=() extra_words=()
+    target="$1"
+    local -n target
+    extra="$2"
     shift 2
     [[ -n "$extra" ]] && read -ra extra_words <<<"$extra"
     for group in "$@"; do
@@ -1000,9 +1093,11 @@ add_flags() {
 # -fstrict-flex-arrays=3 is left out because it can turn legacy trailing
 # arrays in third party code into runtime aborts.
 select_flags() {
-    local linker="" hard=""
+    local linker hard
+    linker=""
+    hard=""
 
-    probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/build-tools-probe.XXXXXX")"
+    probe_dir="$(mktemp -d "/tmp/build-tools-probe.XXXXXX")"
     printf '#include <cstdlib>\n#include <string>\nint main() { return std::string("x").size() == 1 ? EXIT_SUCCESS : EXIT_FAILURE; }\n' >"$probe_dir/probe.cc"
     probe || fail "The compiler $CXX cannot build a simple C++ program."
     cppflags="" cxxflags="-pipe" ldflags="" lto_flags="" skipped_flags=()
@@ -1075,7 +1170,8 @@ select_flags() {
 # come from, and which hardening features are really present. Each hardening
 # row is "label ; readelf option ; pattern that proves it is present".
 binary_report() {
-    local bin="$1" outside runpath lib label opt regex out rows
+    local bin outside runpath lib label opt regex out rows
+    bin="$1"
     outside="$(ldd "$bin" 2>/dev/null | awk '$3 ~ /^\// && $3 !~ /^\/(usr\/)?lib(64)?\// { print $3 }' || true)"
     runpath="$(readelf -dW "$bin" 2>/dev/null | grep -oP '(RPATH|RUNPATH).*\[\K[^]]+' || true)"
     if [[ -z "$outside$runpath" ]]; then
@@ -1146,9 +1242,10 @@ remove_entries() {
 # commit_manifest TOOL records the paths collected in the manifest array and
 # removes whatever the previous install of TOOL had that this one does not
 commit_manifest() {
-    local file="$state_dir/$1.manifest" entry
+    local file entry
     local -a old=() stale=()
     local -A keep=()
+    file="$state_dir/$1.manifest"
     [[ -f "$file" ]] && mapfile -t old <"$file"
     for entry in "${manifest[@]}"; do keep[$entry]=1; done
     for entry in "${old[@]}"; do
@@ -1168,7 +1265,8 @@ commit_manifest() {
 # replaces existing files and symlinks instead of writing through them, and
 # --no-overwrite-dir leaves the permissions of existing directories alone.
 install_tree() {
-    local root="$1" path
+    local root path
+    root="$1"
     mkdir -p "$install_dir"
     tar -C "$root" -cf - . | tar -C "$install_dir" -xf - --no-same-owner --no-overwrite-dir
     while IFS= read -r -d '' path; do
@@ -1180,8 +1278,9 @@ install_tree() {
 # removed even without a manifest, since a step can save its timing and the
 # install still fail later.
 uninstall_tools() {
-    local tool file entry noun found=false
-    local -a entries timings
+    local tool file entry noun found
+    local -a entries=() timings=()
+    found=false
     check_prefix_access "Removing files from $install_dir needs root."
     step "Uninstall from $install_dir"
     for tool in $tools; do
@@ -1231,7 +1330,11 @@ uninstall_tools() {
 # into DIR. Some proxies block archive downloads, so a shallow clone of the
 # tag is the fallback.
 get_source() {
-    local repo="$1" ver="$2" dir="$3" url="https://github.com/$1/archive/refs/tags/v$2.tar.gz"
+    local repo ver dir url
+    repo="$1"
+    ver="$2"
+    dir="$3"
+    url="https://github.com/$1/archive/refs/tags/v$2.tar.gz"
     [[ -z "${4:-}" ]] || url="https://github.com/$repo/releases/download/v$ver/$4"
     mkdir -p "$dir"
     if fetch -o "$dir.tar.gz" "$url" 2>/dev/null; then
@@ -1246,8 +1349,12 @@ get_source() {
 }
 
 install_ninja() {
-    local ver="$1" src="$work_dir/ninja" stage="$work_dir/ninja-stage" pair
-    local -a env_vars=("CXX=$CXX" "CXXFLAGS=${cppflags:+$cppflags }$cxxflags${lto_flags:+ $lto_flags}" "LDFLAGS=${lto_flags:+$lto_flags }$ldflags")
+    local ver src stage pair
+    local -a env_vars=()
+    ver="$1"
+    src="$work_dir/ninja"
+    stage="$work_dir/ninja-stage"
+    env_vars=("CXX=$CXX" "CXXFLAGS=${cppflags:+$cppflags }$cxxflags${lto_flags:+ $lto_flags}" "LDFLAGS=${lto_flags:+$lto_flags }$ldflags")
     [[ -z "$lto_flags" ]] || env_vars+=("AR=$cc_ar")
 
     # Upstream publishes no checksums or signatures for Ninja's source
@@ -1300,8 +1407,12 @@ c_system_includes() {
 # signature on the list is checked when Kitware's key can be fetched from the
 # keyserver the download page links to, and a bad signature is always fatal.
 verify_cmake() {
-    local dir="$1" ver="$2" base="https://github.com/Kitware/CMake/releases/download/v$2"
-    local sums="$1/cmake-$2-SHA-256.txt" want key="$1/kitware.asc" out
+    local dir ver base sums want key out
+    dir="$1"
+    ver="$2"
+    base="https://github.com/Kitware/CMake/releases/download/v$2"
+    sums="$1/cmake-$2-SHA-256.txt"
+    key="$1/kitware.asc"
 
     fetch -o "$sums" "$base/cmake-$ver-SHA-256.txt" || fail "Could not download the CMake checksum list. Use --skip-verify to build without it."
     want="$(awk -v f="cmake-$ver.tar.gz" '$2 == f { print $1 }' "$sums")"
@@ -1325,8 +1436,13 @@ verify_cmake() {
 }
 
 install_cmake() {
-    local ver="$1" src="$work_dir/cmake" stage="$work_dir/cmake-stage" flags="${cppflags:+$cppflags }$cxxflags" cflags ignore
-    local -a cmake_args=(-DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DCMAKE_USE_OPENSSL=ON)
+    local ver src stage flags cflags ignore
+    local -a cmake_args=()
+    ver="$1"
+    src="$work_dir/cmake"
+    stage="$work_dir/cmake-stage"
+    flags="${cppflags:+$cppflags }$cxxflags"
+    cmake_args=(-DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DCMAKE_USE_OPENSSL=ON)
     # Use CMake's own switch for LTO, and the system OpenSSL when it is there
     [[ -z "$lto_flags" ]] || cmake_args+=(-DCMake_BUILD_LTO=ON)
     [[ ! -f /usr/include/openssl/ssl.h ]] || cmake_args+=(-DOPENSSL_ROOT_DIR=/usr)
@@ -1366,7 +1482,9 @@ install_cmake() {
 }
 
 install_meson() {
-    local ver="$1" venv="$install_dir/lib/build-tools/meson"
+    local ver venv
+    ver="$1"
+    venv="$install_dir/lib/build-tools/meson"
     # A fresh virtual environment each time, made with the system Python, so
     # nothing is left over from the previous version
     rm -rf -- "$venv"
@@ -1381,7 +1499,9 @@ install_meson() {
 }
 
 install_go() {
-    local ver="$1" arch file want stage="$work_dir/go-stage"
+    local ver arch file want stage
+    ver="$1"
+    stage="$work_dir/go-stage"
     case "$(uname -m)" in
         x86_64)  arch="amd64" ;;
         aarch64) arch="arm64" ;;
@@ -1429,7 +1549,8 @@ login_field() { getent passwd "${SUDO_USER:-$(id -un)}" | cut -d: -f"$1"; }
 # whatever their startup files print is ignored. No marked line (the shell
 # failed, or the timeout stopped it first) is a failure.
 login_path() {
-    local shell line search_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    local shell line search_path
+    search_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     login_search_path=""
     shell="$(login_field 7)"
     [[ -x "$shell" ]] || return 1
@@ -1450,7 +1571,9 @@ login_path() {
 # that PATH is root's, so it checks a fresh login shell of the person who
 # called sudo. A copy that is ahead is run to show whether it works.
 path_report() {
-    local tool first status note where search_path="" shadowed=false
+    local tool first status note where search_path shadowed
+    search_path=""
+    shadowed=false
     if [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
         where="a fresh login shell for $SUDO_USER"
         if login_path; then
@@ -1541,22 +1664,19 @@ cleanup() {
     [[ "$keep_build" == true || -z "$work_dir" ]] && return 0
     # Leave the directory first, since it may be the one being removed
     cd / 2>/dev/null || true
-    if [[ "$made_temp_base" == true ]]; then
-        rm -rf -- "$build_base"
-    else
-        rm -rf -- "$work_dir"
-        # A --build-directory that this run created is removed too, but only
-        # if nothing else is in it. One that already existed is left alone.
-        if [[ "$created_build_base" == true ]]; then
-            rmdir -- "$build_base" 2>/dev/null || true
-        fi
+    rm -rf -- "$work_dir"
+    if [[ "$created_build_base" == true ]]; then
+        rmdir -- "$build_base" 2>/dev/null || true
     fi
     [[ -e "$work_dir" ]] || item "Build files" "removed"
     return 0
 }
 
 main() {
-    local tool todo=""
+    local TMPDIR tool todo
+    todo=""
+    TMPDIR=/tmp
+    export TMPDIR
 
     orig_args=("$@")
     parse_args "$@"
@@ -1567,7 +1687,7 @@ main() {
     fi
 
     trap cleanup EXIT
-    job_out="$(mktemp "${TMPDIR:-/tmp}/build-tools-job.XXXXXX")"
+    job_out="$(mktemp "/tmp/build-tools-job.XXXXXX")"
     setup_toolchain
     step "Prepare"
     item "Prefix" "$install_dir"
@@ -1607,17 +1727,13 @@ main() {
         exit 0
     fi
 
-    if [[ -z "$build_base" ]]; then
-        build_base="$(mktemp -d "${TMPDIR:-/tmp}/build-tools-script.XXXXXX")"
-        made_temp_base=true
-    else
+    if [[ -n "$build_base" ]]; then
         build_base="$(realpath -m -- "$build_base")"
         [[ -d "$build_base" ]] || created_build_base=true
         mkdir -p "$build_base"
     fi
-    work_dir="$build_base/build-tools-work"
-    rm -rf -- "$work_dir"
-    mkdir -p "$work_dir"
+    work_dir=$(mktemp -d -- "${build_base:-/tmp}/build-tools-work.XXXXXXXX")
+    TMPDIR=$work_dir
 
     for tool in $todo; do
         step "${tool^} ${latest[$tool]}"

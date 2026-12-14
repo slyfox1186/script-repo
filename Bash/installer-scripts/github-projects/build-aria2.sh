@@ -16,9 +16,9 @@ chrome_user_agent() {
 ##  Github Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-aria2.sh
 ##  Purpose: Build aria2 from source code with hardening options
 ##  Updated: 11.07.26
-##  Script version: 2.12
+##  Script version: 2.13
 
-script_ver="2.12"
+script_ver="2.13"
 
 GREEN='\033[0;32m'
 YELLOW='\033[0;33m'
@@ -331,7 +331,9 @@ report_failure() {
 
 start_build() {
     local cares_version sqlite_version
-    temp_dir=$(mktemp -d -t aria2-build.XXXXXXXX) || fail "Failed to create a temporary build directory."
+    temp_dir=$(mktemp -d -- /tmp/aria2-build.XXXXXXXX) || exit 1
+    TMPDIR=$temp_dir
+    export TMPDIR
     trap 'report_failure "$?"' EXIT
     log "Build directory: ${temp_dir}"
 

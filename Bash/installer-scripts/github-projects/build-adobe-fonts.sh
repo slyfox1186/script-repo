@@ -3,7 +3,7 @@
 ## GitHub: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-adobe-fonts.sh
 ## Purpose: Install Adobe Sans, Pro, and Serif fonts system-wide
 ## Created: 03.19.24
-## Script version: 1.3
+## Script version: 1.4
 
 set -eo pipefail
 
@@ -32,11 +32,14 @@ if [[ "$EUID" == 0 ]]; then
 fi
 
 # Set the variables
-script_ver=1.3
+script_ver=1.4
 pro_url="https://github.com/adobe-fonts/source-code-pro/archive/refs/tags/2.042R-u/1.062R-i/1.026R-vf.tar.gz"
 sans_url="https://github.com/adobe-fonts/source-sans/archive/refs/tags/3.052.tar.gz"
 serif_url="https://github.com/adobe-fonts/source-serif/archive/refs/tags/4.005.tar.gz"
-cwd="$HOME/adobe-fonts-installer"
+cwd=$(mktemp -d -- /tmp/adobe-fonts-build.XXXXXXXX) || exit 1
+TMPDIR=$cwd
+export TMPDIR
+printf 'Build directory: %s\n' "$cwd" >&2
 pro_dir="$cwd/pro-source"
 sans_dir="$cwd/sans-source"
 serif_dir="$cwd/serif-source"
@@ -73,9 +76,10 @@ setup_directories() {
 
 # Function to download and extract fonts
 download_and_extract() {
-    local url="$1"
-    local dir="$2"
-    local tarball="$dir.tar.gz"
+    local url dir tarball
+    url="$1"
+    dir="$2"
+    tarball="$dir.tar.gz"
 
     echo
     log "Downloading $tarball from $url"
@@ -87,8 +91,9 @@ download_and_extract() {
 
 # Function to move font files
 move_fonts() {
-    local source_dir="$1"
-    local install_dir="$2"
+    local source_dir install_dir
+    source_dir="$1"
+    install_dir="$2"
     
     log "Moving fonts from $source_dir to $install_dir..."
     find "$source_dir" -type f \( -name "*.ttf" -o -name "*.otf" -o -name "*.woff" \) -exec sudo mv -f {} "$install_dir" \;

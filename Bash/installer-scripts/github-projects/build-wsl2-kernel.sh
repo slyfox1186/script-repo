@@ -4,7 +4,7 @@
 # GitHub: https://github.com/slyfox1186/wsl2-kernel-build-script/blob/main/build-kernel.sh
 # Purpose: Build Official WSL2 Kernels
 # Updated: 07.03.24
-# Script version: 3.3
+# Script version: 3.4
 
 # Color variables
 RED='\033[0;31m'
@@ -128,8 +128,8 @@ fi
 if [[ -z "$output_directory" ]]; then
     script_dir="$PWD" # Use current directory if no output directory is specified
 else
-    script_dir="$output_directory"
-    mkdir -p "$script_dir" # Create output directory if it does not exist
+    mkdir -p -- "$output_directory" || exit 1
+    script_dir=$(realpath -- "$output_directory") || exit 1
 fi
 
 # Set compiler optimizations
@@ -154,7 +154,7 @@ announce_options() {
     else
         log "Version: Using the latest available version"
     fi
-    log "Output directory: ${output_directory:-"Default directory ($PWD)"}"
+    log "Output directory: $script_dir"
 }
 
 prompt_wsl_script() {
@@ -178,8 +178,8 @@ prompt_wsl_script() {
 }
 
 install_required_packages() {
-    local -a pkgs missing_packages=()
     local pkg
+    local -a pkgs=() missing_packages=()
     pkgs=(
         bc bison build-essential ccache cmake curl debootstrap dwarves flex g++
         g++-s390x-linux-gnu gcc gcc-s390x-linux-gnu gdb-multiarch git libcap-dev
@@ -280,9 +280,6 @@ install_kernel() {
 
     log "Successfully downloaded the source code file \"$version\""
 
-    # Remove any leftover files from previous runs
-    [[ -d "$working" ]] && rm -fr "$working"
-
     # Get the working directory ready
     mkdir -p "$working"
 
@@ -303,13 +300,15 @@ install_kernel() {
     else
         locate_vmlinux=$(find "$PWD" -maxdepth 1 -type f -name vmlinux | head -n1)
         if [[ -f "$locate_vmlinux" ]]; then
-            cp -f "$locate_vmlinux" "$script_dir/vmlinux"
+            cp -f "$locate_vmlinux" "$script_dir/vmlinux" || exit 1
             log "Kernel build successful. vmlinux moved to the specified output directory: $script_dir"
 
             local choice
             read -rp "Do you want to delete the build directory? (y/n): " choice
             if [[ "$choice" = "y" ]]; then
-                rm -fr "$working"
+                cd "$launch_dir" || exit 1
+                TMPDIR=/tmp
+                rm -rf -- "$parent" || exit 1
                 log "Build directory cleaned up."
             else
                 log "Build directory retained as per user choice."
@@ -321,24 +320,20 @@ install_kernel() {
 }
 
 # Run the kernel building code
-cwd="$PWD"
-parent="/tmp/wsl2-build-script"
+launch_dir="$PWD"
+parent=$(mktemp -d -- /tmp/wsl2-kernel-build.XXXXXXXX) || exit 1
+TMPDIR=$parent
+export TMPDIR
+printf 'Build directory: %s\n' "$parent" >&2
 working="$parent/working"
 error_log="$parent/error.log"
 
-# Create the parent parent directory and the build directory within it
-mkdir -p "$parent"
 cd "$parent" || exit 1
 
 install_kernel
-if [[ -f "$cwd/vmlinux" ]]; then
-    log "The file \"vmlinux\" can be found in this script's directory."
-else
-    warn "Failed to move the file \"vmlinux\" to the script's directory."
-fi
 
 # Prompt and run the .wslconfig generator script
-cd "$cwd" || exit 1
+cd "$launch_dir" || exit 1
 prompt_wsl_script
 if [[ -f ".wslconfig" ]]; then
     log "The \".wslconfig\" file can be found in this script's directory."

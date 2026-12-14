@@ -52,8 +52,13 @@ done
 sudo apt update
 sudo apt install -y git build-essential libncurses-dev bison flex libssl-dev libelf-dev
 
-# Create a temporary directory for the kernel source
-temp_dir=$(mktemp -d)
+if [[ -n $CONFIG_FILE ]]; then
+    CONFIG_FILE=$(realpath -e -- "$CONFIG_FILE") || handle_error "Cannot resolve the kernel config"
+fi
+temp_dir=$(mktemp -d -- /tmp/linux-kernel-build.XXXXXXXX) || exit 1
+TMPDIR=$temp_dir
+export TMPDIR
+printf 'Build directory: %s\n' "$temp_dir" >&2
 cd "$temp_dir" || handle_error "Failed to change directory to $temp_dir"
 
 # Get the latest stable kernel version if not specified

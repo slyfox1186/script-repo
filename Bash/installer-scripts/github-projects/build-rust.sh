@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 
-RUST_SRC_DIR="rust-build-script"
-
 # Function to log messages
 log() {
     echo "[INFO] $1"
@@ -12,8 +10,6 @@ fail() {
     echo "[ERROR] $1"
     exit 1
 }
-# Cleanup leftover files from previous runs
-[[ -d "$RUST_SRC_DIR" ]] && rm -fr "$RUST_SRC_DIR"
 
 install_rustc_fn() {
     get_rustc_ver=$(rustc --version | grep -Eo '[0-9\.]+' | head -n1)
@@ -31,7 +27,11 @@ install_rustc_fn() {
 
 install_rustc_fn
 
-# Shallow clone option (uncomment if needed)
+cwd=$(mktemp -d -- /tmp/rust-build.XXXXXXXX) || exit 1
+TMPDIR=$cwd
+export TMPDIR
+printf 'Build directory: %s\n' "$cwd" >&2
+RUST_SRC_DIR="$cwd/rust"
 log "Performing a shallow clone of the Rust repository..."
 git clone --depth 1 "https://github.com/rust-lang/rust.git" "$RUST_SRC_DIR" || fail "Failed to perform a shallow clone."
 cd "$RUST_SRC_DIR" || fail "Failed to change directory to the cloned repository."
@@ -44,12 +44,19 @@ log "Creating a config.toml file..."
 log "Building the compiler..."
 ./x build library || fail "Failed to build the compiler."
 
-# Creating rustup toolchains
-log "Creating rustup toolchains..."
-rustup toolchain link stage0 build/host/stage0-sysroot || fail "Failed to create stage0 toolchain."
-rustup toolchain link stage1 build/host/stage1 || fail "Failed to create stage1 toolchain."
-rustup toolchain link stage2 build/host/stage2 || fail "Failed to create stage2 toolchain."
+# rustup links to the sysroot, so installed toolchains must survive cleanup.
+toolchains="${RUSTUP_HOME:-$HOME/.rustup}/local"
+mkdir -p "$toolchains" || exit 1
+linked=false
+for stage in stage0-sysroot stage1 stage2; do
+    [[ -x build/host/$stage/bin/rustc ]] || continue
+    name=${stage%-sysroot}
+    cp -aL -- "build/host/$stage" "$toolchains/" || fail "Cannot save $name"
+    rustup toolchain link "$name" "$toolchains/$stage" || fail "Cannot link $name"
+    linked=true
+done
+[[ $linked == true ]] || fail "No Rust toolchain built. Check $cwd."
 
+cd /tmp || exit 1
+rm -rf -- "$cwd"
 log "Rust compiler installation and build process completed successfully."
-
-rm -fr "$RUST_SRC_DIR"

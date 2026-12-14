@@ -23,15 +23,10 @@ case "$choice" in
     2) exit 0 ;;
 esac
 
-# Define the master folder variables
-script_dir="$PWD"
-cwd="$script_dir/cargo-build-script"
-
-# Create the master build folder if it doesn't exist
-[[ -d "$cwd" ]] && sudo rm -fr "$cwd"
-mkdir -p "$cwd"
-
-# Change into the master build folder
+cwd=$(mktemp -d -- /tmp/cargo-build.XXXXXXXX) || exit 1
+TMPDIR=$cwd
+export TMPDIR
+printf 'Build directory: %s\n' "$cwd" >&2
 cd "$cwd" || exit 1
 
 # Ensure required tools are installed
@@ -67,9 +62,6 @@ if [[ ! -f "cargo-${latest_version}.tar.gz" ]]; then
 else
     echo "The source files have already been downloaded."
 fi
-
-# Delete the source files output directory if it exists
-[[ -d "cargo-${latest_version}" ]] && sudo rm -fr "cargo-${latest_version}"
 
 # Create the source files output directory
 mkdir "cargo-${latest_version}"

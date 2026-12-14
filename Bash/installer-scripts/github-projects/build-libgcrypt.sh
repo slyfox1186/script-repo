@@ -3,7 +3,7 @@
 
 ##  Install libgcrypt LTS + libgcrypt-error
 ##  Updated: 07.03.23
-##  Script version: 1.1
+##  Script version: 1.2
 
 if [[ "$EUID" -eq 0 ]]; then
     echo "You must run this script without root or sudo."
@@ -11,14 +11,17 @@ if [[ "$EUID" -eq 0 ]]; then
 fi
 
 # Set the variables
-script_ver="1.1"
+script_ver="1.2"
 version1=$(curl -fsS "https://gnupg.org/ftp/gcrypt/libgcrypt/" | grep -oP 'libgcrypt-\K\d+\.\d+\.\d+' | sort -ruV | head -n1)
 version2=$(curl -fsS "https://gnupg.org/ftp/gcrypt/libgpg-error/" | grep -oP 'libgpg-error-\K\d+\.\d+' | sort -ruV | head -n1)
 prog_name1="libgcrypt"
 prog_name2="libgpg-error"
 archive_name1="$prog_name1-$version1"
 archive_name2="$prog_name2-$version2"
-cwd="$PWD/gcrypt-build-script"
+cwd=$(mktemp -d -- /tmp/libgcrypt-build.XXXXXXXX) || exit 1
+TMPDIR=$cwd
+export TMPDIR
+printf 'Build directory: %s\n' "$cwd" >&2
 packages="$cwd/packages"
 workspace="$cwd/workspace"
 debug=OFF

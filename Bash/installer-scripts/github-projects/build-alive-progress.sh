@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
 
+cwd=$(mktemp -d -- /tmp/alive-progress-build.XXXXXXXX) || exit 1
+TMPDIR=$cwd
+export TMPDIR
+printf 'Build directory: %s\n' "$cwd" >&2
+cd "$cwd" || exit 1
+
 # Repository details
 NAME="alive-progress"
 REPO="rsalmei/$NAME"
@@ -47,9 +53,7 @@ if ! pip install --user .; then
     exit 1
 fi
 
-# Clean up
-cd ../
-sudo rm -rf "$NAME-$TAG_NAME-build-script"
-sudo rm "$NAME-$TAG_NAME-build-script.tar.gz"
+cd /tmp || exit 1
+rm -rf -- "$cwd"
 
 echo "Installation of $REPO $TAG_NAME completed."

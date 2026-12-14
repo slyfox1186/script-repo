@@ -4,7 +4,7 @@
 ##  Github Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-libpng.sh
 ##  Purpose: Build GNU libpng
 ##  Updated: 07.03.23
-##  Script version: 1.2
+##  Script version: 1.3
 
 if [[ "$EUID" -eq 0 ]]; then
     echo "You must run this script without root or sudo."
@@ -12,9 +12,12 @@ if [[ "$EUID" -eq 0 ]]; then
 fi
 
 # Set variables
-script_ver="1.2"
+script_ver="1.3"
 prog_name="libpng"
-cwd="$PWD/libpng-build-script"
+cwd=$(mktemp -d -- /tmp/libpng-build.XXXXXXXX) || exit 1
+TMPDIR=$cwd
+export TMPDIR
+printf 'Build directory: %s\n' "$cwd" >&2
 version=$(curl -fsS "https://github.com/pnggroup/libpng/tags/" | grep -oP '/tag/v\K\d+\.\d+\.\d+' | head -n1)
 archive_name="$prog_name-$version"
 install_dir="/usr/local/programs/$archive_name"
@@ -37,10 +40,6 @@ echo "libpng build script - v${script_ver}"
 echo "==============================================="
 echo
 
-# Create output directory
-
-[[ -d "$cwd" ]] && sudo rm -fr "$cwd"
-mkdir -p "$cwd"
 
 # Set the c+cpp compilers
 CC="gcc"

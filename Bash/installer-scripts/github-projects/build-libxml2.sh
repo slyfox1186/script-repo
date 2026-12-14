@@ -3,7 +3,7 @@
 # Github Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-libxml2.sh
 # Purpose: Build libxml2
 # Updated: 07.03.24
-# Script version: 1.7
+# Script version: 1.8
 
 CYAN='\033[0;36m'
 GREEN='\033[0;32m'
@@ -12,9 +12,8 @@ YELLOW='\033[0;33m'
 NC='\033[0m'
 
 # Set the variables
-script_ver="1.7"
+script_ver="1.8"
 prog_name="libxml2"
-cwd="$PWD/$prog_name-build-script"
 compiler="gcc"
 debug="OFF"
 
@@ -55,8 +54,8 @@ cleanup() {
 }
 
 required_packages() {
-    local -a missing_pkgs pkgs
     local pkg
+    local -a missing_pkgs=() pkgs=()
     pkgs=(
         asciidoc autogen automake binutils bison build-essential bzip2
         ccache cmake curl libc6-dev libintl-perl libpth-dev libtool
@@ -64,7 +63,6 @@ required_packages() {
         python3 python3-dev python3-pip
     )
 
-    missing_pkgs=()
     for pkg in "${pkgs[@]}"; do
         if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
             missing_pkgs+=("$pkg")
@@ -282,7 +280,10 @@ main_menu() {
     tar_file="$archive_name.tar.bz2"
 
     # Create output directory
-    [[ -d "$cwd/$archive_name" ]] && sudo rm -fr "$cwd/$archive_name"
+    cwd=$(mktemp -d -- /tmp/libxml2-build.XXXXXXXX) || exit 1
+    TMPDIR=$cwd
+    export TMPDIR
+    printf 'Build directory: %s\n' "$cwd" >&2
     mkdir -p "$cwd/$archive_name"
 
     required_packages

@@ -5,7 +5,7 @@
 ##  Script: https://github.com/slyfox1186/script-repo/edit/main/Bash/Installer-Scripts/GitHub-Projects/build-mainline.sh
 ##  Github Repo: https://github.com/bkw777/mainline/tree/master
 ##  Updated: 10.03.23
-##  Script version: 1.0
+##  Script version: 1.1
 
 clear
 
@@ -15,17 +15,13 @@ if [ "${EUID}" -eq '0' ]; then
 fi
 
 # Set variables
-script_ver=1.0
+script_ver=1.1
 parent_dir="$PWD"
-cwd="${parent_dir}"/mainline-build-script
 web_repo=https://github.com/slyfox1186/script-repo
 
 printf "%s\n%s\n\n" \
-    "OpenSSL Build Script - v${script_ver}" \
+    "Mainline Build Script - v${script_ver}" \
     '==============================================='
-
-# Create output directory
-[[ ! -d "$cwd" ]] && mkdir -p "$cwd"
 
 # Set the c+cpp compilers
 CC="gcc"
@@ -103,10 +99,12 @@ if [ -n "$missing_pkgs" ]; then
 fi
 unset i missing_pkgs
 
-# Create archive output folder or clean existing
-if [ ! -d mainline ]; then
-    git clone https://github.com/bkw777/mainline.git
-fi
+cwd=$(mktemp -d -- /tmp/mainline-build.XXXXXXXX) || exit 1
+TMPDIR=$cwd
+export TMPDIR
+printf 'Build directory: %s\n' "$cwd" >&2
+cd "$cwd" || exit 1
+git clone https://github.com/bkw777/mainline.git || exit 1
 
 clear
 cd mainline || exit 1

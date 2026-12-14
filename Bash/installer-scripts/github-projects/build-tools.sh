@@ -2,7 +2,7 @@
 
 # Purpose: install or update CMake, Ninja, Meson, and Go
 # Target:  Ubuntu 24.04 (works on other Debian/Ubuntu releases as well)
-# Script version: 5.0
+# Script version: 5.1
 #
 # How each tool is installed, following its own project's documentation:
 #   CMake  built from the release tarball with ./bootstrap, after the tarball
@@ -21,7 +21,7 @@
 
 set -Eeuo pipefail
 
-script_ver="5.0"
+script_ver="5.1"
 all_tools="ninja cmake meson go"
 version_regex='^[0-9]+(\.[0-9]+)+$'
 # The key ID that https://cmake.org/download/ lists for release signatures
@@ -39,7 +39,7 @@ state_dir="" work_dir="" probe_dir="" partial_dir="" user_path="$PATH"
 # Where versions before 5.0 installed. A variable so the tests can point it
 # at a scratch directory.
 legacy_prefix="/usr/local"
-made_temp_base=false created_build_base=false needs_root=false
+created_build_base=false needs_root=false
 CC="" CXX="" cc_base="" cc_suffix="" tool_prefix=""
 cppflags="" cxxflags="" ldflags="" lto_flags=""
 orig_args=() manifest=() skipped_flags=()
@@ -75,7 +75,10 @@ trap 'fail "Command failed on line $LINENO: $BASH_COMMAND"' ERR
 # run_task LABEL LOGFILE COMMAND... runs a long command with its output sent
 # to LOGFILE, and reports the result and how long it took on one line
 run_task() {
-    local label="$1" logfile="$2" start="$SECONDS"
+    local label logfile start
+    label="$1"
+    logfile="$2"
+    start="$SECONDS"
     shift 2
     printf '    %-44s ' "$label"
     if "$@" >>"$logfile" 2>&1; then
@@ -109,7 +112,7 @@ opt_table="$(cat <<EOF
 |--no-lto||use_lto=false|Turn off link time optimization.
 |--no-hardening||use_hardening=false|Turn off the security hardening flags.
 -j|--jobs|N|jobs|Parallel build jobs.|@$jobs
--b|--build-directory|DIR|build_base|Where to download and compile.|@a new temporary directory
+-b|--build-directory|DIR|build_base|Where to download and compile.|@a private directory under /tmp
 -k|--keep-build||keep_build=true|Keep the build directory when finished.
 #BEHAVIOR
 -f|--force||force=true|Reinstall even when the installed version is|already the wanted one.
@@ -130,8 +133,8 @@ EOF
 # they take are cyan, section titles are bold yellow (color first, because the
 # color code resets bold), and defaults are dim.
 print_usage() {
-    local -a f
     local flags pad line desc args
+    local -a f=()
     printf '%s%s%s %sv%s%s\n%s\n' "$CYAN$BOLD" "build-tools.sh" "$NC" "$DIM" "$script_ver" "$NC" \
         "Install or update CMake, Ninja, Meson, and Go."
     printf '\n%sUSAGE%s\n  %s%s%s [%sOPTIONS%s]\n' "$YELLOW$BOLD" "$NC" "$BOLD" "${0##*/}" "$NC" "$CYAN" "$NC"
@@ -183,6 +186,7 @@ parse_args() {
         # Accept both "--option value" and "--option=value"
         if [[ "$1" == --*=* ]]; then
             arg="$1"
+            [[ -n ${takes[${arg%%=*}]:-} ]] || fail "Invalid option: $1"
             shift
             set -- "${arg%%=*}" "${arg#*=}" "$@"
         fi
@@ -195,10 +199,11 @@ parse_args() {
         if [[ -n "${takes[$1]}" ]]; then
             [[ $# -ge 2 && -n "$2" ]] || fail "Option $1 requires a value."
             [[ "$2" != -* ]] || fail "Option $1 requires a value, but got another option: $2"
-            declare -g "${sets[$1]}=$2"
+            printf -v "${sets[$1]}" '%s' "$2"
             shift 2
         else
-            declare -g "${sets[$1]}"
+            target=${sets[$1]}
+            printf -v "${target%%=*}" '%s' "${target#*=}"
             shift
         fi
     done
@@ -284,7 +289,8 @@ require_root() {
 # check_prefix_access MESSAGE: root is only needed when the prefix is not
 # writable by the current user. A dry run notes it and carries on.
 check_prefix_access() {
-    local probe="$install_dir"
+    local probe
+    probe="$install_dir"
     while [[ ! -e "$probe" ]]; do
         probe="$(dirname "$probe")"
     done
@@ -299,8 +305,9 @@ fetch()  { curl -fsSL --connect-timeout 15 --retry 3 --retry-delay 2 "$@"; }
 sha256() { sha256sum "$1" | cut -d' ' -f1; }
 
 required_packages() {
-    local -a pkgs=(ca-certificates curl git tar gzip python3) missing=() apt_opts=()
     local pkg
+    local -a pkgs=() missing=() apt_opts=()
+    pkgs=(ca-certificates curl git tar gzip python3)
     [[ "$install_deps" == true ]] || return 0
 
     if wants cmake || wants ninja; then
@@ -366,7 +373,8 @@ latest_version() {
 
 # The version of TOOL that this prefix provides, or nothing
 installed_version() {
-    local bin="$install_dir/bin/$1" out
+    local bin out
+    bin="$install_dir/bin/$1"
     [[ -x "$bin" ]] || return 0
     if [[ "$1" == go ]]; then
         out="$("$bin" version 2>/dev/null || true)"
@@ -417,9 +425,11 @@ probe() {
 # Each GROUP is one flag, or several that only make sense together. A group
 # that passes the probe is appended to VARIABLE, the rest are remembered.
 add_flags() {
-    local -n target="$1"
-    local extra="$2" group
-    local -a words extra_words=()
+    local target extra group
+    local -a words=() extra_words=()
+    target="$1"
+    local -n target
+    extra="$2"
     shift 2
     [[ -n "$extra" ]] && read -ra extra_words <<<"$extra"
     for group in "$@"; do
@@ -439,9 +449,11 @@ add_flags() {
 # -fstrict-flex-arrays=3 is left out because it can turn legacy trailing
 # arrays in third party code into runtime aborts.
 select_flags() {
-    local linker="" hard=""
+    local linker hard
+    linker=""
+    hard=""
 
-    probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/build-tools-probe.XXXXXX")"
+    probe_dir="$(mktemp -d "/tmp/build-tools-probe.XXXXXX")"
     printf '#include <cstdlib>\n#include <string>\nint main() { return std::string("x").size() == 1 ? EXIT_SUCCESS : EXIT_FAILURE; }\n' >"$probe_dir/probe.cc"
     probe || fail "The compiler $CXX cannot build a simple C++ program."
     cppflags="" cxxflags="-pipe" ldflags="" lto_flags="" skipped_flags=()
@@ -513,7 +525,8 @@ select_flags() {
 # come from, and which hardening features are really present. Each hardening
 # row is "label ; readelf option ; pattern that proves it is present".
 binary_report() {
-    local bin="$1" outside runpath lib label opt regex out rows
+    local bin outside runpath lib label opt regex out rows
+    bin="$1"
     outside="$(ldd "$bin" 2>/dev/null | awk '$3 ~ /^\// && $3 !~ /^\/(usr\/)?lib(64)?\// { print $3 }' || true)"
     runpath="$(readelf -dW "$bin" 2>/dev/null | grep -oP '(RPATH|RUNPATH).*\[\K[^]]+' || true)"
     if [[ -z "$outside$runpath" ]]; then
@@ -589,9 +602,10 @@ remove_entries() {
 # commit_manifest TOOL records the paths collected in the manifest array and
 # removes whatever the previous install of TOOL had that this one does not
 commit_manifest() {
-    local file="$state_dir/$1.manifest" entry
+    local file entry
     local -a old=() stale=()
     local -A keep=()
+    file="$state_dir/$1.manifest"
     [[ -f "$file" ]] && mapfile -t old <"$file"
     for entry in "${manifest[@]}"; do keep[$entry]=1; done
     for entry in "${old[@]}"; do
@@ -611,7 +625,8 @@ commit_manifest() {
 # replaces existing files and symlinks instead of writing through them, and
 # --no-overwrite-dir leaves the permissions of existing directories alone.
 install_tree() {
-    local root="$1" path
+    local root path
+    root="$1"
     mkdir -p "$install_dir"
     tar -C "$root" -cf - . | tar -C "$install_dir" -xf - --no-same-owner --no-overwrite-dir
     while IFS= read -r -d '' path; do
@@ -620,8 +635,9 @@ install_tree() {
 }
 
 uninstall_tools() {
-    local tool file found=false
-    local -a entries
+    local tool file found
+    local -a entries=()
+    found=false
     check_prefix_access "Removing files from $install_dir needs root."
     step "Uninstall from $install_dir"
     for tool in $tools; do
@@ -648,7 +664,11 @@ uninstall_tools() {
 # into DIR. Some proxies block archive downloads, so a shallow clone of the
 # tag is the fallback.
 get_source() {
-    local repo="$1" ver="$2" dir="$3" url="https://github.com/$1/archive/refs/tags/v$2.tar.gz"
+    local repo ver dir url
+    repo="$1"
+    ver="$2"
+    dir="$3"
+    url="https://github.com/$1/archive/refs/tags/v$2.tar.gz"
     [[ -z "${4:-}" ]] || url="https://github.com/$repo/releases/download/v$ver/$4"
     mkdir -p "$dir"
     if fetch -o "$dir.tar.gz" "$url" 2>/dev/null; then
@@ -663,8 +683,12 @@ get_source() {
 }
 
 install_ninja() {
-    local ver="$1" src="$work_dir/ninja" stage="$work_dir/ninja-stage" pair
-    local -a env_vars=("CXX=$CXX" "CXXFLAGS=${cppflags:+$cppflags }$cxxflags${lto_flags:+ $lto_flags}" "LDFLAGS=${lto_flags:+$lto_flags }$ldflags")
+    local ver src stage pair
+    local -a env_vars=()
+    ver="$1"
+    src="$work_dir/ninja"
+    stage="$work_dir/ninja-stage"
+    env_vars=("CXX=$CXX" "CXXFLAGS=${cppflags:+$cppflags }$cxxflags${lto_flags:+ $lto_flags}" "LDFLAGS=${lto_flags:+$lto_flags }$ldflags")
     [[ -z "$lto_flags" ]] || env_vars+=("AR=${tool_prefix}ar$cc_suffix")
 
     # Upstream publishes no checksums or signatures for Ninja's source
@@ -698,7 +722,8 @@ install_ninja() {
 # test compile works with it. This is for C only: with C++ it breaks the
 # standard library's own header lookup.
 c_system_includes() {
-    local dir arch flags="" src
+    local dir arch flags src
+    flags=""
     src="$(mktemp --suffix=.c)"
     printf '#include <stdlib.h>\n#include <limits.h>\n#include <stdio.h>\nint main(void) { return 0; }\n' >"$src"
     arch="$("$CC" -print-multiarch 2>/dev/null || true)"
@@ -718,8 +743,12 @@ c_system_includes() {
 # signature on the list is checked when Kitware's key can be fetched from the
 # keyserver the download page links to, and a bad signature is always fatal.
 verify_cmake() {
-    local dir="$1" ver="$2" base="https://github.com/Kitware/CMake/releases/download/v$2"
-    local sums="$1/cmake-$2-SHA-256.txt" want key="$1/kitware.asc" out
+    local dir ver base sums want key out
+    dir="$1"
+    ver="$2"
+    base="https://github.com/Kitware/CMake/releases/download/v$2"
+    sums="$1/cmake-$2-SHA-256.txt"
+    key="$1/kitware.asc"
 
     fetch -o "$sums" "$base/cmake-$ver-SHA-256.txt" || fail "Could not download the CMake checksum list. Use --skip-verify to build without it."
     want="$(awk -v f="cmake-$ver.tar.gz" '$2 == f { print $1 }' "$sums")"
@@ -743,8 +772,13 @@ verify_cmake() {
 }
 
 install_cmake() {
-    local ver="$1" src="$work_dir/cmake" stage="$work_dir/cmake-stage" flags="${cppflags:+$cppflags }$cxxflags" cflags ignore
-    local -a cmake_args=(-DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DCMAKE_USE_OPENSSL=ON)
+    local ver src stage flags cflags ignore
+    local -a cmake_args=()
+    ver="$1"
+    src="$work_dir/cmake"
+    stage="$work_dir/cmake-stage"
+    flags="${cppflags:+$cppflags }$cxxflags"
+    cmake_args=(-DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DCMAKE_USE_OPENSSL=ON)
     # Use CMake's own switch for LTO, and the system OpenSSL when it is there
     [[ -z "$lto_flags" ]] || cmake_args+=(-DCMake_BUILD_LTO=ON)
     [[ ! -f /usr/include/openssl/ssl.h ]] || cmake_args+=(-DOPENSSL_ROOT_DIR=/usr)
@@ -790,7 +824,9 @@ install_cmake() {
 # after it is made, because its scripts hold its absolute path, so it keeps
 # the unique name mktemp gives it.
 install_meson() {
-    local ver="$1" base="$install_dir/lib/build-tools" venv
+    local ver base venv
+    ver="$1"
+    base="$install_dir/lib/build-tools"
     mkdir -p "$install_dir/bin" "$base"
     venv="$(mktemp -d "$base/meson-$ver.XXXXXX")"
     partial_dir="$venv"
@@ -807,7 +843,9 @@ install_meson() {
 }
 
 install_go() {
-    local ver="$1" arch file want stage="$work_dir/go-stage"
+    local ver arch file want stage
+    ver="$1"
+    stage="$work_dir/go-stage"
     case "$(uname -m)" in
         x86_64)  arch="amd64" ;;
         aarch64) arch="arm64" ;;
@@ -848,7 +886,8 @@ print(next((f["sha256"] for r in json.load(sys.stdin) for f in r["files"] if f["
 # Another copy of a tool earlier in PATH (conda, pip, apt) hides the new one.
 # This looks at the PATH the script was started with, not the cleaned one.
 path_report() {
-    local tool first shadowed=false
+    local tool first shadowed
+    shadowed=false
     step "First match in your PATH"
     for tool in $tools; do
         first="$(PATH="$user_path"; type -P "$tool" || true)"
@@ -879,8 +918,9 @@ path_report() {
 # install could land under /usr/local/local instead of /usr/local, because the
 # distribution's Python adds its own "local" to an install prefix.
 legacy_cleanup() {
-    local home bashrc tmp path legacy="$legacy_prefix"
+    local home bashrc tmp path legacy
     local -a found=()
+    legacy="$legacy_prefix"
     home="$(getent passwd "${SUDO_USER:-$(id -un)}" | cut -d: -f6)"
     bashrc="${home:-$HOME}/.bashrc"
 
@@ -927,22 +967,19 @@ cleanup() {
     [[ "$keep_build" == true || -z "$work_dir" ]] && return 0
     # Leave the directory first, since it may be the one being removed
     cd / 2>/dev/null || true
-    if [[ "$made_temp_base" == true ]]; then
-        rm -rf -- "$build_base"
-    else
-        rm -rf -- "$work_dir"
-        # A --build-directory that this run created is removed too, but only
-        # if nothing else is in it. One that already existed is left alone.
-        if [[ "$created_build_base" == true ]]; then
-            rmdir -- "$build_base" 2>/dev/null || true
-        fi
+    rm -rf -- "$work_dir"
+    if [[ "$created_build_base" == true ]]; then
+        rmdir -- "$build_base" 2>/dev/null || true
     fi
     [[ -e "$work_dir" ]] || item "Build files" "removed"
     return 0
 }
 
 main() {
-    local tool todo=""
+    local TMPDIR tool todo
+    todo=""
+    TMPDIR=/tmp
+    export TMPDIR
 
     orig_args=("$@")
     parse_args "$@"
@@ -992,17 +1029,13 @@ main() {
         exit 0
     fi
 
-    if [[ -z "$build_base" ]]; then
-        build_base="$(mktemp -d "${TMPDIR:-/tmp}/build-tools-script.XXXXXX")"
-        made_temp_base=true
-    else
+    if [[ -n "$build_base" ]]; then
         build_base="$(realpath -m -- "$build_base")"
         [[ -d "$build_base" ]] || created_build_base=true
         mkdir -p "$build_base"
     fi
-    work_dir="$build_base/build-tools-work"
-    rm -rf -- "$work_dir"
-    mkdir -p "$work_dir"
+    work_dir=$(mktemp -d -- "${build_base:-/tmp}/build-tools-work.XXXXXXXX")
+    TMPDIR=$work_dir
 
     for tool in $todo; do
         step "${tool^} ${latest[$tool]}"

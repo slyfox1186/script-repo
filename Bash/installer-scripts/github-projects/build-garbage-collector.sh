@@ -8,7 +8,7 @@
 ##
 ##  Updated: 08.16.23
 ##
-##  Script version: 1.0
+##  Script version: 1.1
 ##
 ###########################################################################################################
 
@@ -21,21 +21,20 @@ fi
 
 # Set variables
 
-script_ver=1.0
+script_ver=1.1
 archive_dir=gc-8.2.4
 archive_url=https://github.com/ivmai/bdwgc/releases/download/v8.2.4/gc-8.2.4.tar.gz
 archive_ext="${archive_url//*.}"
 archive_name="$archive_dir.tar.${archive_ext}"
-cwd="$PWD/garbage-collector-build-script"
+cwd=$(mktemp -d -- /tmp/garbage-collector-build.XXXXXXXX) || exit 1
+TMPDIR=$cwd
+export TMPDIR
+printf 'Build directory: %s\n' "$cwd" >&2
 web_repo=https://github.com/slyfox1186/script-repo
 
 printf "\n%s\n%s\n\n" \
     "garbage collector build script - v${script_ver}" \
     '==============================================='
-
-# Create output directory
-[[ -d "$cwd" ]] && sudo rm -fr "$cwd"
-mkdir -p "$cwd"
 
 # Set the c+cpp compilers
 CC="gcc"
@@ -122,11 +121,6 @@ if [ ! -f "$cwd/${archive_name}" ]; then
     curl -Lso "$cwd/${archive_name}" "${archive_url}"
 fi
 
-# Create output directory
-
-if [ -d "$cwd/$archive_dir" ]; then
-    sudo rm -fr "$cwd/$archive_dir"
-fi
 mkdir -p "$cwd/$archive_dir/build"
 
 # Extract archive files

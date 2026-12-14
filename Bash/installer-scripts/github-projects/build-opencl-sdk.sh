@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # Github script for building opencl sdk
-# Script version: 1.0
+# Script version: 1.1
 # Updated: 01.08.24
 # Url: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-opencl-sdk.sh
 
@@ -14,10 +14,13 @@ if [[ $EUID -eq 0 ]]; then
 fi
 
 # Set the script variables
-script_ver=1.0
+script_ver=1.1
 archive_name="opencl-sdk"
 archive_url="https://github.com/KhronosGroup/OpenCL-SDK.git"
-cwd="$PWD/opencl-sdk-build-script"
+cwd=$(mktemp -d -- /tmp/opencl-sdk-build.XXXXXXXX) || exit 1
+TMPDIR=$cwd
+export TMPDIR
+printf 'Build directory: %s\n' "$cwd" >&2
 install_dir="/usr/local/programs/$archive_name"
 
 # Set compiler variables
@@ -49,9 +52,6 @@ done
 if [ -n "$missing_pkgs" ]; then
     sudo apt install $missing_pkgs
 fi
-
-# Remove any leftover files from previous runs
-sudo rm -fr "$cwd/$archive_name"
 
 # Clone the repository
 if ! git clone --recursive "$archive_url" "$cwd/$archive_name"; then

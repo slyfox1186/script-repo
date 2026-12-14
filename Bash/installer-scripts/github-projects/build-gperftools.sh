@@ -67,8 +67,10 @@ if [ -z "$prefix" ]; then
 fi
 
 # Set the working directory
-cwd="$PWD/gperftools-build-script"
-mkdir -p "$cwd"
+cwd=$(mktemp -d -- /tmp/gperftools-build.XXXXXXXX) || exit 1
+TMPDIR=$cwd
+export TMPDIR
+printf 'Build directory: %s\n' "$cwd" >&2
 cd "$cwd" || exit 1
 
 # Download the source code tar.gz file if it doesn't exist

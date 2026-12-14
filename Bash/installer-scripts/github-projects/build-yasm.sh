@@ -16,7 +16,7 @@ chrome_user_agent() {
 ##  Github Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-yasm.sh
 ##  Purpose: Build yasm
 ##  Updated: 08.31.23
-##  Script version: 1.2
+##  Script version: 1.3
 
 if [[ "$EUID" -eq 0 ]]; then
     echo "You must run this script without root or sudo."
@@ -25,9 +25,12 @@ fi
 
 # Set variables
 
-script_ver=1.2
+script_ver=1.3
 prog_name="yasm"
-cwd="$PWD/yasm-build-script"
+cwd=$(mktemp -d -- /tmp/yasm-build.XXXXXXXX) || exit 1
+TMPDIR=$cwd
+export TMPDIR
+printf 'Build directory: %s\n' "$cwd" >&2
 packages="$cwd/packages"
 debug=OFF # Change THE DEBUG VARIABLE TO "ON" FOR HELP TROUBLESHOOTING ISSUES
 
@@ -83,10 +86,9 @@ cleanup() {
     read -r -p 'Your choice (1 or 2): ' choice || choice=2
     if [[ $choice == 1 ]]; then
         cd /tmp || exit 1
-        rm -rf -- "$target_dir" || exit 1
-        rm -f -- "$packages/yasm.done" || exit 1
+        rm -rf -- "$cwd" || exit 1
     else
-        printf 'Build files kept in %s\n' "$target_dir"
+        printf 'Build files kept in %s\n' "$cwd"
     fi
 }
 
@@ -119,8 +121,8 @@ execute() {
 }
 
 download() {
-    target_dir=$(mktemp -d -- /tmp/yasm-build.XXXXXXXX) || exit 1
-    printf 'Build directory: %s\n' "$target_dir"
+    target_dir="$cwd/source"
+    mkdir "$target_dir" || exit 1
     cd "$target_dir" || exit 1
     curl -A "$user_agent" -fLsS --retry 1 --retry-delay 10 -o "$2" "$1" || fail "Download failed: $1"
     tar -xf "$2" --strip-components 1 || fail "Extraction failed: $2"

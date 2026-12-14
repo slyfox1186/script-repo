@@ -4,12 +4,11 @@
 ##  Github Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-brotli.sh
 ##  Purpose: Build GNU BROTLI
 ##  Updated: 03.22.24
-##  Script version: 1.3
+##  Script version: 1.4
 
 # Set variables
-cwd="$PWD/brotli-build-script"
 debug="OFF"
-script_version=1.2
+script_version=1.4
 
 # Set color variables
 RED='\033[[0;31m'
@@ -33,12 +32,6 @@ fail() {
     echo "https://github.com/slyfox1186/script-repo/issues"
     echo
     exit 1
-}
-
-# Create output directory
-create_dir() {
-    [[ -d "$cwd" ]] && sudo rm -fr "$cwd"
-    mkdir -p "$cwd"
 }
 
 # Set compiler optimization flags
@@ -88,7 +81,7 @@ cleanup_fn() {
         read -rp "Your choices are (1 or 2): " choice
         case "$choice" in
             1)
-                sudo rm -fr "$cwd" "$0"
+                sudo rm -rf -- "$cwd"
                 break
                 ;;
             2)
@@ -196,8 +189,6 @@ parse_release_version() {
 # Get latest release version from GitHub
 get_latest_release() {
     version=$(parse_release_version "https://github.com/google/brotli.git")
-    local url="https://github.com/google/brotli/archive/refs/tags/v$version.tar.gz"
-    curl -Lso "brotli-$version.tar.gz" "$url"
 }
 
 # Mark build as done
@@ -241,7 +232,7 @@ display_help() {
     echo "  It also sets up the necessary environment variables and paths."
     echo
     echo "  By default, the script will not rebuild Brotli if it has already been built."
-    echo "  Use the --latest flag to force a rebuild, or remove the lockfile in $cwd/brotli.done."
+    echo "  Use the --latest flag to force a rebuild, or remove the lockfile in the build directory."
     echo
     echo "Examples:"
     echo "  $0 --latest"
@@ -274,7 +265,10 @@ log "Brotli build script - v$script_version"
 log "========================================"
 echo
 
-create_dir
+cwd=$(mktemp -d -- /tmp/brotli-build.XXXXXXXX) || exit 1
+TMPDIR=$cwd
+export TMPDIR
+printf 'Build directory: %s\n' "$cwd" >&2
 check_dependencies
 set_flags
 set_path
