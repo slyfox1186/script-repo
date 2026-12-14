@@ -216,6 +216,7 @@ claudecmd Run Claude Code and display live progress
 claude_code_search Filter TypeScript type-check output
 add_claude_mcp Configure MCP servers for Claude Code
 switch_provider Choose a provider for Codex or Claude Code
+deepseek Review a question or files with DeepSeek V4.1 Flash via OpenRouter (high effort, ZDR, FP8)
 _llm_status_once Report current model jobs and recent results
 llm_status Monitor model jobs and identify stalled runs
 testapi Check Hugging Face and OpenRouter credentials

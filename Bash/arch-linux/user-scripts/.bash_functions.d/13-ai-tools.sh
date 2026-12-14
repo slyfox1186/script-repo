@@ -582,6 +582,38 @@ os.execv(sys.executable, [sys.executable, sys.argv[1], *arguments])
 
 
 # ==============================================================================
+# OPENROUTER
+# ==============================================================================
+
+deepseek() {
+    local i session state
+    local -a role=()
+    role=(--role review)
+    session=''
+    for ((i = 1; i <= $#; i++)); do
+        case ${!i} in
+            --) break ;;
+            -q|--query|-f|--file|-s|--system-prompt) ((i += 1)) ;;
+            --role|--role=*) role=(); break ;;
+            --session) ((i += 1)); session=${!i-} ;;
+            --session=*) session=${!i#*=} ;;
+        esac
+    done
+
+    # A saved session keeps its original role and rejects a new --role.
+    if [[ -n $session ]]; then
+        state=${XDG_STATE_HOME-}
+        [[ $state == /* ]] || state=$HOME/.local/state
+        state=$state/openrouter-cli
+        if [[ -n ${OPENROUTER_CLI_HOME-} ]]; then state=$OPENROUTER_CLI_HOME/state; fi
+        if [[ -f $state/sessions/$session.json ]]; then role=(); fi
+    fi
+
+    openrouter-cli -m deepseek/deepseek-v4.1-flash-1017 -e high --zdr on -Q fp8 "${role[@]}" "$@"
+}
+
+
+# ==============================================================================
 # MODEL JOBS
 # ==============================================================================
 
@@ -861,8 +893,7 @@ testapi() (
     set +u
     set -o pipefail
 
-    local mode color timeout override prompt provider action arg name reset bold dim cyan green
-    local yellow red
+    local mode color timeout override prompt provider action arg name reset bold dim cyan green yellow red
     local -a pos=() jq_color=()
     mode=summary
     color=auto
