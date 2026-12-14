@@ -309,13 +309,13 @@ def install_signal_handlers() -> None:
 
 
 def color_enabled(no_color_flag: bool, stream: IO[str], environ: dict[str, str]) -> bool:
-    """--no-color > NO_COLOR (https://no-color.org) > FORCE_COLOR > TTY and TERM != dumb."""
-    if no_color_flag or environ.get("NO_COLOR"):
+    """Color only interactive output unless disabled."""
+    if no_color_flag or "NO_COLOR" in environ or not stream.isatty():
         return False
     force = environ.get("FORCE_COLOR")
     if force and force != "0":
         return True
-    return stream.isatty() and environ.get("TERM", "") != "dumb"
+    return environ.get("TERM", "") != "dumb"
 
 
 class Style:
@@ -583,7 +583,7 @@ OPTION_GROUPS: tuple[tuple[str, tuple[Opt, ...]], ...] = (
             Opt(
                 ("--clean",),
                 "Delete gcc_X.Y.Z_installer/ folders in the work folder and beside the script. "
-                "Keep tarballs and installed compilers. Preview with --dry-run.",
+                "Keep tarballs and installed compilers. Use --cleanup to uninstall GCC.",
                 dest="clean",
             ),
         ),
@@ -591,6 +591,14 @@ OPTION_GROUPS: tuple[tuple[str, tuple[Opt, ...]], ...] = (
     (
         "Installation",
         (
+            Opt(
+                ("-c", "--cleanup"),
+                "Restore the OS compiler and uninstall all GCC releases installed by this script "
+                "in /usr/local/programs, /usr/local and /opt, including their links. "
+                "Use --prefix-root to limit removal to one root. Preview with --dry-run. "
+                "Requires confirmation even with --yes.",
+                dest="cleanup",
+            ),
             Opt(
                 ("--prefix-root",),
                 "Directory that receives gcc-X.Y.Z/.",
@@ -669,7 +677,9 @@ EXAMPLES = (
     ("--resume", "Continue a matching build"),
     ("--quick", "Build GCC once, without the self-rebuild"),
     ("--dry-run", "Preview the build plan"),
-    ("--clean --dry-run", "Preview cleanup"),
+    ("--clean --dry-run", "Preview build folder removal"),
+    ("--cleanup --dry-run", "Preview installed GCC and link removal"),
+    ("-c", "Confirm removal and restore the OS compiler"),
 )
 
 WORKFLOW = (
@@ -710,6 +720,7 @@ USAGE = (
     ("", "Build and install the newest stable GCC"),
     ("--switch-only", "Choose the default compiler"),
     ("--clean", "Delete leftover build folders"),
+    ("-c, --cleanup", "Uninstall managed GCC releases and restore the OS compiler"),
 )
 
 HELP_MAX_WIDTH = 100
@@ -3737,14 +3748,16 @@ def report_kernel_and_cuda(major: int) -> None:
             warn(f"{root} supports up to GCC {limit}. Use nvcc -ccbin {HOST_CXX}.")
 
 
-def report_resolution(title: str, expected: str) -> None:
+def report_resolution(title: str, expected: str) -> bool:
     """Compare the standard login PATH with the caller's PATH after a switch."""
     system = shutil.which("gcc", path=DEFAULT_PATH)
     resolved = os.path.realpath(system) if system else ""
     matches = resolved == os.path.realpath(expected)
     version = ""
     if matches and system:
-        version = capture([system, "-dumpfullversion"], env=clean_env(), timeout=5).stdout.strip()
+        result = capture([system, "-dumpfullversion"], env=clean_env(), timeout=5)
+        version = result.stdout.strip()
+        matches = result.returncode == 0 and bool(VERSION_RE.fullmatch(version))
     heading(title if matches else "Check the default compiler", "bgreen" if matches else "byellow")
     if VERSION_RE.fullmatch(version):
         report_row("GCC", version)
@@ -3755,10 +3768,10 @@ def report_resolution(title: str, expected: str) -> None:
     shell = shutil.which("gcc")
     if not shell:
         warn("Your shell PATH has no gcc.")
-        return
+        return False
     if os.path.realpath(shell) == resolved:
         report_row("This shell", "Run hash -r or open a new terminal so it picks up the change.")
-        return
+        return matches
     # ccache has its own executable path. Compare the actual compiler it invokes.
     cache = shutil.which("ccache", path=BUILD_PATH)
     if system and cache and os.path.realpath(shell) == os.path.realpath(cache):
@@ -3773,14 +3786,15 @@ def report_resolution(title: str, expected: str) -> None:
         ):
             if os.path.realpath(backend) == os.path.realpath(actual):
                 report_row("This shell", "Runs gcc through ccache, which uses this same compiler.")
-                return
+                return matches
             report_row("ccache", actual)
             warn("ccache uses a different compiler. Check PATH and CCACHE_COMPILER.")
-            return
+            return False
         warn("Could not verify which compiler ccache uses.")
     else:
         warn("Your shell finds a different gcc first. Check PATH.")
     report_row("Shell PATH", shell)
+    return False
 
 
 def _compiler_choices(
@@ -4354,8 +4368,226 @@ def _delete_trees(outcome: Outcome) -> None:
     ok(f"GCC {outcome.version}: freed {fmt_bytes(freed)} of source and build trees (logs kept).")
 
 
+def cleanup_prefixes(
+    roots: Sequence[Path], *, privileged_install: bool, show_skipped: bool = False
+) -> list[Path]:
+    prefixes = []
+    for base in roots:
+        if not SAFE_PATH_RE.fullmatch(str(base)) or ".." in base.parts or base == Path("/"):
+            raise UsageError(f"Unsafe --prefix-root for cleanup: {base}")
+        if os.path.realpath(base) != str(base):
+            raise InstallerError(f"Refusing cleanup through a symbolic link: {base}")
+        if not base.exists():
+            continue
+        for prefix in sorted(base.iterdir()):
+            if not re.fullmatch(r"gcc-\d+\.\d+\.\d+", prefix.name):
+                continue
+            marker = prefix / STATE_FILE
+            if prefix.is_symlink() or not prefix.is_dir() or not os.path.lexists(marker):
+                if show_skipped:
+                    report_row("Keep", f"{prefix} is not a marked installation directory.")
+                continue
+            if marker.is_symlink() or not marker.is_file() or os.path.ismount(prefix):
+                raise InstallerError(f"Unsafe installation or state file: {prefix}")
+            if privileged_install:
+                for path in (marker, *marker.parents):
+                    st = path.lstat()
+                    if st.st_uid != 0 or st.st_mode & 0o022:
+                        raise InstallerError(
+                            f"Cleanup requires a protected root-owned path: {path}"
+                        )
+            state = prefix_state(prefix) or {}
+            if state.get("version") != prefix.name[4:] or state.get("state") not in (
+                "complete",
+                "unverified",
+            ):
+                raise InstallerError(f"Invalid or unfinished installation: {marker}")
+            prefixes.append(prefix)
+    return prefixes
+
+
+def cleanup_links(
+    switcher: Alternatives | LinkSwitcher, prefixes: Sequence[Path]
+) -> dict[str, str]:
+    """Only exact command names and targets created by this installer qualify."""
+    bindir = Path(switcher.bin_dir)
+    links = {}
+    for link in bindir.iterdir() if bindir.exists() else ():
+        if not link.is_symlink():
+            continue
+        raw = os.readlink(link)
+        target = Path(raw)
+        if target.parent.name != "bin" or target.parent.parent not in prefixes:
+            continue
+        version = target.parent.parent.name[4:]
+        if raw == str(target) and link.name == f"{target.name}-{version}":
+            links[str(link)] = raw
+    return links
+
+
+def cleanup_defaults(switcher: Alternatives | LinkSwitcher, prefixes: Sequence[Path]) -> list[str]:
+    """Refuse a mixed default group instead of removing another installation's links."""
+    bindir = Path(switcher.bin_dir)
+    tools = {"gcc": "gcc", **dict(ALT_SLAVES)}
+    if isinstance(switcher, LinkSwitcher):
+        if switcher.state.is_symlink():
+            raise InstallerError(f"Refusing symbolic link: {switcher.state}")
+        owned = switcher.owned()
+        if switcher.state.exists() and not owned:
+            raise InstallerError(f"Invalid link state: {switcher.state}")
+        for link, target in owned.items():
+            path = Path(link)
+            tool = tools.get(path.name)
+            if (
+                not tool
+                or path.parent != bindir
+                or not any(target == str(p / "bin" / tool) for p in prefixes)
+            ):
+                raise InstallerError(f"Unrelated default link in {switcher.state}: {link}")
+            if os.path.lexists(path) and (not path.is_symlink() or os.readlink(path) != target):
+                raise InstallerError(f"Default link was replaced: {link}")
+        return sorted(owned)
+
+    option = "--display" if switcher.chkconfig else "--query"
+    res = switcher._run([option, ALT_GROUP], mutate=False)
+    if res.returncode:
+        if res.returncode == 2 and "no alternatives for" in res.stderr.lower():
+            return []
+        # chkconfig returns 2 without diagnostics when the group does not exist.
+        if switcher.chkconfig and res.returncode == 2 and not (res.stdout or res.stderr):
+            return []
+        raise InstallerError(f"Cannot inspect {ALT_GROUP}: {res.stderr.strip()}")
+    allowed = {(name, link) for link, name in switcher.links()}
+    allowed.update(
+        (f"local-{tool}", str(p / "bin" / source)) for p in prefixes for tool, source in ALT_SLAVES
+    )
+    if switcher.chkconfig:
+        members = re.findall(r"^(/\S+) - .*priority", res.stdout, re.MULTILINE)
+        for line in res.stdout.splitlines():
+            if line.startswith((" follower ", " slave ")):
+                name, _, target = line.strip().split(maxsplit=1)[-1].partition(": ")
+                if (name, target) not in allowed and not (
+                    target == "(null)" and name in {f"local-{tool}" for tool in tools}
+                ):
+                    raise InstallerError(f"Unexpected follower in {ALT_GROUP}: {line.strip()}")
+    else:
+        members = re.findall(r"^Alternative: (.+)$", res.stdout, re.MULTILINE)
+        if f"Link: {bindir}/gcc" not in res.stdout.splitlines():
+            raise InstallerError(f"Unexpected master link for {ALT_GROUP}.")
+        for line in res.stdout.splitlines():
+            if line.startswith(" ") and tuple(line.split(maxsplit=1)) not in allowed:
+                raise InstallerError(f"Unexpected slave in {ALT_GROUP}: {line.strip()}")
+    if not members or not set(members) <= {str(p / "bin/gcc") for p in prefixes}:
+        raise InstallerError(
+            f"{ALT_GROUP} includes a compiler outside this cleanup. Check --switch-only."
+        )
+    links = []
+    for link, name in switcher.links():
+        alt = os.path.join(switcher.altdir, name)
+        if os.path.lexists(link):
+            if not os.path.islink(link) or os.readlink(link) != alt:
+                raise InstallerError(f"Unmanaged command: {link}")
+            links.append(link)
+        if os.path.lexists(alt):
+            links.append(alt)
+    if not links:
+        raise InstallerError(f"{ALT_GROUP} has no visible links. Check update-alternatives.")
+    return links
+
+
+def check_cleanup_references(
+    switcher: Alternatives | LinkSwitcher, prefixes: Sequence[Path], planned: Sequence[str]
+) -> None:
+    """Leave user-created aliases intact and avoid breaking them by deleting their targets."""
+    if not prefixes:
+        return
+    locations = [Path(switcher.bin_dir)]
+    if isinstance(switcher, Alternatives):
+        locations.append(Path(switcher.altdir))
+    for directory in locations:
+        for link in directory.iterdir() if directory.exists() else ():
+            if link.is_symlink() and str(link) not in planned:
+                target = Path(os.path.realpath(link))
+                if any(p == target or p in target.parents for p in prefixes):
+                    raise InstallerError(f"Unmanaged link would break: {link} -> {target}")
+
+
+def cleanup_installs(root: Path | None, *, dry_run: bool) -> int:
+    heading("Uninstall preview" if dry_run else "Uninstall GCC")
+    switcher = default_switcher()
+    roots = [Path(r) for r in CANDIDATE_ROOTS] if root is None else [root]
+    report_row("Search", ", ".join(map(str, roots)))
+    prefixes = cleanup_prefixes(roots, privileged_install=switcher.use_sudo, show_skipped=True)
+    if not os.access(HOST_CC, os.X_OK) or any(
+        p in Path(HOST_CC).resolve().parents for p in prefixes
+    ):
+        raise InstallerError(f"Cannot restore the OS compiler at {HOST_CC}.")
+    defaults = cleanup_defaults(switcher, prefixes)
+    links = cleanup_links(switcher, prefixes)
+    check_cleanup_references(switcher, prefixes, [*defaults, *links])
+    report_row("OS compiler", HOST_CC)
+    if defaults:
+        report_row(
+            "Remove", ALT_GROUP if isinstance(switcher, Alternatives) else str(switcher.state)
+        )
+    for prefix in prefixes:
+        report_row("Delete tree", str(prefix))
+    for link in [*defaults, *sorted(links)]:
+        report_row("Remove link", link)
+    if not prefixes:
+        info("No managed GCC installations found.")
+    else:
+        warn("Programs that depend on these GCC runtime libraries may stop working.")
+    if dry_run:
+        ok("Preview only. Nothing changed.")
+        return 0
+    if prefixes:
+        if not interactive():
+            raise InstallerError("Run --cleanup in a terminal to confirm removal.")
+        if not confirm(
+            "Delete these entire installations and restore the OS compiler?", default=False
+        ):
+            info("Cancelled. Nothing changed.")
+            return 0
+        if (
+            cleanup_prefixes(roots, privileged_install=switcher.use_sudo) != prefixes
+            or cleanup_defaults(switcher, prefixes) != defaults
+            or cleanup_links(switcher, prefixes) != links
+        ):
+            raise InstallerError(
+                "Installations or links changed. Review --cleanup --dry-run again."
+            )
+        check_cleanup_references(switcher, prefixes, [*defaults, *links])
+        if defaults and not switcher.remove():
+            raise InstallerError("Could not remove the default compiler links.")
+        if cleanup_defaults(switcher, prefixes) or any(os.path.lexists(k) for k in defaults):
+            raise InstallerError("Default compiler links or registrations remain.")
+    if not report_resolution("OS compiler", HOST_CC):
+        raise InstallerError(
+            "Could not verify the OS compiler. No installation directories removed."
+        )
+    if links:
+        if cleanup_links(switcher, prefixes) != links:
+            raise InstallerError("Versioned links changed. Installations retained.")
+        result = subprocess.run(privileged(["rm", "--", *links]), check=False)
+        if result.returncode or any(os.path.lexists(k) for k in links):
+            raise InstallerError("Could not remove all versioned links. Installations retained.")
+    check_cleanup_references(switcher, prefixes, [])
+    for prefix in prefixes:
+        privileged_rmtree(prefix)
+        if os.path.lexists(prefix):
+            raise InstallerError(f"Installation still exists: {prefix}")
+        ok(f"Removed {prefix}")
+    if prefixes:
+        ok(f"Cleanup complete. The default compiler is {HOST_CC}.")
+    return 0
+
+
 def clean_build_files(places: Sequence[Path], *, dry_run: bool) -> int:
     Phases().start("Cleanup preview" if dry_run else "Cleaning earlier build files")
+    info(
+        "Build folders only. Installed compilers and links stay in place. Use --cleanup to uninstall."
+    )
     folders = []
     for place in dict.fromkeys(places):
         for path in sorted(place.iterdir()) if place.is_dir() else ():
@@ -4367,7 +4599,7 @@ def clean_build_files(places: Sequence[Path], *, dry_run: bool) -> int:
                 folders.append(path)
     if not folders:
         where = " or ".join(str(p) for p in dict.fromkeys(places))
-        ok("Nothing to clean.")
+        ok("No build folders to clean.")
         report_row("Checked", where)
         return 0
     failed, freed = 0, 0
@@ -4391,7 +4623,7 @@ def clean_build_files(places: Sequence[Path], *, dry_run: bool) -> int:
     if failed:
         fail(f"Could not delete {failed} of {len(folders)} folders. Freed {fmt_bytes(freed)}.")
         return 1
-    ok(f"Cleanup complete. Freed {fmt_bytes(freed)}.")
+    ok(f"Build folder cleanup complete. Freed {fmt_bytes(freed)}.")
     return 0
 
 
@@ -4423,8 +4655,8 @@ def _occupied_prefix(prefix: Path, state: dict[str, Any] | None) -> None:
     if state and state.get("state") == "complete":
         raise InstallerError(
             f"GCC is already installed in {prefix}.",
-            f"Use --switch-only to make it the default, or remove it (sudo rm -rf '{prefix}') "
-            "to rebuild.",
+            "Use --switch-only to select it. Preview removal of all managed releases with "
+            f"--cleanup --dry-run --prefix-root {prefix.parent}.",
         )
     if state and state.get("state") in ("installing", "unverified"):
         warn(f"{prefix} holds an incomplete installation from an earlier run of this script.")
@@ -5307,6 +5539,16 @@ def validate_args(args: argparse.Namespace) -> None:
         "--versioned-commands": args.versioned_commands,
         "--resume": args.resume,
     }
+    if args.cleanup:
+        conflicts = {
+            **build_flags,
+            "--clean": args.clean,
+            "--switch-only": args.switch_only,
+            "--work-dir": args.work_dir != DEFAULT_WORK_DIR,
+        }
+        used = [f for f, on in conflicts.items() if on]
+        if used:
+            raise UsageError("--cleanup cannot be combined with " + ", ".join(used) + ".")
     if args.clean:
         used = [f for f, on in {**build_flags, "--switch-only": args.switch_only}.items() if on]
         if used:
@@ -5339,6 +5581,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         validate_args(args)
         if sys.platform != "linux":
             raise InstallerError("This installer runs on Linux only.")
+        if args.cleanup:
+            explicit = any(a == "--prefix-root" or a.startswith("--prefix-root=") for a in argv)
+            return cleanup_installs(
+                Path(args.prefix_root) if explicit else None, dry_run=args.dry_run
+            )
         if args.clean:
             work_dir = work_dir_from(args)
             if work_dir.exists() or work_dir.is_symlink():
