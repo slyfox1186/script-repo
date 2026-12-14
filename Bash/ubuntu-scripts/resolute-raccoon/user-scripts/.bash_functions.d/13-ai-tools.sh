@@ -609,9 +609,12 @@ run-opencode() {
 # ==============================================================================
 
 deepseek() {
-    local i session state default_role heading reset
-    local -a settings=() role=()
-    settings=(-m deepseek/deepseek-v4.1-flash-1017 -e high --zdr on -Q fp8)
+    local i session state default_role model effort precision zdr heading flag bold reset
+    local -a role=()
+    model=deepseek/deepseek-v4.1-flash-1017
+    effort=high
+    precision=fp8
+    zdr=on
     default_role=review
     role=(--role "$default_role")
     session=''
@@ -624,46 +627,45 @@ deepseek() {
             --session) ((i += 1)); session=${!i-} ;;
             --session=*) session=${!i#*=} ;;
             -h|--help)
-                heading=''
-                reset=''
-                if [[ -t 1 && ! -v NO_COLOR ]]; then
+                heading='' flag='' bold='' reset=''
+                if [[ -t 1 && ! -v NO_COLOR && ${TERM-} != dumb ]]; then
                     heading=$'\033[1;36m'
+                    flag=$'\033[36m'
+                    bold=$'\033[1m'
                     reset=$'\033[0m'
                 fi
                 cat <<EOF
-${heading}USAGE${reset}
+${heading}Usage${reset}
   deepseek [OPTIONS] "QUESTION"
   deepseek [OPTIONS] -q TEXT
 
-${heading}SETTINGS${reset}
-  ${settings[*]} --role $default_role
+  $model
+  Effort $effort    Precision $precision    ZDR $zdr
 
-${heading}QUESTION OPTIONS${reset}
-      --role plain|review    Default: $default_role.
-                             review gives a verdict and findings by severity.
-                             plain answers the question as written.
-  -f, --file FILE            Repeat for each file or quoted pattern.
-  -q, --query TEXT           Use -q - to read from stdin.
-  -s, --system-prompt TEXT   Add instructions from text or @FILE.
+${heading}Options${reset}
+      --role plain|review    Default: ${bold}$default_role${reset}. Use plain for a direct answer.
+  ${flag}-f${reset}, --file FILE            Repeat for each file or quoted pattern.
+  ${flag}-q${reset}, --query TEXT           Use -q - to read from stdin.
+  ${flag}-s${reset}, --system-prompt TEXT   Add instructions from text or @FILE.
       --session NAME         Save or resume a chat. Omit -s and --role
                              on follow-ups.
-  -h, --help                 Show this help without sending a question.
+  ${flag}-h${reset}, --help                 Show this help.
 
-${heading}REASONING AND ROUTING${reset}
-      --hide-reasoning       Hide reasoning on stderr for this question.
+${heading}Reasoning and routing${reset}
+      --hide-reasoning       Hide reasoning on stderr.
       --max-output-tokens N  Positive token limit including reasoning.
-  -p, --provider TAG         Override a saved provider. Repeat for more tags.
+  ${flag}-p${reset}, --provider TAG         Repeat for more providers.
       --any-provider         Ignore saved providers. Omit -p.
       --service-tier TIER    default, flex, priority, fast or ultrafast.
       --preflight            Check endpoint health. Omit --service-tier.
       --preflight-strict     With --preflight, require a healthy route.
 
-${heading}EXAMPLES${reset}
+${heading}Examples${reset}
   deepseek -f ./old.rs -f ./new.rs "Check for regressions."
   deepseek --role plain "What is FP8?"
   git diff | deepseek -
 
-Each question is billed. See openrouter-cli --help for other options.
+Each question is billed. More options in openrouter-cli --help.
 EOF
                 return
                 ;;
@@ -679,7 +681,7 @@ EOF
         if [[ -f $state/sessions/$session.json ]]; then role=(); fi
     fi
 
-    openrouter-cli "${settings[@]}" "${role[@]}" "$@"
+    openrouter-cli -m "$model" -e "$effort" --zdr "$zdr" -Q "$precision" "${role[@]}" "$@"
 }
 
 
