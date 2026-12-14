@@ -2,16 +2,18 @@
 set -Eeuo pipefail
 
 ## Github Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-python3.sh
-## Purpose: Build an official CPython release on Debian, Ubuntu or Arch Linux.
+## Purpose: Build native CPython releases on Debian, Ubuntu, Mint, Arch, CachyOS, Fedora and RHEL.
 ## Updated: 12.13.2026
-## Script version: 3.7
+## Script version: 3.16
 
-script_ver=3.7
+script_ver=3.16
 version_re='^3\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)$'
 cleanup=no
+set_default=no
+build_option=no
 python_version=""
 compiler=gcc
-lto=no
+lto=auto
 pgo=yes
 list_only=no
 workspace=""
@@ -26,7 +28,9 @@ fi
 usage() {
     cat <<EOF
 
-  ${bold}Python 3 source installer  v$script_ver${reset}   Debian, Ubuntu, Arch Linux
+  ${bold}Python 3 source installer  v$script_ver${reset}
+  Debian, Ubuntu, Linux Mint, Arch Linux, CachyOS,
+  Fedora and Red Hat Enterprise Linux (RHEL)
 
   ${heading}Quick start${reset}
     ${green}./build-python3.sh${reset}                Install latest Python 3
@@ -38,31 +42,49 @@ usage() {
     ${bold}-V, --version=X.Y.Z${reset}   Select a release (also -v)
     ${bold}-h, --help${reset}            Show this guide
 
-  ${heading}Build options${reset}
-    GCC and profile-guided optimization (PGO) are the defaults.
+  ${heading}Default Python${reset}
+    ${bold}-i, --install${reset}         Set the system-wide defaults for
+                          python, python3, pip and pip3.
 
-    ${bold}--no-pgo${reset}              Build once and skip profiling
+    Without -i            Install versioned commands only.
+    Existing build        Reuse unless build options are set.
+    OS packages           Require matching Python X.Y and
+                          compiled extension ABI.
+    Conda with -i         Turn off automatic base activation
+                          for your account.
+    After using -i        Open a new terminal.
+                          Active environments take priority.
+
+  ${heading}Build options${reset}
+    GCC builds for this CPU with profile-guided optimization
+    (PGO) and link-time optimization (LTO) when supported.
+
+    ${bold}--no-pgo${reset}              Skip profiling and automatic LTO
     ${bold}JOBS=N${reset}                Parallel jobs (default $(nproc))
     ${bold}-C, --clang${reset}           Use Clang instead of GCC
-    ${bold}-t, --lto=MODE${reset}        Link-time optimization (default no)
-                          yes or full with GCC or Clang
-                          thin with Clang only
+    ${bold}-t, --lto=MODE${reset}        Override automatic LTO selection
+                          yes, no, full or thin (Clang only)
 
   ${heading}Uninstall${reset}
     ${bold}-c, --cleanup${reset}         Remove all managed Python installs
                           Add -V X.Y.Z to remove one release.
     Review the paths and type yes to confirm deletion.
     Deletes everything in each listed install directory.
+    Removing the default restores the OS Python commands.
 
   ${heading}Examples${reset}
+    Make default          ${green}./build-python3.sh -i -V 3.15.3${reset}
     Single pass           ${green}JOBS=8 ./build-python3.sh --no-pgo${reset}
     Clang with ThinLTO    ${green}./build-python3.sh --clang --lto=thin${reset}
     Remove one release    ${green}./build-python3.sh -c -V 3.15.3${reset}
 
   ${heading}Installation${reset}
     Run as a regular user. The script calls sudo as needed.
+    Downloads use USER_AGENT from the environment or ~/.bashrc.
+    Each release has its own directory. /usr/bin stays intact.
     Python files          /usr/local/programs/python3-VERSION
     Command links         /usr/local/bin
+    Verified archives     /tmp/python3-sources-$UID
 
 EOF
 }
@@ -87,8 +109,6 @@ require_commands() {
 }
 
 parse_arguments() {
-    local build_option
-    build_option=no
     while (( $# )); do
         case $1 in
             --version=*|--lto=*)
@@ -100,6 +120,7 @@ parse_arguments() {
                 python_version=$2
                 shift ;;
             -l|--list) list_only=yes ;;
+            -i|--install) set_default=yes ;;
             -c|--cleanup) cleanup=yes ;;
             -C|--clang) compiler=clang; build_option=yes ;;
             -t|--lto)
@@ -115,10 +136,33 @@ parse_arguments() {
         esac
         shift
     done
+    if [[ $set_default == yes && ( $cleanup == yes || $list_only == yes ) ]]; then
+        fail "Use --install separately from --cleanup or --list."
+    fi
     if [[ $cleanup == yes && ( $build_option == yes || $list_only == yes ) ]]; then
         fail "Cleanup only accepts --version. Use -C or --clang for Clang builds."
     fi
     [[ $lto != thin || $compiler == clang ]] || fail "ThinLTO requires --clang."
+    if [[ $lto == auto && $pgo == no ]]; then lto=no; fi
+}
+
+prepare_download() {
+    if [[ -z ${USER_AGENT:-} ]]; then
+        USER_AGENT=$(bash -ic 'printf "%s" "${USER_AGENT:-}"')
+    fi
+    [[ -n $USER_AGENT ]] || fail "Set USER_AGENT in ~/.bashrc."
+    if [[ $list_only == no ]]; then
+        local -a missing=()
+        if ! command -v curl >/dev/null; then missing+=(curl ca-certificates); fi
+        if ! command -v tar >/dev/null; then missing+=(tar); fi
+        if ! command -v awk >/dev/null; then missing+=(gawk); fi
+        if ! command -v xz >/dev/null; then
+            if [[ $manager == apt ]]; then missing+=(xz-utils); else missing+=(xz); fi
+        fi
+        install_missing "${missing[@]}"
+        require_commands tar xz awk
+    fi
+    require_commands curl sed sort
 }
 
 fetch() {
@@ -153,25 +197,129 @@ download_source() {
         *) fail "No published checksum for $archive." ;;
     esac
     [[ $checksum =~ ^[[:xdigit:]]+$ ]] || fail "Invalid checksum for $archive."
-    printf 'Downloading %s...\n' "$archive"
-    fetch "$base/ftp/python/$python_version/$archive" >"$archive"
-    "$digest" -c - <<<"$checksum  $archive" || fail "Checksum mismatch for $archive."
+    obtain_archive "$archive" "$digest" "$checksum"
     tar -xJf "$archive" --no-same-owner
 }
 
+obtain_archive() {
+    local archive digest checksum cache dir src
+    archive=$1
+    digest=$2
+    checksum=$3
+    cache="/tmp/python3-sources-$UID"
+    mkdir -m 700 -- "$cache" 2>/dev/null || [[ -d $cache ]] || fail "Cannot create $cache"
+    [[ -d $cache && ! -L $cache && -O $cache && $(stat -c %a "$cache") == 700 ]] ||
+        fail "Refusing unsafe archive directory: $cache"
+
+    # Verify a private snapshot so a change to the original cannot affect extraction.
+    for dir in "$cache" "$OLDPWD" "$script_dir" "$HOME/Downloads" "$HOME/tmp" /tmp; do
+        [[ -n $dir ]] || continue
+        src="$dir/$archive"
+        [[ -f $src && ! -L $src && -r $src ]] || continue
+        [[ $dir != /tmp || -O $src ]] || continue
+        if cp --reflink=auto -- "$src" "$archive" &&
+           "$digest" --status -c - <<<"$checksum  $archive"; then
+            printf 'Reusing verified archive: %s\n' "$src"
+            if [[ $dir == "$cache" ]]; then return 0; fi
+            break
+        fi
+        printf 'Skipping invalid archive: %s\n' "$src" >&2
+        rm -f -- "$archive"
+    done
+    if [[ ! -f $archive ]]; then
+        printf 'Downloading %s...\n' "$archive"
+        fetch "$base/ftp/python/$python_version/$archive" >"$archive"
+        "$digest" -c - <<<"$checksum  $archive" || fail "Checksum mismatch for $archive."
+    fi
+    # Both locations are on /tmp. Publish only a complete, verified archive.
+    ln -- "$archive" "$archive.ready"
+    mv -fT -- "$archive.ready" "$cache/$archive"
+}
+
+detect_distribution() {
+    local family key value id like release
+    id="" like="" distribution=Linux
+    release=/etc/os-release
+    if [[ ! -r $release ]]; then release=/usr/lib/os-release; fi
+    while IFS='=' read -r key value; do
+        value=${value%\"}
+        value=${value#\"}
+        value=${value%\'}
+        value=${value#\'}
+        case $key in
+            ID) id=$value ;;
+            ID_LIKE) like=$value ;;
+            PRETTY_NAME) distribution=$value ;;
+        esac
+    done <"$release"
+    local -a families=()
+    read -ra families <<<"$id $like"
+    for family in "${families[@]}"; do
+        case $family in
+            debian|ubuntu|linuxmint|lmde) manager="apt"; return ;;
+            arch|cachyos|manjaro) manager=pacman; return ;;
+            fedora|rhel|centos|rocky|almalinux|ol|amzn)
+                manager=dnf
+                if ! command -v dnf >/dev/null; then
+                    if command -v dnf5 >/dev/null; then manager=dnf5; else manager=yum; fi
+                fi
+                return ;;
+        esac
+    done
+    fail "Unsupported distribution: $distribution. Expected a Debian, Arch or Fedora/RHEL family system."
+}
+
+have_tools() {
+    local tool
+    for tool in "$@"; do
+        command -v "$tool" >/dev/null || return 1
+    done
+}
+
+install_missing() {
+    local -a apt=()
+    (( $# )) || return 0
+    case $manager in
+        apt)
+            apt=(sudo env DEBIAN_FRONTEND=noninteractive apt)
+            if ! run "${apt[@]}" install -y "$@"; then
+                run "${apt[@]}" update
+                run "${apt[@]}" install -y "$@"
+            fi ;;
+        pacman) run sudo pacman -S --needed "$@" ;;
+        dnf|dnf5|yum)
+            run sudo "$manager" install -y "$@" ||
+                fail "Check the enabled $distribution repositories for the missing development packages." ;;
+    esac
+}
+
 install_required_packages() {
-    local pkg status result
-    local -a packages=() missing=() apt=()
+    local pkg status result llvm_tool
+    local -a packages=() missing=() optional=()
     local -A installed=()
     if [[ $compiler == clang ]]; then
-        packages+=(clang)
-        if [[ $pgo == yes || $lto != no ]]; then packages+=(llvm); fi
-        if [[ $lto != no ]]; then packages+=(lld); fi
+        # A custom Clang may have matching helpers outside PATH and newer than APT's LLVM.
+        if command -v clang >/dev/null; then
+            llvm_tool=$(clang -print-prog-name=llvm-ar)
+            if [[ $llvm_tool == /* && -x $llvm_tool ]]; then PATH="${llvm_tool%/*}:$PATH"; fi
+        else
+            packages+=(clang)
+        fi
+        if [[ $pgo == yes ]] && ! command -v llvm-profdata >/dev/null; then
+            packages+=(llvm)
+        elif [[ $lto != no ]] && ! have_tools llvm-ar llvm-ranlib; then
+            packages+=(llvm)
+        fi
+        if [[ $lto != no ]] && ! command -v ld.lld >/dev/null; then packages+=(lld); fi
     fi
-    if command -v apt-get >/dev/null && command -v dpkg-query >/dev/null; then
+    if [[ $manager == apt ]]; then
+        require_commands dpkg-query
         packages+=(build-essential pkg-config libbz2-dev libexpat1-dev libffi-dev
             libgdbm-compat-dev libgdbm-dev liblzma-dev libncurses-dev libreadline-dev
             libsqlite3-dev libssl-dev libzstd-dev tk-dev uuid-dev zlib1g-dev)
+        if (( ${minor#3.} >= 15 )) && apt-cache show libmpdec-dev >/dev/null 2>&1; then
+            packages+=(libmpdec-dev)
+        fi
         # An exact query returns 1 if any requested package is missing.
         result=$(dpkg-query -W -f='${Package} ${db:Status-Status}\n' "${packages[@]}" 2>/dev/null) ||
             [[ $? == 1 ]] || fail "Cannot read the dpkg database."
@@ -181,47 +329,141 @@ install_required_packages() {
         for pkg in "${packages[@]}"; do
             if [[ ! -v installed[$pkg] ]]; then missing+=("$pkg"); fi
         done
-        if (( ${#missing[@]} )); then
-            apt=(sudo env DEBIAN_FRONTEND=noninteractive apt-get)
-            if ! run "${apt[@]}" install -y "${missing[@]}"; then
-                run "${apt[@]}" update
-                run "${apt[@]}" install -y "${missing[@]}"
-            fi
-        fi
-    elif command -v pacman >/dev/null; then
+    elif [[ $manager == pacman ]]; then
         packages+=(gcc make pkgconf bzip2 expat libffi gdbm xz ncurses readline
             sqlite openssl zstd tk util-linux-libs zlib)
+        if (( ${minor#3.} < 15 )) && pacman -T 'openssl>=4' >/dev/null; then
+            packages+=(openssl-3)
+        fi
+        if (( ${minor#3.} >= 15 )); then packages+=(mpdecimal); fi
         result=$(pacman -T "${packages[@]}") || [[ $? == 127 ]] || fail "Cannot check Arch packages."
         if [[ -n $result ]]; then
             mapfile -t missing <<<"$result"
-            run sudo pacman -S --needed "${missing[@]}"
         fi
-    else
-        fail "This installer requires apt-get and dpkg-query, or pacman."
+    elif [[ $manager == dnf || $manager == dnf5 || $manager == yum ]]; then
+        require_commands rpm
+        packages+=(gcc make pkgconf-pkg-config glibc-devel bzip2-devel expat-devel
+            libffi-devel xz-devel ncurses-devel readline-devel
+            sqlite-devel libzstd-devel tk-devel libuuid-devel zlib-devel)
+        # Fedora 45 ships OpenSSL 4 by default and offers 3.x headers separately.
+        if (( ${minor#3.} < 15 )) &&
+           { rpm -q openssl3-devel || "$manager" -q list --available openssl3-devel; } >/dev/null 2>&1; then
+            packages+=(openssl3-devel)
+        else
+            packages+=(openssl-devel)
+        fi
+        if [[ $compiler == clang && $pgo == yes ]]; then packages+=(compiler-rt); fi
+        for pkg in "${packages[@]}"; do
+            if ! rpm -q --whatprovides "$pkg" >/dev/null 2>&1; then missing+=("$pkg"); fi
+        done
+        # Enterprise Linux can put these headers in a disabled CodeReady Builder repository.
+        optional=(gdbm-devel)
+        if (( ${minor#3.} >= 15 )); then optional+=(mpdecimal-devel); fi
+        for pkg in "${optional[@]}"; do
+            if rpm -q --whatprovides "$pkg" >/dev/null 2>&1; then continue; fi
+            if "$manager" -q list --available "$pkg" >/dev/null 2>&1; then
+                missing+=("$pkg")
+            else
+                printf 'Optional package %s unavailable in enabled repositories.\n' "$pkg" >&2
+            fi
+        done
     fi
+    install_missing "${missing[@]}"
+}
+
+compiler_supports() {
+    "$CC" -O3 -Werror "$@" -x c - -o "$workspace/cc-probe" \
+        <<< $'#include <stdio.h>\nint main(void) { return 0; }' >/dev/null 2>&1 &&
+        "$workspace/cc-probe"
+}
+
+# CPython links static archives, so a direct compiler/linker probe alone is insufficient.
+probe_lto() {
+    local flag archive ar ranlib
+    local -a linker=()
+    flag=-flto
+    archive="$workspace/cc-probe.a"
+    if [[ $compiler == clang ]]; then
+        have_tools llvm-ar llvm-ranlib ld.lld || return 1
+        ar=llvm-ar ranlib=llvm-ranlib
+        if [[ $lto == thin ]]; then flag=-flto=thin; fi
+        linker=(-fuse-ld=lld)
+    elif have_tools gcc-ar gcc-ranlib; then
+        ar=gcc-ar ranlib=gcc-ranlib
+    else
+        ar=ar ranlib=ranlib
+    fi
+    "$CC" -Werror "$flag" -x c -c - -o "$workspace/cc-probe.o" \
+        <<<'int probe(void) { return 0; }' || return 1
+    "$ar" rc "$archive" "$workspace/cc-probe.o" || return 1
+    "$ranlib" "$archive" || return 1
+    "$CC" -Werror "$flag" "${linker[@]}" -x c - -x none "$archive" -o "$workspace/cc-probe" \
+        <<<'int probe(void); int main(void) { return probe(); }' || return 1
+    "$workspace/cc-probe" || return 1
+    AR=$ar RANLIB=$ranlib
+    export AR RANLIB
+    if [[ $compiler == clang ]]; then LDFLAGS+=" -fuse-ld=lld"; fi
+}
+
+select_optimizations() {
+    local arch flag requested
+    local -a native=()
+    CC=$compiler
+    arch=$(uname -m)
+    case $arch in
+        aarch64|arm*|ppc*|powerpc*) native=(-mcpu=native -march=native -mtune=native) ;;
+        *) native=(-march=native -mtune=native) ;;
+    esac
+    compiler_supports || fail "$CC cannot compile and run a program in $workspace. Check the compiler and /tmp mount options."
+    CFLAGS_NODIST=""
+    for flag in "${native[@]}"; do
+        if compiler_supports "$flag"; then
+            CFLAGS_NODIST=$flag
+            break
+        fi
+    done
+    CFLAGS="-O3 -pipe -fstack-protector-strong -Wformat -Werror=format-security"
+    CPPFLAGS="-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2"
+    if compiler_supports -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3; then
+        CPPFLAGS="-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3"
+    fi
+    LDFLAGS="-Wl,-O1,--as-needed,-z,relro,-z,now"
+    if [[ $compiler == clang && $pgo == yes ]]; then require_commands llvm-profdata; fi
+    requested=$lto
+    if [[ $lto == auto ]]; then
+        lto=yes
+        if [[ $compiler == clang ]] && (( ${minor#3.} >= 11 )); then
+            lto=thin
+        fi
+    fi
+    if [[ $lto != no ]]; then
+        if ! probe_lto; then
+            [[ $requested == auto ]] || fail "$CC cannot link the requested LTO mode ($lto)."
+            printf 'LTO unavailable for %s. Continuing with PGO.\n' "$CC" >&2
+            lto=no
+        fi
+    fi
+    export CC CFLAGS CFLAGS_NODIST CPPFLAGS LDFLAGS
+    printf 'CPU %s (%s) | %s | PGO %s | LTO %s\n' "$arch" "${CFLAGS_NODIST:-compiler default}" "$CC" "$pgo" "$lto"
 }
 
 build_python() {
     local -a args=()
+    if [[ -x /usr/lib/ccache/$compiler ]]; then PATH="/usr/lib/ccache:$PATH"; fi
+    select_optimizations
     args=("--prefix=$prefix" --disable-test-modules --with-ensurepip=no
         "--with-lto=$lto" --with-openssl-rpath=auto --with-ssl-default-suites=openssl)
     if [[ $pgo == yes ]]; then args+=(--enable-optimizations); fi
-    CC=$compiler
-    CFLAGS="-O3 -pipe -fstack-protector-strong -Wformat -Werror=format-security"
-    CFLAGS_NODIST="-march=native"
-    CPPFLAGS="-D_FORTIFY_SOURCE=2"
-    LDFLAGS="-Wl,-O1,--as-needed,-z,relro,-z,now"
-    export CC CFLAGS CFLAGS_NODIST CPPFLAGS LDFLAGS
-    if [[ $compiler == clang ]]; then
-        if [[ $pgo == yes ]]; then require_commands llvm-profdata; fi
-        if [[ $lto != no ]]; then
-            require_commands llvm-ar llvm-ranlib ld.lld
-            AR=llvm-ar RANLIB=llvm-ranlib
-            export AR RANLIB
-            LDFLAGS+=" -fuse-ld=lld"
-        fi
+    # Python 3.15 requires an explicit choice to use its bundled decimal library.
+    if [[ $minor == 3.15 ]] && ! pkg-config --atleast-version=2.5.0 libmpdec; then
+        args+=(--without-system-libmpdec)
     fi
-    if [[ -x /usr/lib/ccache/$compiler ]]; then PATH="/usr/lib/ccache:$PATH"; fi
+    # Arch's OpenSSL 4 lacks TLSv1_method, still used by CPython 3.14.11.
+    if (( ${minor#3.} < 15 )) && [[ -f /usr/lib/openssl-3/pkgconfig/openssl.pc ]]; then
+        PKG_CONFIG_PATH="/usr/lib/openssl-3/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+        export PKG_CONFIG_PATH
+        printf 'Using OpenSSL %s for Python %s\n' "$(pkg-config --modversion openssl)" "$python_version"
+    fi
     mkdir build
     cd build
     run "../Python-$python_version/configure" "${args[@]}"
@@ -229,6 +471,8 @@ build_python() {
     # GCC LTO can append -g during configure. Apply -g0 after those flags.
     CFLAGS_NODIST=-g0
     run make -j"$jobs"
+    # CPython can finish make after renaming a module that failed to import.
+    run ./python -I -B -c 'import _hashlib, ssl; print(ssl.OPENSSL_VERSION)'
     # CPython's install depends on the phony all target. Reuse the completed build.
     run make -o all install "DESTDIR=$workspace/stage" "COMPILEALL_OPTS=-j$jobs"
 }
@@ -242,13 +486,17 @@ verify_python() {
 }
 
 install_pip() {
-    local pip_root launcher
+    local pip_root
     pip_root="$workspace/pip"
     # pip checks the final interpreter when it generates each launcher.
     PATH="$pip_root$prefix/bin:$PATH" run "$prefix/bin/python$minor" -I -m ensurepip --upgrade --root "$pip_root"
     if [[ -d $pip_root$prefix ]]; then
         run sudo cp -a --no-preserve=ownership "$pip_root$prefix/." "$prefix/"
     fi
+}
+
+verify_pip() {
+    local launcher
     for launcher in "$prefix/bin/pip3" "$prefix/bin/pip$minor"; do
         [[ -x $launcher && $(head -n 1 "$launcher") == "#!$prefix/bin/python$minor" ]] ||
             fail "Invalid pip launcher: $launcher"
@@ -280,6 +528,13 @@ managed_prefix() {
     return 1
 }
 
+link_source() {
+    case $1 in
+        bin/python|bin/pip) printf '%s3\n' "$1" ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
 show_cleanup_links() {
     local label dir link name left
     label=$1
@@ -303,15 +558,38 @@ show_cleanup_links() {
     if [[ -n $left ]]; then printf '    %s\n' "$left"; fi
 }
 
-cleanup_installations() {
-    local dir version mm link relative target answer site config snapshot summary
-    local -a trees=() links=() paths=()
-    local -A selected=()
-    config=/etc/ld.so.conf.d/custom_python3.conf
-
+check_install_paths() {
+    local dir
     for dir in /usr/local/programs /usr/local/bin /usr/local/include /usr/local/lib/pkgconfig; do
         [[ $(realpath -m -- "$dir") == "$dir" ]] || fail "Refusing redirected directory: $dir"
     done
+}
+
+show_python_defaults() {
+    local name path
+    # Ignore active environments when checking the system command search path.
+    printf '\n  %sSystem defaults%s\n' "$heading" "$reset"
+    for name in python python3; do
+        path=$(PATH=/usr/local/bin:/usr/bin:/bin type -P "$name") || path=""
+        if [[ -z $path ]]; then
+            printf '    %-10s%sUnavailable on this system%s\n' "$name" "$yellow" "$reset"
+        elif [[ $path -ef /usr/bin/$name ]]; then
+            printf '    %-10s%s  %s(OS)%s\n' "$name" "$path" "$green" "$reset"
+        else
+            printf '    %-10s%s  (unchanged)\n' "$name" "$path"
+        fi
+    done
+    printf '  Open a new terminal to clear cached command paths.\n'
+    printf '  Active environments still take priority.\n\n'
+}
+
+cleanup_installations() {
+    local dir version mm link relative target answer site config snapshot summary
+    local -a trees=() links=() paths=() defaults=()
+    local -A selected=()
+    config=/etc/ld.so.conf.d/custom_python3.conf
+
+    check_install_paths
     for dir in /usr/local/programs/python3-*; do
         version=${dir##*/python3-}
         [[ $version =~ $version_re && ( -z $python_version || $version == "$python_version" ) ]] || continue
@@ -327,13 +605,16 @@ cleanup_installations() {
     for link in /usr/local/bin/* /usr/local/lib/pkgconfig/*.pc /usr/local/include/python3.*; do
         [[ -L $link ]] || continue
         target=$(readlink -- "$link")
-        relative=${link#/usr/local/}
+        relative=$(link_source "${link#/usr/local/}")
         dir=${target%/"$relative"}
         version=${dir##*/python3-}
         [[ $version =~ $version_re && ( -z $python_version || $version == "$python_version" ) ]] || continue
         [[ $target == "/usr/local/programs/python3-$version/$relative" ]] || continue
         [[ -v selected[$version] || ( ! -e $dir && ! -L $dir ) ]] || continue
         links+=("$link")
+        case $link in
+            /usr/local/bin/python|/usr/local/bin/python3) defaults+=("$link") ;;
+        esac
         selected[$version]=1
     done
 
@@ -354,8 +635,9 @@ cleanup_installations() {
 
     printf '\n  %sPython cleanup%s\n' "$bold" "$reset"
     if (( ${#selected[@]} == 0 )); then
-        printf '  %sNothing to remove.%s No managed files found%s.\n\n' \
+        printf '  %sNothing to remove.%s No managed files found%s.\n' \
             "$green" "$reset" "${python_version:+ for Python $python_version}"
+        show_python_defaults
         return 0
     fi
     paths=("${trees[@]}" "${links[@]}" ${config:+"$config"})
@@ -383,6 +665,16 @@ cleanup_installations() {
     if [[ -n $config ]]; then
         printf '\n  %s%-18s%s%s\n' "$heading" 'Linker settings' "$reset" "$config"
     fi
+    if (( ${#defaults[@]} )); then
+        printf '\n  %sRestore OS defaults%s\n' "$heading" "$reset"
+        for link in "${defaults[@]}"; do
+            if [[ -x /usr/bin/${link##*/} ]]; then
+                printf '    %-10s/usr/bin/%s\n' "${link##*/}" "${link##*/}"
+            else
+                printf '    %-10s%sNo OS command installed%s\n' "${link##*/}" "$yellow" "$reset"
+            fi
+        done
+    fi
     printf '\n  %sPermanent deletion%s\n' "$red" "$reset"
     if (( ${#trees[@]} )); then
         printf '    This removes every file in each listed installation.\n'
@@ -399,6 +691,10 @@ cleanup_installations() {
     [[ $(stat -c '%d:%i:%z' -- "${paths[@]}") == "$snapshot" ]] ||
         fail "An installation or link changed. Run cleanup again to review the new paths."
     if (( ${#links[@]} )); then sudo rm -f -- "${links[@]}"; fi
+    # Removing our overrides restores the distribution commands without editing /usr/bin.
+    for link in "${defaults[@]}"; do
+        [[ ! -e $link && ! -L $link ]] || fail "Default override still exists: $link"
+    done
     if [[ -n $config ]]; then
         sudo rm -f -- "$config"
         sudo ldconfig
@@ -412,45 +708,128 @@ cleanup_installations() {
             rmdir --ignore-fail-on-non-empty -- "$site/site-packages" "$site"
         fi
     done
-    printf '  %sCleanup complete%s    %s removed\n\n' "$green" "$reset" "$summary"
+    printf '  %sCleanup complete%s    %s removed\n' "$green" "$reset" "$summary"
+    show_python_defaults
+}
+
+configure_conda() {
+    local exe settings
+    exe=${CONDA_EXE:-}
+    if [[ ! -x $exe ]]; then
+        exe=$(type -P conda) || return 0
+    fi
+    settings=$("$exe" config --show auto_activate default_activation_env)
+    if grep -Fxq 'default_activation_env: base' <<<"$settings" &&
+       grep -Fxq 'auto_activate: True' <<<"$settings"; then
+        run "$exe" config --file "$HOME/.condarc" --set auto_activate false
+        printf '  Conda base will no longer start automatically.\n'
+    fi
+}
+
+python_abi() {
+    # Ignore user paths and existing .pth files while comparing the interpreters.
+    "$1" -I -B -S -c 'import sys, sysconfig
+print("%d.%d" % sys.version_info[:2], sysconfig.get_config_var("SOABI") or "")'
+}
+
+configure_system_packages() {
+    local site pth packages lib64 system_abi custom_abi
+    site="$prefix/lib/python$minor/site-packages"
+    pth="$site/build-python3-system.pth"
+    packages="/usr/lib/python$minor/site-packages"
+    lib64="/usr/lib64/python$minor/site-packages"
+    if [[ -f /etc/debian_version ]]; then
+        packages=/usr/lib/python3/dist-packages
+    elif [[ -d $lib64 && ! $lib64 -ef $packages ]]; then
+        # RPM distributions can split native extensions and pure Python modules.
+        packages="$lib64"$'\n'"$packages"
+    fi
+    [[ $set_default == yes || -e $pth || -L $pth ]] || return 0
+    [[ $(realpath -e -- "$site") == "$site" ]] || fail "Unexpected Python package directory: $site"
+    if [[ -e $pth || -L $pth ]]; then
+        [[ -f $pth && ! -L $pth && $(<"$pth") == "$packages" ]] ||
+            fail "Refusing to replace an unrecognized file: $pth"
+    fi
+
+    # Debian and Ubuntu share one path across releases, so check the OS interpreter itself.
+    if [[ -x /usr/bin/python3 && -d ${packages%%$'\n'*} ]] &&
+       system_abi=$(python_abi /usr/bin/python3) &&
+       custom_abi=$(python_abi "$prefix/bin/python$minor") &&
+       [[ $system_abi == "$minor "?* && $system_abi == "$custom_abi" ]]; then
+        if [[ ! -f $pth ]]; then
+            run sudo install -m 0644 -T /dev/stdin "$pth" <<<"$packages"
+        fi
+        printf '  %sOS packages%s       %s\n' "$heading" "$reset" "$packages"
+    else
+        if [[ -f $pth ]]; then run sudo rm -- "$pth"; fi
+        printf '  %sOS packages%s       No compatible system package directory\n' "$yellow" "$reset"
+    fi
 }
 
 publish_python() {
-    local stage relative file link
+    local stage relative file link old source
     local -a links=()
-    links=(bin/pip3 "bin/pip$minor")
-    stage="$workspace/stage$prefix"
+    stage=$1
+    check_install_paths
     verify_python "$stage"
     if [[ -e $prefix || -L $prefix ]]; then
         managed_prefix "$prefix" || fail "Refusing to take over $prefix."
     fi
-    printf '%s\n' "$prefix" >"$stage/.build-python3"
-    for file in "$stage"/bin/* "$stage"/lib/pkgconfig/*.pc "$stage/include/python$minor"; do
+    links=("bin/pip$minor")
+    for file in "$stage"/bin/{python,idle,pydoc}"$minor" "$stage/bin/python$minor-config" \
+                "$stage"/lib/pkgconfig/python-"$minor"*.pc "$stage/include/python$minor"; do
         [[ -e $file || -L $file ]] || continue
         links+=("${file#"$stage"/}")
     done
+    if [[ $set_default == yes ]]; then
+        for relative in bin/{idle3,pydoc3,python3-config} lib/pkgconfig/python3{,-embed}.pc; do
+            if [[ -e $stage/$relative ]]; then links+=("$relative"); fi
+        done
+        links+=(bin/pip3 bin/pip bin/python3 bin/python)
+    fi
     for relative in "${links[@]}"; do
         link="/usr/local/$relative"
         if [[ -L $link ]]; then
-            [[ $(readlink "$link") == /usr/local/programs/python3-*/* ]] ||
+            source=$(link_source "$relative")
+            old=$(readlink -- "$link")
+            [[ $old == /usr/local/programs/python3-*/"$source" ]] || fail "Unmanaged link: $link"
+            old=${old%/"$source"}
+            if [[ ! ${old#/usr/local/programs/python3-} =~ $version_re ]] || ! managed_prefix "$old"; then
                 fail "Unmanaged link already exists: $link"
+            fi
         elif [[ -e $link ]]; then
             fail "Refusing to replace $link."
         fi
     done
     run sudo mkdir -p "$prefix" /usr/local/{bin,lib/pkgconfig,include}
-    run sudo cp -a --no-preserve=ownership "$stage/." "$prefix/"
-    verify_python "$prefix"
-    install_pip
+    if [[ $stage != "$prefix" ]]; then
+        printf '%s\n' "$prefix" >"$stage/.build-python3"
+        run sudo cp -a --no-preserve=ownership "$stage/." "$prefix/"
+        verify_python "$prefix"
+        install_pip
+    fi
+    verify_pip
+    if [[ $set_default == yes ]]; then
+        [[ "$prefix/bin/python3" -ef "$prefix/bin/python$minor" ]] ||
+            fail "python3 does not resolve to Python $python_version."
+    fi
+    configure_system_packages
     for relative in "${links[@]}"; do
-        run sudo ln -sfnT "$prefix/$relative" "/usr/local/$relative"
+        source=$(link_source "$relative")
+        run sudo ln -sfnT "$prefix/$source" "/usr/local/$relative"
+        [[ /usr/local/$relative -ef "$prefix/$source" ]] || fail "Broken link: /usr/local/$relative"
     done
     mkdir -p "$HOME/.local/lib/python$minor/site-packages"
-    printf '\nInstalled Python %s at %s/bin/python%s\n' "$python_version" "$prefix" "$minor"
+    printf '\nPython %s installed at %s/bin/python%s\n' "$python_version" "$prefix" "$minor"
+    if [[ $set_default == yes ]]; then
+        configure_conda
+        printf '  %sDefault Python%s    %s (python and python3)\n' "$green" "$reset" "$python_version"
+        printf '  Open a new terminal. Active environments take priority.\n'
+    fi
 }
 
 main() {
-    local versions
+    local versions script_dir
     parse_arguments "$@"
     if [[ $list_only == no ]]; then
         (( EUID != 0 )) || fail "Run as a regular user without sudo."
@@ -458,16 +837,12 @@ main() {
             cleanup_installations
             return
         fi
-        jobs=${JOBS-$(nproc)}
-        [[ $jobs =~ ^[1-9][0-9]{0,3}$ ]] || fail "JOBS must be between 1 and 9999."
-        require_commands sudo tar xz awk
+        require_commands sudo
+        detect_distribution
+        require_commands "$manager"
     fi
-    require_commands curl sed sort
-    if [[ -z ${USER_AGENT:-} ]]; then
-        USER_AGENT=$(bash -ic 'printf "%s" "${USER_AGENT:-}"')
-    fi
-    [[ -n $USER_AGENT ]] || fail "Set USER_AGENT in ~/.bashrc."
     if [[ $list_only == yes || -z $python_version ]]; then
+        prepare_download
         versions=$(list_versions)
         [[ -n $versions ]] || fail "No stable Python 3 XZ releases found."
         if [[ $list_only == yes ]]; then
@@ -478,8 +853,16 @@ main() {
     fi
     minor=${python_version%.*}
     prefix="/usr/local/programs/python3-$python_version"
-    printf 'Python installer %s | Python %s | %s | %s jobs | PGO %s | LTO %s\n' \
-        "$script_ver" "$python_version" "$compiler" "$jobs" "$pgo" "$lto"
+    if [[ $set_default == yes && $build_option == no ]] && managed_prefix "$prefix"; then
+        printf 'Using installed Python %s. Skipping compilation.\n' "$python_version"
+        publish_python "$prefix"
+        return
+    fi
+    jobs=${JOBS-$(nproc)}
+    [[ $jobs =~ ^[1-9][0-9]{0,3}$ ]] || fail "JOBS must be between 1 and 9999."
+    if [[ -z ${versions:-} ]]; then prepare_download; fi
+    printf 'Python installer %s | Python %s | %s | %s jobs\n' \
+        "$script_ver" "$python_version" "$distribution" "$jobs"
     umask 022
     unset PYTHONHOME PYTHONPATH PYTHONUSERBASE VIRTUAL_ENV
     workspace=$(mktemp -d -- /tmp/python3-build.XXXXXXXX) || exit 1
@@ -487,13 +870,15 @@ main() {
     export TMPDIR
     printf 'Build directory: %s\n' "$workspace" >&2
     trap 'rm -rf -- "$workspace"' EXIT
+    script_dir=$(dirname -- "$(realpath -- "$0")")
+    if [[ $script_dir == "$PWD" ]]; then script_dir=""; fi
     cd "$workspace"
     download_source
     run sudo -v
     install_required_packages
     require_commands "$compiler" make pkg-config
     build_python
-    publish_python
+    publish_python "$workspace/stage$prefix"
 }
 
 # Parse the exit with the call so Bash never reads a changed file after a long build.

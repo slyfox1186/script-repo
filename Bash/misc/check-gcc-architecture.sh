@@ -10,8 +10,9 @@ usage() {
 }
 
 main() {
-    local compiler=${GCC:-gcc}
-    local target_options option value extra march=''
+    local compiler target_options option value extra march
+    compiler=${GCC:-gcc}
+    march=""
 
     if (( $# == 1 )) && [[ $1 == --help || $1 == -h ]]; then
         usage
