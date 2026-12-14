@@ -596,7 +596,7 @@ find_any() {
   '
 }
 
-# Recursive text search with filters, context and an optional fast mode.
+# Text search with optional recursion, filters and context.
 greps() {
     # --------------------------------------------------------------------------
     # Terminal colors (help and error messages only; grep colors its own output)
@@ -633,7 +633,7 @@ greps() {
     # --------------------------------------------------------------------------
 
     local arg glob item option search_dir suffix value added case_sensitive fast has_inline
-    local show_help match_mode output_mode pattern color min_depth max_depth
+    local show_help match_mode output_mode pattern color min_depth max_depth recursive
     local -a depth_args=() grep_args=() fast_dirs=() items=() positional=() exclude_dirs=()
     match_mode=''
     output_mode=''
@@ -644,6 +644,7 @@ greps() {
     has_inline=0
     search_dir="$(pwd)"
     show_help=0
+    recursive=0
     min_depth=0
     max_depth=''
     
@@ -694,6 +695,8 @@ greps() {
             # ------------------------------------------------------------------
 
             -h|--help) show_help=1 ;;
+
+            -r|--recursive) recursive=1 ;;
 
             -F|--fast) fast=1 ;;
 
@@ -823,16 +826,16 @@ greps() {
     # --------------------------------------------------------------------------
 
     if (( show_help )); then
-        echo "${orange}GREPS${reset} - Advanced recursive text search"
+        echo "${orange}GREPS${reset} - Search text files"
         echo
         echo "${cyan}USAGE${reset}"
         echo '  greps [OPTIONS] [--] "search text"'
         echo '  greps -h|--help'
         echo
         echo "${cyan}DESCRIPTION${reset}"
-        echo "  Recursively searches text files, including hidden files,"
-        echo "  displaying absolute paths, line numbers, and highlighted matches."
-        echo "  Defaults to case-insensitive literal matching."
+        echo "  By default, searches the starting directory only, including hidden files."
+        echo "  Shows absolute paths, line numbers and highlighted matches."
+        echo "  Matches literal text without regard to case unless specified."
         echo "  Skips binary files, devices, FIFOs, sockets, and nested symlinks."
         echo "  Value options also accept --option=value."
         echo
@@ -848,6 +851,7 @@ greps() {
         echo "${cyan}GENERAL OPTIONS${reset}"
         echo "  -h, --help                        Display this help menu"
         echo "  -d, --directory DIR               Search a specific directory"
+        echo "  -r, --recursive                   Search all levels unless a depth limit is set"
         echo "  -F, --fast                        Skip VCS, dependency, cache, and build directories"
         echo "  --                                End option processing"
         echo
@@ -855,7 +859,7 @@ greps() {
         echo "  --min-depth N                     First directory level to search"
         echo "  --max-depth N                     Last directory level to search"
         echo "  The starting directory is level 0. Both limits are inclusive."
-        echo "  By default, all levels are searched."
+        echo "  A positive depth enables recursion without -r."
         echo
         echo "${cyan}PATTERN MATCHING${reset}"
         echo "  -s, --case-sensitive              Enable case-sensitive matching"
@@ -885,20 +889,20 @@ greps() {
         echo
         echo "${cyan}EXAMPLES${reset}"
         echo "  ${green}greps \"timeout\"${reset}"
-        echo "      Search all text files recursively"
-        echo "  ${green}greps --max-depth 0 \"timeout\"${reset}"
-        echo "      Search only files in the starting directory"
+        echo "      Search only the current directory"
+        echo "  ${green}greps -r \"timeout\"${reset}"
+        echo "      Search the current directory and all subdirectories"
         echo "  ${green}greps --min-depth 1 --max-depth 3 \"timeout\"${reset}"
         echo "      Search one to three directories below the starting directory"
-        echo "  ${green}greps -F -t py \"import\"${reset}"
+        echo "  ${green}greps -r -F -t py \"import\"${reset}"
         echo "      Search Python source files, skipping dependencies"
-        echo "  ${green}greps -t py,sh,txt -D logs,tmp \"TODO\"${reset}"
+        echo "  ${green}greps -r -t py,sh,txt -D logs,tmp \"TODO\"${reset}"
         echo "      Search several file types, skipping two directories"
         echo "  ${green}greps -I '*.conf,*.ini' -X '*.bak,*.old' \"port\"${reset}"
         echo "      Search config files, skipping backup copies"
         echo "  ${green}greps -C 3 \"connection refused\"${reset}"
         echo "      Display matches with three surrounding lines"
-        echo "  ${green}greps -d ~/.config -l \"agent-instructions\"${reset}"
+        echo "  ${green}greps -r -d ~/.config -l \"agent-instructions\"${reset}"
         echo "      Find configuration files containing specific text"
         echo "  ${green}greps -E 'error|failed|fatal'${reset}"
         echo "      Search for multiple patterns using regex"
@@ -1004,12 +1008,15 @@ greps() {
     [[ -n $output_mode ]] && grep_args+=("$output_mode")
 
     # --------------------------------------------------------------------------
-    # Execute recursive search
+    # Execute search
     # --------------------------------------------------------------------------
 
     grep_args+=(--regexp="$pattern" -- "$search_dir")
     color=auto
     [[ -v NO_COLOR ]] && color=never
+    if (( ! recursive )) && [[ $min_depth =~ ^0+$ ]]; then
+        max_depth=${max_depth:-0}
+    fi
     if [[ $min_depth =~ ^0+$ && -z $max_depth ]]; then
         grep_args=(--recursive "${grep_args[@]}")
     else
