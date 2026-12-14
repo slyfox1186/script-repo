@@ -5,6 +5,7 @@ Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: recor
 ## 2026-12-14 Merged `update_cuda.py` into `install_cuda.py`
 
 - `Python/cuda/install_cuda.py` now supports Debian as well as Ubuntu, adds `--full` to install NVIDIA's complete `cuda` package, and accepts `-f` for `--force`. `Python/cuda/update_cuda.py` is deleted.
+- `Python/cuda/ubuntu_2204_cuda_installer.py` is deleted. It was a copy of `install_cuda.py` that differed only in its description, and `install_cuda.py` covers Ubuntu 22.04.
 - `cuda-keyring` is reinstalled when the installed copy points at a different NVIDIA repository, such as after a distribution upgrade or a move off `wsl-ubuntu`.
 - WSL uses the regular Ubuntu or Debian repository. NVIDIA's `wsl-ubuntu` repository is deprecated and stops at CUDA 13.3, so the WSL option in `update_cuda.py` requested a file that does not exist.
 
