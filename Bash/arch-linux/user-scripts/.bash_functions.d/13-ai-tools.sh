@@ -586,7 +586,7 @@ os.execv(sys.executable, [sys.executable, sys.argv[1], *arguments])
 # ==============================================================================
 
 deepseek() {
-    local i session state default_role model effort precision zdr heading flag bold reset
+    local i session state default_role model effort precision zdr heading command value reset
     local -a role=()
     model=deepseek/deepseek-v4.1-flash-1017
     effort=high
@@ -604,45 +604,49 @@ deepseek() {
             --session) ((i += 1)); session=${!i-} ;;
             --session=*) session=${!i#*=} ;;
             -h|--help)
-                heading='' flag='' bold='' reset=''
+                heading='' command='' value='' reset=''
                 if [[ -t 1 && ! -v NO_COLOR && ${TERM-} != dumb ]]; then
                     heading=$'\033[1;36m'
-                    flag=$'\033[36m'
-                    bold=$'\033[1m'
+                    command=$'\033[1;32m'
+                    value=$'\033[1;33m'
                     reset=$'\033[0m'
                 fi
                 cat <<EOF
-${heading}Usage${reset}
-  deepseek [OPTIONS] "QUESTION"
-  deepseek [OPTIONS] -q TEXT
+${heading}DEEPSEEK V4.1 FLASH${reset} (OpenRouter)
+  ${heading}Usage${reset}  ${command}deepseek${reset} [OPTIONS] "QUESTION"
+         ${command}deepseek${reset} [OPTIONS] ${command}-q${reset} ${value}TEXT${reset}
 
-  $model
-  Effort $effort    Precision $precision    ZDR $zdr
-
-${heading}Options${reset}
-      --role plain|review    Default: ${bold}$default_role${reset}. Use plain for a direct answer.
-  ${flag}-f${reset}, --file FILE            Repeat for each file or quoted pattern.
-  ${flag}-q${reset}, --query TEXT           Use -q - to read from stdin.
-  ${flag}-s${reset}, --system-prompt TEXT   Add instructions from text or @FILE.
-      --session NAME         Save or resume a chat. Omit -s and --role
+${heading}OPTIONS${reset}
+  ${command}    --role${reset} ${value}plain|review${reset}    Default: $default_role. Use plain for a direct answer.
+  ${command}-f, --file${reset} ${value}FILE${reset}            Repeat for each file or quoted pattern.
+  ${command}-q, --query${reset} ${value}TEXT${reset}           Use -q - to read from stdin.
+  ${command}-s, --system-prompt${reset} ${value}TEXT${reset}   Add instructions from text or @FILE.
+  ${command}    --session${reset} ${value}NAME${reset}         Save or resume a chat. Omit -s and --role
                              on follow-ups.
-  ${flag}-h${reset}, --help                 Show this help.
+  ${command}-h, --help${reset}                 Show this menu and exit.
 
-${heading}Reasoning and routing${reset}
-      --hide-reasoning       Hide reasoning on stderr.
-      --max-output-tokens N  Positive token limit including reasoning.
-  ${flag}-p${reset}, --provider TAG         Repeat for more providers.
-      --any-provider         Ignore saved providers. Omit -p.
-      --service-tier TIER    default, flex, priority, fast or ultrafast.
-      --preflight            Check endpoint health. Omit --service-tier.
-      --preflight-strict     With --preflight, require a healthy route.
+${heading}REASONING AND ROUTING${reset}
+  ${command}    --hide-reasoning${reset}       Hide reasoning on stderr.
+  ${command}    --max-output-tokens${reset} ${value}N${reset}  Positive token limit including reasoning.
+  ${command}-p, --provider${reset} ${value}TAG${reset}         Repeat for more providers.
+  ${command}    --any-provider${reset}         Ignore saved providers. Omit -p.
+  ${command}    --service-tier${reset} ${value}TIER${reset}    default, flex, priority, fast or ultrafast.
+  ${command}    --preflight${reset}            Check endpoint health. Omit --service-tier.
+  ${command}    --preflight-strict${reset}     With --preflight, require a healthy route.
 
-${heading}Examples${reset}
-  deepseek -f ./old.rs -f ./new.rs "Check for regressions."
-  deepseek --role plain "What is FP8?"
-  git diff | deepseek -
+${heading}DEFAULT SETTINGS${reset}
+  ${value}Model${reset}        $model
+  ${value}Role${reset}         $default_role
+  ${value}Effort${reset}       $effort
+  ${value}Precision${reset}    $precision
+  ${value}ZDR${reset}          $zdr
 
-Each question is billed. More options in openrouter-cli --help.
+${heading}EXAMPLES${reset}
+  ${command}deepseek -f old.rs -f new.rs "Compare"${reset}  Review two files.
+  ${command}deepseek --role plain "What is FP8?"${reset}    Ask a regular question.
+  ${command}git diff | deepseek -${reset}                   Review unstaged changes.
+
+OpenRouter bills each question. For all options, see ${command}openrouter-cli --help${reset}.
 EOF
                 return
                 ;;
