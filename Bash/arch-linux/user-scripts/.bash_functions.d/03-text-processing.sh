@@ -846,6 +846,8 @@ greps() (
         echo
         echo "${cyan}INTERACTIVE RESULTS${reset}"
         echo "  Esc, q, Ctrl+C                    Exit and stop the search"
+        echo "  Drag, then Ctrl+Shift+C           Copy selected text in the terminal"
+        echo "  c                                 Toggle selection when a scrollbar is visible"
         echo "  Left mouse button                 Drag the scrollbar or click its track"
         echo "  Mouse wheel                       Scroll three rows per step"
         echo "  Arrows or j / k                   Scroll down or up one row"

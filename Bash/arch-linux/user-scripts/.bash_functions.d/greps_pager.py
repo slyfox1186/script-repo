@@ -53,7 +53,9 @@ def wrap(line: str, width: int) -> Iterator[str]:
     yield "".join(row)
 
 
-def draw(screen, rows: list[str], top: int, colors: dict[str, int]) -> range:
+def draw(
+    screen, rows: list[str], top: int, colors: dict[str, int], copying: bool
+) -> range:
     height, width = screen.getmaxyx()
     height -= 1
     screen.erase()
@@ -67,14 +69,18 @@ def draw(screen, rows: list[str], top: int, colors: dict[str, int]) -> range:
                 screen.addstr(part, attr)
 
     thumb = range(0)
-    hint = "Esc/q/Ctrl+C exit"
-    if len(rows) > height:
+    hint = "Esc/q/Ctrl+C exit" if width >= 56 else "q exit"
+    if len(rows) > height and not copying:
         length = max(1, height * height // len(rows))
         start = round(top * (height - length) / (len(rows) - height))
         thumb = range(start, start + length)
         for y in range(height):
             screen.addstr(y, width - 1, "█" if y in thumb else "│")
-        hint += "   Drag bar   Wheel or j/k scroll   Space/b page"
+        hint = f"c select text   {hint}   Wheel/j/k scroll   Drag bar   Space/b page"
+    elif copying:
+        hint = f"c resume   Drag to select   Ctrl+Shift+C copy   {hint}"
+    else:
+        hint = f"Drag to select   Ctrl+Shift+C copy   {hint}"
     screen.addnstr(height, 0, hint, width - 1, curses.A_REVERSE)
     screen.refresh()
     return thumb
@@ -127,23 +133,26 @@ def mouse_event(screen, sgr: bool) -> tuple[int, int, int] | None:
     return button, x - 1, y - 1
 
 
+def set_mouse(sgr: bool, enabled: bool) -> None:
+    modes = "1002;1006" if sgr else "1002"
+    print(f"\x1b[?{modes}{'h' if enabled else 'l'}", end="", flush=True)
+
+
 def view(screen, stream: Iterator[bytes | int], pending: bytes) -> int:
     curses.curs_set(0)
     curses.set_escdelay(60)
-    # Request button-held motion and match the prefix recognized by terminfo.
     sgr = curses.tigetstr("kmous") == b"\x1b[<"
-    modes = "1002;1006" if sgr else "1002"
     try:
-        print(f"\x1b[?{modes}h", end="", flush=True)
         return show_results(screen, stream, pending, sgr)
     finally:
-        print(f"\x1b[?{modes}l", end="", flush=True)
+        set_mouse(sgr, False)
 
 
 def show_results(
     screen, stream: Iterator[bytes | int], pending: bytes, sgr: bool
 ) -> int:
     grab = None
+    copying = tracking = False
     colors = {"\x1b[m": 0}
     if curses.has_colors():
         curses.use_default_colors()
@@ -204,7 +213,13 @@ def show_results(
 
         limit = max(0, len(rows) - height)
         top = min(limit, max(0, top))
-        thumb = draw(screen, rows, top, colors)
+        # Native selection needs the terminal to own mouse events. Hide the bar
+        # while copying so it cannot end up in a multi-line selection.
+        thumb = draw(screen, rows, top, colors, copying)
+        if tracking != bool(thumb):
+            tracking = bool(thumb)
+            set_mouse(sgr, tracking)
+            grab = None
         if done:
             screen.timeout(-1)
         else:
@@ -212,9 +227,11 @@ def show_results(
         key = read_key(screen)
         if key in (27, ord("q")):
             return status or 0
-        if key == curses.KEY_MOUSE:
+        if key == ord("c") and (limit or copying):
+            copying = not copying
+        elif key == curses.KEY_MOUSE:
             event = mouse_event(screen, sgr)
-            if event is None:
+            if not tracking or event is None:
                 continue
             button, x, y = event
             if button == WHEEL_UP:
