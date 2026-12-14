@@ -203,7 +203,8 @@ port_scan Scan network ports on a host
 net_info Show network interfaces and connection details
 speed_test Measure internet connection speed
 chrome_user_agent Look up the stable Chrome User-Agent
-getua Generate a User-Agent for stable Chrome
+getua Print the current Chrome user agent
+getuat Print the current Chrome user agent for Linux
 _run_ffmpeg_builder Run a Bash or Python FFmpeg build script
 ffr Run an FFmpeg build script
 ffrv Run an FFmpeg build script with verbose output

@@ -907,3 +907,8 @@ chrome_user_agent() {
 getua() {
     chrome_user_agent "$@"
 }
+
+# Print the Linux version of the user agent.
+getuat() {
+    getua --linux
+}
