@@ -431,7 +431,7 @@ cdiff() {
 
 # Gzip
 gzip() {
-    gzip -d "$@"
+    command gzip -d "$@"
 }
 
 # Get current time

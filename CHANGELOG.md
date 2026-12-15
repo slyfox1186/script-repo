@@ -2,6 +2,15 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-14 Review of the README, User-Agent and menu work
+
+- `build-clang.sh` 2.9 and `build-tools.sh` 5.2, the remaining README installers, send a browser User-Agent with every download: `$USER_AGENT`, else `user-agent-lookup.sh`, with the same validation and messages as `build-openssl.sh`.
+- `debian-package-downloader.sh` 2.1: `--list` formats its table with `printf`, because minimal Debian 13 and Ubuntu 24.04 installs have no `column`. `user-scripts-menu.sh` 2.1 is the version bump its dependency and User-Agent changes needed.
+- README: the ImageMagick entry no longer promises JPG optimization scripts, which that repository does not have.
+- The `script_repo` menu (Arch) used three short links that do not exist (`build-gcc`, `openssl`, `wsl-kernel`); they are now `gcc`, `ossl` and a clone of the WSL2 repository through `_run_media_builder`, which now runs `.sh` launchers and sends the User-Agent to git. Clang, OpenSSL, aria2 and Python run as the user, since they refuse root. `_review_download` reads `USER_AGENT` from a new shell between markers, so `~/.bashrc` output never becomes the header, and says what to do when none is available. Applied to both PCs' live function files as well.
+- `Bash/arch-linux/user-scripts/.bashrc`: when both lookups fail, `USER_AGENT` is left unset with a one-line explanation instead of exporting a fixed Chrome 160 string. JDESKTOP's live `~/.bashrc` got the same change.
+- The bookworm and Raspberry Pi `.bash_functions` defined `gzip()` as `gzip -d "$@"`, which called itself until the shell crashed; it now calls `command gzip -d`, as noble's does.
+
 ## 2026-12-14 `build-gcc.sh` 2.2
 
 - The RAM check read `free -m` in the user's language, so under a German locale (`Speicher:` instead of `Mem:`) it stopped with "Is the procps package installed?". `free` and `df` are now read in the C locale.
@@ -29,7 +38,7 @@ Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: recor
 
 Each README command was run or traced as a new user would, on Debian 13 and Ubuntu 24.04 and 26.04 (containers) and Arch Linux where it applies.
 
-- Commands that failed as written: Clang and the WSL2 kernel ran under `sudo` but refuse root; build-tools needs root but ran without it; the WSL2 script was downloaded without the `wsl-can.config` it requires, so it failed after downloading the kernel source. The README now runs each correctly, and the WSL2 entry clones its repository.
+- Commands that failed as written: Clang ran under `sudo` but refuses root; build-tools needs root but ran without it; the WSL2 script was downloaded without the `wsl-can.config` it requires, so it failed after downloading the kernel source, and it ran under `sudo` although it is meant to run as a normal user. The README now runs each correctly, and the WSL2 entry clones its repository.
 - `build-clang.sh` 2.8: it skips build packages the release does not offer. Before, `nvidia-cuda-toolkit` (Debian 13) and `librocm-smi64-1` (Ubuntu 26.04) made the whole package step fail.
 - `build-gparted.sh` 2.0: installs GParted with every file system tool GParted's README lists, skipping any the release lacks (Debian 13 has no `reiser4progs` or `hfsutils`), and adds `--list` and `--yes`. The old list named tools GParted does not use and missed `btrfs-progs`.
 - `debian-package-downloader.sh` 2.0: downloads a package and everything an offline machine is missing, using that machine's `/var/lib/dpkg/status`, and writes the install command to `INSTALL.txt`. The old version downloaded nothing whenever a package had dependencies, yet reported success. A dependency list without the offline machine's status failed in testing (an upgraded `libmount1` or `gcc-16-base` conflicted with packages already installed there), so `--status` is required. It refuses a status file from another release and explains Ubuntu Pro's root-only archive login.

@@ -20,11 +20,11 @@ valid_user_agent() {
 }
 # Purpose: pick categories of ready-made Bash functions and add them to your shell
 # GitHub:  https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/slyfox1186-scripts/user-scripts-menu.sh
-# Script version: 2.0
+# Script version: 2.1
 
 set -Eeuo pipefail
 
-script_ver="2.0"
+script_ver="2.1"
 script_name="user-scripts-menu.sh"
 raw_base="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash"
 target="$HOME/.bash_functions.d"

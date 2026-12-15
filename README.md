@@ -57,7 +57,7 @@ bash 7zip-installer.sh
 ```
 
 ### Install [ImageMagick 7](https://github.com/imagemagick/imagemagick)
-Source the latest ImageMagick release directly from the official repository. Includes scripts for optimizing JPG images.
+Builds the latest ImageMagick release and its delegate libraries from source, tuned for the PC it runs on.
 - **Supported OS:** Debian 12/13 and Ubuntu 22.04/24.04/26.04 (x86_64).
 ```bash
 git clone https://github.com/slyfox1186/imagemagick-build-script.git

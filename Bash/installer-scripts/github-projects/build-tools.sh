@@ -1,8 +1,21 @@
 #!/usr/bin/env bash
 
+chrome_user_agent() {
+    local source_path lookup_path script_text
+    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user-agent-lookup.sh"
+    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
+        bash "$lookup_path"
+    else
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh') || return 1
+        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        bash -c "$script_text" user-agent-lookup.sh
+    fi
+}
+
 # Purpose: install or update CMake, Ninja, Meson, and Go
 # Target:  Ubuntu 24.04 (works on other Debian/Ubuntu releases as well)
-# Script version: 5.1
+# Script version: 5.2
 #
 # How each tool is installed, following its own project's documentation:
 #   CMake  built from the release tarball with ./bootstrap, after the tarball
@@ -21,7 +34,7 @@
 
 set -Eeuo pipefail
 
-script_ver="5.1"
+script_ver="5.2"
 all_tools="ninja cmake meson go"
 version_regex='^[0-9]+(\.[0-9]+)+$'
 # The key ID that https://cmake.org/download/ lists for release signatures
@@ -30,7 +43,7 @@ cmake_key_id="2D2CEF1034921684"
 # Defaults (all can be changed with command line options)
 install_dir="/usr/local" compiler="gcc" action="install"
 jobs="$(nproc 2>/dev/null || echo 2)"
-tools="" pins="" build_base=""
+tools="" pins="" build_base="" user_agent=""
 portable=false keep_build=false force=false dry_run=false assume_yes=false debug=false
 use_lto=true use_hardening=true verify=true install_deps=true
 
@@ -301,7 +314,29 @@ check_prefix_access() {
 }
 
 wants()  { [[ " $tools " == *" $1 "* ]]; }
-fetch()  { curl -fsSL --connect-timeout 15 --retry 3 --retry-delay 2 "$@"; }
+# One line of 8 to 512 printable ASCII characters; anything else could break
+# or inject an HTTP header.
+valid_user_agent() {
+    [[ $1 =~ ^[[:print:]]{8,512}$ && $1 != *[![:ascii:]]* ]]
+}
+
+# Sets user_agent for every download: the user's own USER_AGENT, else the
+# current Chrome one from Bash/misc/user-agent-lookup.sh.
+ensure_user_agent() {
+    [[ -z $user_agent ]] || return 0
+    if [[ -n ${USER_AGENT:-} ]]; then
+        valid_user_agent "$USER_AGENT" ||
+            fail "USER_AGENT is set but is not one line of 8 to 512 printable ASCII characters. Set it to a browser User-Agent string, or unset it to look one up, then run this again."
+        user_agent=$USER_AGENT
+        return 0
+    fi
+    user_agent=$(chrome_user_agent) ||
+        fail "Could not get a browser User-Agent for the downloads; the reason is above. For a network error, check the internet connection. Then run this again, or export USER_AGENT with a browser User-Agent string."
+    valid_user_agent "$user_agent" ||
+        fail "The User-Agent lookup finished but printed no valid User-Agent, so the download may have been cut short. Run this again, or export USER_AGENT with a browser User-Agent string."
+}
+
+fetch()  { ensure_user_agent; curl -fsSL -A "$user_agent" --connect-timeout 15 --retry 3 --retry-delay 2 "$@"; }
 sha256() { sha256sum "$1" | cut -d' ' -f1; }
 
 required_packages() {
@@ -349,7 +384,8 @@ required_packages() {
 # reached, fall back to the highest plain version tag.
 github_latest() {
     local url tag
-    url="$(curl -fsSLI --connect-timeout 15 -o /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest" 2>/dev/null)" || url=""
+    ensure_user_agent
+    url="$(curl -fsSLI -A "$user_agent" --connect-timeout 15 -o /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest" 2>/dev/null)" || url=""
     tag="${url##*/}"
     tag="${tag#v}"
     if [[ "$url" == */releases/tag/* && "$tag" =~ $version_regex ]]; then
@@ -1005,6 +1041,8 @@ main() {
         required_packages
     fi
 
+    # Once here, so the downloads in command substitutions reuse it.
+    ensure_user_agent
     make_plan
     for tool in $tools; do
         [[ "${plan[$tool]}" == keep ]] || todo+="${todo:+ }$tool"

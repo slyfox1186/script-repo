@@ -47,10 +47,14 @@ ffrv() { _run_ffmpeg_builder verbose "$@"; }
 
 _run_media_builder() {
     local repo_dir repo_status repo_url script
+    local -a git_ua=()
     repo_dir="$HOME/.local/share/$1"
     repo_url="https://github.com/slyfox1186/$1.git"
     script=$repo_dir/$2
     shift 2
+    if [[ -n ${USER_AGENT:-} ]]; then
+        git_ua=(-c "http.userAgent=$USER_AGENT")
+    fi
 
     if [[ -e "$repo_dir" ]]; then
         if [[ ! -d "$repo_dir/.git" ]] || [[ $(git -C "$repo_dir" remote get-url origin) != "$repo_url" ]]; then
@@ -62,13 +66,15 @@ _run_media_builder() {
             printf 'Local changes exist in %s; leaving them untouched.\n' "$repo_dir" >&2
             return 1
         fi
-        git -C "$repo_dir" pull --ff-only || return
+        git "${git_ua[@]}" -C "$repo_dir" pull --ff-only || return
     else
         mkdir -p -- "${repo_dir%/*}" || return
-        git clone -- "$repo_url" "$repo_dir" || return
+        git "${git_ua[@]}" clone -- "$repo_url" "$repo_dir" || return
     fi
     if [[ $script == */build-magick.py ]]; then
         "$HOME/miniconda3/bin/python" "$script" "$@"
+    elif [[ $script == *.sh ]]; then
+        bash "$script" "$@"
     else
         ffr "$script" "$@"
     fi

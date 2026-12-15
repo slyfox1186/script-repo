@@ -254,12 +254,12 @@ if [[ -f /etc/arch-release ]]; then
         [11]="Install Essential Build Tools"
         [12]="Install Aria2 with Enhanced Configurations"
         [13]="Update Pacman Mirrorlist"
-        [14]="Customize Your Shell Environment"
-        [15]="Install Adobe Fonts System-Wide"
+        [14]="Add Bash Function Categories"
+        [15]="Install Adobe Source Fonts"
         [16]="Arch Package Downloader"
         [17]="Install Tilix"
-        [18]="Install Python 3.12.0"
-        [19]="Update WSL2 with the Latest Linux Kernel"
+        [18]="Install Python 3 (latest release)"
+        [19]="Build the Latest WSL2 Kernel"
         [20]="Enhance GParted with Extra Functionality"
         [21]="Quit"
       )
@@ -271,14 +271,14 @@ if [[ -f /etc/arch-release ]]; then
           2) _run_download https://build-all-gnu.optimizethis.net ;;
           3) _run_download https://build-all-git.optimizethis.net ;;
           4)
-            # build-gcc.optimizethis.net serves install_gcc.py, which runs as your user.
+            # gcc.optimizethis.net serves install_gcc.py, which runs as your user.
             (
                 dir=$(mktemp -d) || exit
                 trap 'rm -rf -- "$dir"' EXIT
-                _review_download https://build-gcc.optimizethis.net "$dir/install_gcc.py" 'Run this script as your user' || exit
+                _review_download https://gcc.optimizethis.net "$dir/install_gcc.py" 'Run this script as your user' || exit
                 python3 "$dir/install_gcc.py"
             ) ;;
-          5) _run_download https://build-clang.optimizethis.net sudo clang ;;
+          5) _run_download https://build-clang.optimizethis.net user clang ;;
           6) _run_download https://7zip.optimizethis.net ;;
           7|8)
             read -r -p "Fetch the current builder from GitHub and run $opt? [y/N] " answer || return 1
@@ -288,10 +288,10 @@ if [[ -f /etc/arch-release ]]; then
             else
                 ffs
             fi ;;
-          9) _run_download https://openssl.optimizethis.net sudo openssl ;;
+          9) _run_download https://ossl.optimizethis.net user openssl ;;
           10) curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh ;;
           11) _run_download https://build-tools.optimizethis.net sudo ;;
-          12) _run_download https://aria2.optimizethis.net sudo ;;
+          12) _run_download https://aria2.optimizethis.net ;;
           13) sudo reflector --latest 20 --sort rate --save /etc/pacman.d/mirrorlist ;;
           14) _run_download https://user-scripts.optimizethis.net ;;
           15) _run_download https://adobe-fonts.optimizethis.net ;;
@@ -299,8 +299,8 @@ if [[ -f /etc/arch-release ]]; then
             read -rp "Enter a package name: " pkg_name || return 1
             sudo pacman -S -- "$pkg_name" ;;
           17) echo 'Tilix is in the AUR, not the official repositories. Install it with an AUR helper, for example: yay -S tilix' ;;
-          18) _run_download https://python3.optimizethis.net sudo ;;
-          19) _run_download https://wsl-kernel.optimizethis.net sudo ;;
+          18) _run_download https://python3.optimizethis.net user python3 ;;
+          19) _run_media_builder wsl2-kernel-build-script build-kernel.sh ;;
           20) _run_download https://gparted.optimizethis.net ;;
           21) return 0 ;;
           *) printf 'Invalid option %s\n' "$REPLY"; continue ;;

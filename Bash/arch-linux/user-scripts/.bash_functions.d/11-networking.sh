@@ -343,9 +343,19 @@ _review_download() {
     url=$1 file=$2 action=$3
     ua=${USER_AGENT:-}
     if [[ -z $ua ]]; then
-        ua=$(bash -ic 'printf "%s" "$USER_AGENT"' 2>/dev/null) || return 1
+        # A new shell runs ~/.bashrc, which looks the User-Agent up again; the
+        # marker keeps anything ~/.bashrc prints out of the value.
+        ua=$(bash -ic 'printf "\n__USER_AGENT__=%s" "${USER_AGENT:-}"' </dev/null 2>/dev/null) || ua=""
+        if [[ $ua == *__USER_AGENT__=* ]]; then
+            ua=${ua##*__USER_AGENT__=}
+        else
+            ua=""
+        fi
     fi
-    [[ -n $ua ]] || { printf 'Missing USER_AGENT.\n' >&2; return 1; }
+    if [[ $ua != Mozilla/* || $ua == *$'\n'* ]]; then
+        printf 'No browser User-Agent is available: USER_AGENT is unset and the lookup in ~/.bashrc found none. Check the internet connection, then open a new terminal and try again.\n' >&2
+        return 1
+    fi
     curl -q -fsSL --proto '=https' --proto-redir '=https' --user-agent "$ua" -o "$file" -- "$url" || return
     [[ -s $file ]] || { printf 'Empty download from %s\n' "$url" >&2; return 1; }
     printf 'Downloaded %s\n' "$url"

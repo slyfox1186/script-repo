@@ -1,9 +1,22 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+chrome_user_agent() {
+    local source_path lookup_path script_text
+    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user-agent-lookup.sh"
+    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
+        bash "$lookup_path"
+    else
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh') || return 1
+        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        bash -c "$script_text" user-agent-lookup.sh
+    fi
+}
+
 # Script to build LLVM Clang
 # Updated: 12.14.26
-# Script version: 2.8
+# Script version: 2.9
 # Modified to dynamically set LLVM_TARGETS_TO_BUILD based on host architecture
 # Enhanced to handle Conda environments and ensure Python shared library is used
 
@@ -18,6 +31,7 @@ cleanup=true
 custom_version=""
 python_include_dir=""
 python_shared_lib=""
+user_agent=""
 
 detect_cpu_threads() {
     local threads
@@ -86,14 +100,38 @@ require_commands() {
 fetch_url() {
     local url
     url="$1"
-    run wget -qO- --tries=3 --waitretry=2 "$url"
+    ensure_user_agent
+    run wget -qO- --tries=3 --waitretry=2 --user-agent="$user_agent" "$url"
 }
 
 download_file() {
     local destination url
     url="$1"
     destination="$2"
-    run wget -O "$destination" --tries=3 --waitretry=2 "$url"
+    ensure_user_agent
+    run wget -O "$destination" --tries=3 --waitretry=2 --user-agent="$user_agent" "$url"
+}
+
+# One line of 8 to 512 printable ASCII characters; anything else could break
+# or inject an HTTP header.
+valid_user_agent() {
+    [[ $1 =~ ^[[:print:]]{8,512}$ && $1 != *[![:ascii:]]* ]]
+}
+
+# Sets user_agent for every download: the user's own USER_AGENT, else the
+# current Chrome one from Bash/misc/user-agent-lookup.sh.
+ensure_user_agent() {
+    [[ -z $user_agent ]] || return 0
+    if [[ -n ${USER_AGENT:-} ]]; then
+        valid_user_agent "$USER_AGENT" ||
+            fail "USER_AGENT is set but is not one line of 8 to 512 printable ASCII characters. Set it to a browser User-Agent string, or unset it to look one up, then run this again."
+        user_agent=$USER_AGENT
+        return 0
+    fi
+    user_agent=$(chrome_user_agent) ||
+        fail "Could not get a browser User-Agent for the downloads; the reason is above. For a network error, check the internet connection. Then run this again, or export USER_AGENT with a browser User-Agent string."
+    valid_user_agent "$user_agent" ||
+        fail "The User-Agent lookup finished but printed no valid User-Agent, so the download may have been cut short. Run this again, or export USER_AGENT with a browser User-Agent string."
 }
 
 check_root() {
@@ -608,6 +646,8 @@ main() {
 
     install_required_packages
     require_commands cmake jq ninja python3-config rsync swig
+    # Once here, so the downloads in command substitutions reuse it.
+    ensure_user_agent
     set_highest_clang_version
     get_llvm_release_version
 

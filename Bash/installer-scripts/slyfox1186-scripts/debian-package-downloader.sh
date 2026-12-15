@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Purpose: download APT packages and everything they need, to install them on a machine without internet
 # GitHub:  https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/slyfox1186-scripts/debian-package-downloader.sh
-# Script version: 2.0
+# Script version: 2.1
 
 set -Eeuo pipefail
 
-script_ver="2.0"
+script_ver="2.1"
 script_name="debian-package-downloader.sh"
 default_output="offline-debs"
 work_dir=""
@@ -90,7 +90,7 @@ print_apt_errors() {
 
 main() {
     local output status_file no_recommends list_only arg uri file size name version arch native
-    local total_bytes release i offline_base online_base
+    local total_bytes release i offline_base online_base spec width
     local -a packages=() apt_opts=() files=() sizes=() names=() versions=() arches=() specs=()
     output="$default_output"
     status_file=""
@@ -201,7 +201,17 @@ main() {
 
     if [[ "$list_only" == true ]]; then
         echo
-        printf '%s\n' "${specs[@]}" | sed 's/=/  /' | column -t
+        # printf instead of column(1), which minimal Debian and Ubuntu installs lack.
+        width=0
+        for spec in "${specs[@]}"; do
+            name="${spec%%=*}"
+            if (( ${#name} > width )); then
+                width=${#name}
+            fi
+        done
+        for spec in "${specs[@]}"; do
+            printf '%-*s  %s\n' "$width" "${spec%%=*}" "${spec#*=}"
+        done
         printf '\n%sRun without --list to download them.%s\n' "$DIM" "$NC"
         return 0
     fi

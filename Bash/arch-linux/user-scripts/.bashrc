@@ -104,16 +104,19 @@ fi
 ## CUSTOM SECTION ##
 ####################
 
-# Remote lookup first, then the local copy, then a fixed string. Test the output, not the exit
-# status: when curl fails, bash reads an empty script and still exits 0.
+# Remote lookup first, then the local copy. Test the output, not the exit status: when curl
+# fails, bash reads an empty script and still exits 0. With no answer USER_AGENT stays unset,
+# so scripts look one up themselves instead of sending an outdated fixed string.
 USER_AGENT=$(curl -qfsS --max-time 2 "https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh" 2>/dev/null | timeout 2 bash 2>/dev/null)
 if [[ "$USER_AGENT" != Mozilla/* ]]; then
-    USER_AGENT=$(timeout 2 bash "$HOME/tmp/docs/shell/user-agent-lookup.sh" 2>/dev/null)
+    USER_AGENT=$(timeout 2 bash "$HOME/tmp/docs/shell/user-agent-lookup.sh")
 fi
-if [[ "$USER_AGENT" != Mozilla/* ]]; then
-    USER_AGENT="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36"
+if [[ "$USER_AGENT" == Mozilla/* ]]; then
+    export USER_AGENT
+else
+    unset USER_AGENT
+    echo "USER_AGENT is not set: no current Chrome User-Agent was found (the reason is above, if shown). Scripts will look one up themselves; open a new terminal to retry." >&2
 fi
-export USER_AGENT
 
 if [[ -f "$HOME/.bash_functions" ]]; then
     # shellcheck source=/dev/null
