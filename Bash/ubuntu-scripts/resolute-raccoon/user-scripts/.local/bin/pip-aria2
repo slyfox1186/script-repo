@@ -25,9 +25,10 @@ CACHE_DIR = Path(
     os.environ.get("PIP_ARIA2_CACHE", str(Path.home() / ".cache/pip-aria2/wheels"))
 ).expanduser()
 DEFAULT_ARIA2_ARGS = (
-    "-x16 -s16 -j8 -c --min-split-size=1M --file-allocation=trunc "
-    "--disable-ipv6=true "
-    "--allow-overwrite=false --auto-file-renaming=false --summary-interval=0"
+    "-x16 -s16 -j8 --continue --min-split-size=1M "
+    "--file-allocation=trunc --disable-ipv6=true "
+    "--allow-overwrite=false --auto-file-renaming=false "
+    "--summary-interval=0"
 )
 SHA256_LENGTH = 64
 
