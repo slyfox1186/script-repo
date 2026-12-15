@@ -33,7 +33,7 @@ _confirm_delete Ask for confirmation before deleting a path
 rmf Delete files after confirmation
 rmd Delete directories after confirmation
 toa Take ownership of the entire current tree
-town Take ownership of selected paths
+town Take ownership and set mode 755 on selected paths
 resetperms Reset files and folders to default permissions
 _resetperms_help Print the resetperms help
 _resetperms_one Reset one item for resetperms

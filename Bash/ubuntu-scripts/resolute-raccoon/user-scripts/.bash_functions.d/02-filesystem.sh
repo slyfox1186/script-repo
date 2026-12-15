@@ -676,6 +676,7 @@ town() {
             echo "Cannot take ownership of: $file"
             return 1
         fi
+        chmod 755 -- "$file" || return 1
     done
     clear
     ls -1AvhF --color --group-directories-first
