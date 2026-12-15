@@ -36,15 +36,15 @@ alias cd.....='cd ../../../..'
 
 # Personal & system directories
 # ------------------------------------------------------------------------------
-alias cdd='pushd ~/Downloads && cl'
-alias cdt='pushd ~/tmp && cl'
-alias cde='pushd /etc && cl'
+alias cdd='pushd ~/Downloads/ && cl'
+alias cdt='pushd ~/tmp/ && cl'
+alias cde='pushd /etc/ && cl'
 
 # AI development tools
 # ------------------------------------------------------------------------------
-alias cdclaude='pushd ~/.claude && cl'
+alias cdclaude='pushd ~/.claude/ && cl'
 alias ccmd='pushd ~/.claude/commands/ && cl'
-alias cdcodex='pushd ~/.codex && cl'
+alias cdcodex='pushd ~/.codex/ && cl'
 alias cskills='pushd ~/.codex/skills/ && cl'
 
 
@@ -52,7 +52,7 @@ alias cskills='pushd ~/.codex/skills/ && cl'
 # FILE & DIRECTORY MANAGEMENT
 # ==============================================================================
 
-alias mkdir='mkdir -p'                    # Create missing parent directories
+alias mkd='mkdir -p'                      # Create missing parent directories
 
 
 # ==============================================================================
@@ -62,3 +62,11 @@ alias mkdir='mkdir -p'                    # Create missing parent directories
 alias tree1='tree -L 1'                   # Display one level
 alias tree2='tree -L 2'                   # Display two levels
 alias tree3='tree -L 3'                   # Display three levels
+
+
+# ==============================================================================
+# DF COMMANDS
+# ==============================================================================
+
+alias disk_size='clear; df -h /'
+alias disk_size_full='clear; df -h'

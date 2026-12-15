@@ -215,7 +215,9 @@ net_info Show network interfaces and connection details
 speed_test Measure internet connection speed
 getua Print the current Chrome user agent
 getuat Print the current Chrome user agent for Linux
-cssh Clear the terminal and start Codex Voice
+_jserver_address Resolve the address of JSERVERPC
+_cssh_check_route Check the route to JSERVERPC
+cssh Connect to JSERVERPC or run an SSH command
 sss Sync screenshots or delete remote images
 _sss_help Explain screenshot destinations and deletion flags
 _run_ffmpeg_builder Run a Bash or Python FFmpeg build script
@@ -238,11 +240,12 @@ claudecmd Run Claude Code and display live progress
 claude_code_search Filter TypeScript type-check output
 add_claude_mcp Configure MCP servers for Claude Code
 switch_provider Choose a provider for Codex or Claude Code
+_deepseek_flash_model Select the newest eligible DeepSeek Flash model from OpenRouter
 deepseek Review a question or files with DeepSeek V4.1 Flash via OpenRouter (high effort, ZDR, FP8)
 _llm_status_once Report current model jobs and recent results
 llm_status Monitor model jobs and identify stalled runs
-_improve_review_help Print improve_review's help
-improve_review Ask an outside model for an exhaustive improvement review of files and folders
+_deep_help Print deep's help
+deep Ask an outside model for an exhaustive improvement review of files and folders
 testapi Check Hugging Face and OpenRouter credentials
 _ta_colors Set terminal colors for API checks
 _ta_msg Print a colored diagnostic message
@@ -281,10 +284,9 @@ rdvc Estimate Reddit downvotes from the upvote ratio
 perf_snapshot Show a snapshot of system performance
 watch_log Follow the journal or an explicit log file
 _command_shortcut_completion Expand command shortcuts with Tab
-fix_internet Toggle Pi-hole DHCP and static fallback DNS
+fixnet Toggle Pi-hole DHCP and static fallback DNS
 funcs Find Bash functions by name, purpose, file or code, best match first
 pip Use pip-aria2 for installs when available
 _reminders_show Show upcoming and overdue reminders at startup
-_deepseek_flash_model Select the newest eligible DeepSeek Flash model from OpenRouter
 makearray Collect absolute file paths in MAKEARRAY and copy them to the desktop clipboard
 ma Print the last makearray result or pass options to makearray

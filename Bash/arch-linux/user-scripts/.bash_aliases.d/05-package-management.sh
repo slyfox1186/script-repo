@@ -12,7 +12,7 @@
 # `install` is a function in ~/.bash_functions.d/05-package-management.sh.
 alias remove='c; sudo pacman -Rns'
 alias search='c; pacman -Ss'
-alias clean='c; sudo pacman -Rns $(pacman -Qdtq) 2>/dev/null; sudo pacman -Scc --noconfirm'
+alias clean='_clean_packages'
 
 
 # ==============================================================================
@@ -29,6 +29,8 @@ alias ffc='c; ./configure --help'
 # ==============================================================================
 
 alias gus="_run_download https://user-scripts.optimizethis.net --"
+# The retired mirror menu used this script for Arch.
+alias gdl="_run_download https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/arch-linux/reflector-mirror-speed-test.sh sudo"
 
 
 # ==============================================================================
