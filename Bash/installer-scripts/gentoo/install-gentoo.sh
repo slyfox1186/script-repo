@@ -1,4 +1,17 @@
 #!/bin/bash
+
+chrome_user_agent() {
+    local source_path lookup_path script_text
+    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user-agent-lookup.sh"
+    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
+        bash "$lookup_path"
+    else
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh') || return 1
+        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        bash -c "$script_text" user-agent-lookup.sh
+    fi
+}
 #
 # Gentoo (amd64, OpenRC) installer - hands-off, source-based, hardware-tuned.
 #
@@ -62,7 +75,9 @@ GENTOO_PROFILE="${GENTOO_PROFILE:-default/linux/amd64/23.0}"
 # Passwords: confirmed, never echoed, never written to the log (read -s reads
 # from the tty and does not emit to stdout).
 prompt_password() {
-    local label="$1" varname="$2" first second
+    local label varname first second
+    label="$1"
+    varname="$2"
     while true; do
         read -r -s -p "Enter the $label password: " first; echo
         read -r -s -p "Confirm the $label password: " second; echo
@@ -183,11 +198,25 @@ fi
 if ! $RESUME; then
     cd /mnt/gentoo
     AUTOBUILDS_URL="https://distfiles.gentoo.org/releases/amd64/autobuilds"
-    STAGE3_PATH=$(wget -qO- "$AUTOBUILDS_URL/latest-stage3-amd64-openrc.txt" | awk '/\.tar\.xz/{print $1; exit}')
+    # A browser User-Agent: the user's own USER_AGENT, else the current Chrome one
+    # from user-agent-lookup.sh. These servers also accept wget's own, so a failed
+    # lookup is reported and the downloads continue without one.
+    wget_ua=()
+    if [[ -n ${USER_AGENT:-} ]]; then
+        if [[ ! $USER_AGENT =~ ^[[:print:]]{8,512}$ || $USER_AGENT == *[![:ascii:]]* ]]; then
+            die "USER_AGENT is set but is not one line of 8 to 512 printable ASCII characters. Set it to a browser User-Agent string, or unset it to look one up, then run this again."
+        fi
+        wget_ua=(--user-agent="$USER_AGENT")
+    elif user_agent=$(chrome_user_agent) && [[ $user_agent =~ ^[[:print:]]{8,512}$ ]]; then
+        wget_ua=(--user-agent="$user_agent")
+    else
+        echo "No browser User-Agent is available (see above), so downloads use wget's own, which these servers accept." >&2
+    fi
+    STAGE3_PATH=$(wget -qO- "${wget_ua[@]}" "$AUTOBUILDS_URL/latest-stage3-amd64-openrc.txt" | awk '/\.tar\.xz/{print $1; exit}')
     [[ -n "$STAGE3_PATH" ]] || die "Could not determine the latest stage3 tarball."
     STAGE3_FILE=$(basename "$STAGE3_PATH")
-    wget -O "$STAGE3_FILE"     "$AUTOBUILDS_URL/$STAGE3_PATH"
-    wget -O "$STAGE3_FILE.asc" "$AUTOBUILDS_URL/$STAGE3_PATH.asc"
+    wget "${wget_ua[@]}" -O "$STAGE3_FILE"     "$AUTOBUILDS_URL/$STAGE3_PATH"
+    wget "${wget_ua[@]}" -O "$STAGE3_FILE.asc" "$AUTOBUILDS_URL/$STAGE3_PATH.asc"
 
     command -v gpg >/dev/null 2>&1 || die "gpg is required to verify the stage3."
     RELEASE_KEY="/usr/share/openpgp-keys/gentoo-release.asc"
@@ -256,7 +285,8 @@ cat > /mnt/gentoo/root/gentoo-stage2.sh <<'STAGE2'
 #!/bin/bash
 set -euo pipefail
 source /etc/profile
-export PS1="(chroot) ${PS1:-}"
+PS1="(chroot) ${PS1:-}"
+export PS1
 
 # --autounmask-continue makes Portage apply required USE/keyword/license changes
 # and proceed instead of aborting an unattended install; real blockers still stop.

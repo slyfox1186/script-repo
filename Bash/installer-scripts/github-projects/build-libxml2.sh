@@ -227,6 +227,9 @@ uninstall_libxml2() {
     fi
 }
 
+# gitlab.gnome.org is fetched with curl's own User-Agent on purpose: its bot check
+# answers a browser User-Agent with HTTP 406, because a real browser would run
+# its JavaScript challenge. Do not add USER_AGENT to these requests.
 list_versions() {
     log "Available versions of $prog_name:"
     echo
