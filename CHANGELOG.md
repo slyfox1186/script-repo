@@ -2,6 +2,19 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-14 Made every README install command work as written
+
+Each README command was run or traced as a new user would, on Debian 13 and Ubuntu 24.04 and 26.04 (containers) and Arch Linux where it applies.
+
+- Commands that failed as written: Clang and the WSL2 kernel ran under `sudo` but refuse root; build-tools needs root but ran without it; the WSL2 script was downloaded without the `wsl-can.config` it requires, so it failed after downloading the kernel source. The README now runs each correctly, and the WSL2 entry clones its repository.
+- `build-clang.sh` 2.8: it skips build packages the release does not offer. Before, `nvidia-cuda-toolkit` (Debian 13) and `librocm-smi64-1` (Ubuntu 26.04) made the whole package step fail.
+- `build-gparted.sh` 2.0: installs GParted with every file system tool GParted's README lists, skipping any the release lacks (Debian 13 has no `reiser4progs` or `hfsutils`), and adds `--list` and `--yes`. The old list named tools GParted does not use and missed `btrfs-progs`.
+- `debian-package-downloader.sh` 2.0: downloads a package and everything an offline machine is missing, using that machine's `/var/lib/dpkg/status`, and writes the install command to `INSTALL.txt`. The old version downloaded nothing whenever a package had dependencies, yet reported success. A dependency list without the offline machine's status failed in testing (an upgraded `libmount1` or `gcc-16-base` conflicted with packages already installed there), so `--status` is required. It refuses a status file from another release and explains Ubuntu Pro's root-only archive login.
+- `build-adobe-fonts.sh` 2.0: installs only the OpenType fonts (it installed OTF, TTF and WOFF copies, so each font appeared twice), for the current user by default, with `--system` and `--remove`. The pinned releases are the current ones.
+- `user-scripts-menu.sh` 2.0 is now a Bash function picker: the user chooses categories from `.bash_functions.d`, dependent categories come along, files and `~/.bashrc` are backed up, and `--remove` undoes it. The old menu overwrote `.bashrc`, `.bash_aliases` and `.bash_functions` without a backup, opened each in `nano`, offered no Ubuntu choice, and its Arch choice refused to run on Arch. The AI-tools category is not offered.
+- `build-menu.sh`: removed the video player option, aligned FFmpeg with the README's GPL and non-free build, and runs build-tools and the mirror scripts with `sudo`, which they require.
+- Removed `build-rust.sh` (rustup is the supported way to install Rust; the script also rebuilt the compiler from source), `build-players.sh` (a snap, a PPA for a package Ubuntu already ships, and Bomi, which no longer exists) and `build-tilix.sh` (Debian and Ubuntu package Tilix; the script also killed Nautilus, purged a GNOME package and changed the default terminal). The menus in the bookworm, Raspberry Pi, noble and Arch dotfiles now install Rust with rustup and Tilix from the distribution, and those files declare and assign variables on separate lines.
+
 ## 2026-12-14 Retired Ubuntu Jammy and three more low-value files
 
 - `Bash/ubuntu-scripts/jammy/` is removed: Ubuntu 22.04 is no longer a target. Both of its installers were broken: `jammy-scripts.sh` looked in the old `Bash/Ubuntu-Scripts/` path, and `user-scripts/jammy-scripts.sh` sourced `common-utils.sh` from `/dev/` when run through `bash <(curl ...)`. The short links `jammy.optimizethis.net` and `jammy-scripts.optimizethis.net` now point at deleted files.

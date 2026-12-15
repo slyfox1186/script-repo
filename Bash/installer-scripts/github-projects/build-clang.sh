@@ -2,8 +2,8 @@
 set -Eeuo pipefail
 
 # Script to build LLVM Clang
-# Updated: 09.23.24
-# Script version: 2.7
+# Updated: 12.14.26
+# Script version: 2.8
 # Modified to dynamically set LLVM_TARGETS_TO_BUILD based on host architecture
 # Enhanced to handle Conda environments and ensure Python shared library is used
 
@@ -116,8 +116,8 @@ get_system_python() {
 }
 
 install_required_packages() {
-    local pkg
-    local -a apt_cmd=() install_cmd=() missing_packages=() pkgs=()
+    local pkg candidate refreshed
+    local -a apt_cmd=() missing_packages=() unavailable_packages=() pkgs=()
     apt_cmd=(sudo env DEBIAN_FRONTEND=noninteractive apt)
     pkgs=(
         autoconf autoconf-archive automake autopoint binutils binutils-dev
@@ -128,22 +128,39 @@ install_required_packages() {
         wget
     )
 
-    for pkg in "${pkgs[@]}"; do
-        if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
-            missing_packages+=("$pkg")
+    # Releases differ in what they offer: Debian keeps nvidia-cuda-toolkit in
+    # non-free and Ubuntu 26.04 has no librocm-smi64-1. Naming a missing
+    # package makes apt refuse the whole install, so those are skipped.
+    refreshed=false
+    while true; do
+        missing_packages=()
+        unavailable_packages=()
+        for pkg in "${pkgs[@]}"; do
+            if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
+                continue
+            fi
+            candidate="$(apt-cache policy -- "$pkg" 2>/dev/null | awk '/Candidate:/ {print $2; exit}')"
+            if [[ -z "$candidate" || "$candidate" == "(none)" ]]; then
+                unavailable_packages+=("$pkg")
+            else
+                missing_packages+=("$pkg")
+            fi
+        done
+        if [[ "${#unavailable_packages[@]}" -eq 0 || "$refreshed" == true ]]; then
+            break
         fi
+        log "Refreshing the package lists to look for: ${unavailable_packages[*]}"
+        run "${apt_cmd[@]}" update
+        refreshed=true
     done
+
+    if [[ "${#unavailable_packages[@]}" -gt 0 ]]; then
+        warn "This release does not offer, so skipping: ${unavailable_packages[*]}"
+    fi
 
     if [[ "${#missing_packages[@]}" -gt 0 ]]; then
         log "Installing missing packages: ${missing_packages[*]}"
-        install_cmd=("${apt_cmd[@]}" install -y "${missing_packages[@]}")
-        if run "${install_cmd[@]}"; then
-            return
-        fi
-
-        warn "Direct apt install failed; refreshing package metadata and retrying."
-        run "${apt_cmd[@]}" update
-        run "${install_cmd[@]}"
+        run "${apt_cmd[@]}" install -y "${missing_packages[@]}"
     else
         log "All required packages are already installed."
         echo

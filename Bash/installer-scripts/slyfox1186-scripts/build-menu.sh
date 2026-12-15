@@ -31,6 +31,18 @@ download() {
     bash <(curl -fsSL "$url")
 }
 
+# For installers that need root for the whole run. sudo closes the pipe that
+# bash <(...) reads from, so the script is saved to a file first.
+download_as_root() {
+    local url script status
+    url="$1"
+    script="$(mktemp)" || return 1
+    status=0
+    curl -fsSL -o "$script" "$url" && sudo bash "$script" || status=$?
+    rm -f -- "$script"
+    return "$status"
+}
+
 # Clone or update one of the Python build projects, then run its launcher
 python_builder() {
     local repo launcher
@@ -50,15 +62,14 @@ main_menu() {
     local choice i
     local -a options=()
     options=(
-        "7-Zip v24.06"
-        "CMake, Meson, Ninja, and GoLang"
+        "7-Zip (latest release)"
+        "CMake, Ninja, Meson and Go"
         "ImageMagick 7"
-        "FFmpeg (Large script)"
-        "GParted with libraries"
-        "Video Players"
-        "Custom User Scripts"
-        "Extra Source Mirrors"
-        "APT to Debian Package Downloader"
+        "FFmpeg (long build)"
+        "GParted with file system tools"
+        "Bash function picker"
+        "Switch APT to US mirrors (Atlanta)"
+        "APT package downloader for offline machines"
         "Exit"
     )
 
@@ -70,15 +81,14 @@ main_menu() {
 
     case $choice in
         1) download 'https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/installer-scripts/slyfox1186-scripts/7zip-installer.sh' ;;
-        2) download 'https://build-tools.optimizethis.net' ;;
+        2) download_as_root 'https://build-tools.optimizethis.net' ;;
         3) python_builder imagemagick-build-script build-magick.py --build ;;
-        4) python_builder ffmpeg-build-script build-ffmpeg.py --build --latest ;;
+        4) python_builder ffmpeg-build-script build-ffmpeg.py --build --enable-gpl-and-non-free --latest ;;
         5) download 'https://gparted.optimizethis.net' ;;
-        6) download 'https://players.optimizethis.net' ;;
-        7) download 'https://user-scripts.optimizethis.net' ;;
-        8) extra_mirrors ;;
-        9) download 'https://download.optimizethis.net' ;;
-        10) exit 0 ;;
+        6) download 'https://user-scripts.optimizethis.net' ;;
+        7) extra_mirrors ;;
+        8) download 'https://download.optimizethis.net' ;;
+        9) exit 0 ;;
         *) echo "Invalid option. Please select a valid option." ;;
     esac
 }
@@ -88,9 +98,9 @@ extra_mirrors() {
     local choice i
     local -a options=()
     options=(
-        "Ubuntu Noble"
-        "Debian Bookworm"
-        "Raspberry Pi (Based on Debian Bookworm)"
+        "Ubuntu 24.04 (Noble)"
+        "Debian 12 (Bookworm)"
+        "Raspberry Pi OS (Bookworm)"
         "Exit"
     )
 
@@ -101,9 +111,9 @@ extra_mirrors() {
     read -p "Choose an option: " choice
 
     case $choice in
-        1) download 'https://noble-mirrors.optimizethis.net' ;;
-        2) download 'https://bookworm-mirrors.optimizethis.net' ;;
-        3) download 'https://raspi-mirrors.optimizethis.net' ;;
+        1) download_as_root 'https://noble-mirrors.optimizethis.net' ;;
+        2) download_as_root 'https://bookworm-mirrors.optimizethis.net' ;;
+        3) download_as_root 'https://raspi-mirrors.optimizethis.net' ;;
         4) exit 0 ;;
         *) echo "Invalid option. Please select a valid option." ;;
     esac

@@ -674,7 +674,7 @@ script_repo() {
         break
         ;;
       "Install Rust Programming Language")
-        bash <(curl -fsSL "https://rust.optimizethis.net")
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
         break
         ;;
       "Install Essential Build Tools")
@@ -706,8 +706,7 @@ script_repo() {
         break
         ;;
       "Install Tilix")
-        wget --show-progress -cqO build-tilix.sh "https://tilix.optimizethis.net"
-        sudo bash build-tilix.sh
+        echo 'Tilix is in the AUR, not the official repositories. Install it with an AUR helper, for example: yay -S tilix'
         break
         ;;
       "Install Python 3.12.0")

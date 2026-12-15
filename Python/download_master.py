@@ -97,7 +97,6 @@ slyfox1186_scripts = [
     f"{sly_url}build-gparted.sh",
     f"{sly_url}build-grub-customizer.sh",
     f"{sly_url}build-menu.sh",
-    f"{sly_url}build-players.sh",
     f"{sly_url}debian-package-downloader.sh",
     f"{sly_url}enable-headless-mode.sh",
     f"{sly_url}user-scripts-menu.sh"
@@ -169,8 +168,6 @@ github_projects_scripts = [
     f"{git_url}build-opencl-sdk.sh",
     f"{git_url}build-openssl.sh",
     f"{git_url}build-python3.sh",
-    f"{git_url}build-rust.sh",
-    f"{git_url}build-tilix.sh",
     f"{git_url}build-tools.sh",
     f"{git_url}build-wsl2-kernel.sh",
     f"{git_url}build-yasm.sh",

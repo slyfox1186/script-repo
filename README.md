@@ -13,10 +13,7 @@ Welcome to Sly's Script Repository! This collection is dedicated to sharing my f
 - XML
 
 ### Supported Operating Systems
-The scripts have been tested and confirmed to work on the following operating systems:
-- Arch Linux
-- Debian 12
-- Ubuntu 22.04|24.04|26.04
+Each installer below lists the systems it supports. Most use apt, so they run on Debian, Ubuntu and their derivatives.
 
 ### Purpose of This Repository
 The goals behind creating and maintaining this repository are:
@@ -28,7 +25,7 @@ The goals behind creating and maintaining this repository are:
 ## Featured Scripts and Installations
 
 ### Linux Build Menu
-Access a comprehensive menu of Linux installers with a single command:
+A menu that runs several of the installers below: 7-Zip, CMake/Ninja/Meson/Go, ImageMagick, FFmpeg, GParted, the Bash function picker and the offline package downloader, plus switching APT to US mirrors.
 ```bash
 bash <(curl -fsSL https://build-menu.optimizethis.net)
 ```
@@ -44,17 +41,19 @@ python3 install_gcc.py --major 15
 ```
 
 ### Install Latest [Clang](https://github.com/llvm/llvm-project) Release
-Automatically finds and installs the latest Clang release from source.
+Builds the latest LLVM Clang release from source. Run it as your normal user; it asks for `sudo` when it installs packages. `--list` shows the releases and `-v` picks one.
+- **Supported OS:** Debian, Ubuntu and their derivatives.
 ```bash
 curl -LSso build-clang.sh https://build-clang.optimizethis.net
-sudo bash build-clang.sh
+bash build-clang.sh
 ```
 
 ### Install Latest [7-Zip](https://7-zip.org/) Version
-Installs the most recent static version of 7-Zip suitable for your system's architecture.
+Installs the newest official 7-Zip release as `/usr/local/bin/7z`. `--beta` prefers a beta release.
+- **Supported OS:** Debian, Ubuntu, Fedora, RHEL and its rebuilds, Arch Linux, openSUSE and macOS.
 ```bash
 curl -LSso 7zip-installer.sh https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/installer-scripts/slyfox1186-scripts/7zip-installer.sh
-sudo bash 7zip-installer.sh
+bash 7zip-installer.sh
 ```
 
 ### Install [ImageMagick 7](https://github.com/imagemagick/imagemagick)
@@ -69,7 +68,7 @@ python3 build-magick.py --build
 ### Compile [FFmpeg](https://ffmpeg.org/) from Source
 Compile the latest FFmpeg updates and optionally include the CUDA SDK Toolkit for hardware acceleration.
 - **With GPL and non-free libraries.**
-- **Supported OS:** Debian 11/12, Ubuntu (20.04/22.04/23.04), and possibly other Debian-based distros.
+- **Supported OS:** Debian 12 and 13, Ubuntu 22.04, 24.04 and 26.04.
 ```bash
 git clone https://github.com/slyfox1186/ffmpeg-build-script.git
 cd ffmpeg-build-script || exit 1
@@ -86,67 +85,59 @@ or to set the version
 bash build-openssl.sh -v 18.0.6
 ```
 
-### Install [Rust](https://github.com/rust-lang/rust) Programming Language
-```bash
-bash <(curl -fsSL https://rust.optimizethis.net)
-```
-
 ### Install Essential Build Tools: [CMake](https://gitlab.kitware.com/cmake/cmake), [Ninja](https://github.com/ninja-build/ninja), [Meson](https://github.com/mesonbuild/meson), and [Golang](https://go.dev/dl/)
+Installs or updates all four to their latest releases, checking each download against its published checksum or signature. `--check` shows what is out of date and `--uninstall` removes them again.
+- **Supported OS:** Debian, Ubuntu and their derivatives.
 ```bash
-bash <(curl -sSL https://build-tools.optimizethis.net)
+curl -LSso build-tools.sh https://build-tools.optimizethis.net
+sudo bash build-tools.sh
 ```
 
 ### Install [Aria2](https://github.com/aria2/aria2) with Enhanced Configurations
-Updated to Aria2 version 1.37.0 with increased max connections for improved download speeds.
+Builds the newest aria2 release from source with security hardening and raises its per-server connection limit from 16 to 128, so `aria2c -x 128` can open up to 128 connections to one server.
+- **Supported OS:** Debian, Ubuntu and their derivatives.
 ```bash
 bash <(curl -fsSL https://aria2.optimizethis.net)
 ```
 
-### Customize Your Shell Environment
-Automatically add custom scripts to enhance your shell's functionality. This includes:
-- `.bashrc`
-- `.bash_aliases`
-- `.bash_functions`
-
-**Warning:** This will replace your existing files with the new versions.
+### Add Ready-Made Bash Functions
+Pick from 13 categories of over 200 Bash functions, such as archives, file search, disk usage, networking and FFmpeg shortcuts. It adds only the categories you choose, backs up your files first and leaves the rest of your setup alone. Afterwards, `funcs WORD` finds a function by name or purpose, and `--remove` undoes the install.
+- **Supported OS:** Debian, Ubuntu and Arch Linux. Other systems get every category except package management.
 ```bash
 bash <(curl -fsSL https://user-scripts.optimizethis.net)
 ```
 
-### Install [Adobe Fonts](https://github.com/adobe-fonts/) System-Wide
-Get the latest Adobe Fonts installed on your system for a better visual experience.
+### Install Adobe's [Source Fonts](https://github.com/adobe-fonts/)
+Installs Source Sans 3, Source Serif 4 and the coding font Source Code Pro from Adobe's releases. Most distributions do not package all three. They go into your account without `sudo`; add `--system` for every user, or `--remove` to take them out.
+- **Supported OS:** Any Linux desktop with curl, tar and fontconfig.
 ```bash
 bash <(curl -fsSL https://adobe-fonts.optimizethis.net)
 ```
 
-### Debian Package Downloader
-Easily download `.deb` files for offline installation or backup. Just provide a list of package names, and the script will handle the rest.
+### Install Packages on a Machine Without Internet
+Downloads packages and every dependency an offline machine is missing, using that machine's own package list, so `apt` installs them there without a network. Run it on a machine with the same release as the offline one.
+- **Supported OS:** Debian, Ubuntu and their derivatives.
 ```bash
-bash <(curl -fsSL https://download.optimizethis.net) <pkg_name>
+# 1. On the offline machine, copy its package list to a USB drive
+cp /var/lib/dpkg/status /media/usb/
+# 2. On a machine with internet, download what the offline machine needs
+bash <(curl -fsSL https://download.optimizethis.net) --status /media/usb/status -o /media/usb/debs vlc
+# 3. Back on the offline machine
+cd /media/usb/debs && sudo apt install ./*.deb
 ```
 
-### Install [Tilix](https://github.com/gnunn1/tilix): Advanced Terminal Emulator with Custom Themes
-Tilix offers advanced features and customizable themes to enhance your terminal experience.
+### Build the Latest [WSL2](https://github.com/microsoft/WSL2-Linux-Kernel) Kernel
+Builds Microsoft's newest WSL2 kernel from source, with CAN bus support added, and produces the kernel image and modules file that `.wslconfig` points to. Run it as your normal user; it uses `sudo` only to install build packages. The [project page](https://github.com/slyfox1186/wsl2-kernel-build-script) shows how to switch WSL to the new kernel.
+- **Supported OS:** Ubuntu or Debian in WSL2 on x86_64, with 20 GB free.
 ```bash
-curl -LSso build-tilix.sh https://tilix.optimizethis.net
-sudo bash build-tilix.sh
+git clone https://github.com/slyfox1186/wsl2-kernel-build-script.git
+cd wsl2-kernel-build-script || exit 1
+bash build-kernel.sh
 ```
 
-### Update [WSL2](https://github.com/microsoft/WSL2-Linux-Kernel) with the Latest Linux Kernel
-Keep your Windows Subsystem for Linux (WSL2) updated with the latest kernel enhancements.
-```bash
-curl -LSso build-wsl2-kernel.sh https://wsl.optimizethis.net
-sudo bash build-wsl2-kernel.sh
-```
-
-### Media Player Installations
-Choose from a selection of popular media players and install them with ease.
-```bash
-bash <(curl -fsSL https://players.optimizethis.net)
-```
-
-### Enhance GParted with Extra Functionality
-Unlock additional filesystem support in GParted, including support for exFAT, btrfs, and more.
+### Install GParted with Full File System Support
+Installs GParted and every file system tool it can use (btrfs, exFAT, F2FS, NTFS, XFS, LUKS, LVM and more) that your release offers, skipping any it lacks. `--list` previews the result.
+- **Supported OS:** Debian, Ubuntu and their derivatives.
 ```bash
 bash <(curl -fsSL https://gparted.optimizethis.net)
 ```

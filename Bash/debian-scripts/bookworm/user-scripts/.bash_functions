@@ -55,7 +55,10 @@ this_pc() {
 
 ## FIND COMMANDS ##
 ffind() {
-    local fname="$1" ftype="$2" fpath="$3" find_cmd
+    local fname ftype fpath find_cmd
+    fname="$1"
+    ftype="$2"
+    fpath="$3"
 
     # Check if any argument is passed
     if [[ "$#" -eq 0 ]]; then
@@ -241,7 +244,8 @@ listd() {
 
 # Use dpkg to search for all apt packages by passing a name to the function
 function dl() {
-    local input="$1"
+    local input
+    input="$1"
     
     if [[ -z "$input" ]]; then
         read -p "Enter the string to search: " input
@@ -252,7 +256,8 @@ function dl() {
 }
 
 dL() {
-    local input="$1"
+    local input
+    input="$1"
     
     if [[ -z "$input" ]]; then
         read -p "Enter the string to search: " input
@@ -726,7 +731,9 @@ _7z_dir_snapshot() {
 # changed since it was read.
 # Usage: _7z_archive_then_offer_delete <source_dir> <extension> <7z switches...>
 _7z_archive_then_offer_delete() {
-  local source_dir="$1" extension="$2" archive_name archive_parent source_real snapshot status choice
+  local source_dir extension archive_name archive_parent source_real snapshot status choice
+  source_dir="$1"
+  extension="$2"
   shift 2
 
   while [[ "$source_dir" == */ && "$source_dir" != "/" ]]; do
@@ -1009,7 +1016,8 @@ rm_deb() {
 ## KILLALL COMMANDS ##
 tkapt() {
     local program
-    local list=(apt apt-get aptitude dpkg)
+    local -a list=()
+    list=(apt apt-get aptitude dpkg)
     for program in ${list[@]}; do
         sudo killall -9 "$program" 2>/dev/null
     done
@@ -1091,7 +1099,8 @@ nopen() {
 }
 
 tkan() {
-    local parent_dir=$PWD
+    local parent_dir
+    parent_dir=$PWD
     sudo killall -9 nautilus
     sleep 1
     nohup nautilus -w "$parent_dir" &>/dev/null &
@@ -1616,7 +1625,10 @@ rm_curly() {
 
 # Mount Network Drive
 mnd() {
-    local drive_ip="${WINDOWS_SHARE_HOST:-}" drive_name="${WINDOWS_SHARE_NAME:-}" mount_point="m"
+    local drive_ip drive_name mount_point
+    drive_ip="${WINDOWS_SHARE_HOST:-}"
+    drive_name="${WINDOWS_SHARE_NAME:-}"
+    mount_point="m"
 
     is_mounted() {
         mountpoint -q "/$mount_point"
@@ -1659,7 +1671,8 @@ mnd() {
 
 # Check Port Numbers
 check_port() {
-    local port="${1:-$(read -p 'Enter the port number: ' port && echo "$port")}"
+    local port
+    port="${1:-$(read -p 'Enter the port number: ' port && echo "$port")}"
     local -A pid_protocol_map pid name protocol choice process_found=false
 
     echo -e "\nChecking for processes using port $port...\n"
@@ -1706,7 +1719,8 @@ check_port() {
 
 # Domain Lookup
 dlu() {
-    local domain_list=("${@:-$(read -p "Enter the domain(s) to pass: " -a domain_list && echo "${domain_list[@]}")}")
+    local -a domain_list=()
+    domain_list=("${@:-$(read -p "Enter the domain(s) to pass: " -a domain_list && echo "${domain_list[@]}")}")
 
     if [[ ! -f /usr/local/bin/domain_lookup.py ]]; then
         sudo wget -cqO /usr/local/bin/domain_lookup.py "https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/domain_lookup.py"
@@ -1760,7 +1774,9 @@ venv() {
 
 # AI Existing Instructions
 aie() {
-    local arg1="$1" arg2="$2"
+    local arg1 arg2
+    arg1="$1"
+    arg2="$2"
     
     [[ ! -f $HOME/custom-scripts/instructions-existing.sh ]] && {
         echo "Please create or install the bash script: $HOME/custom-scripts/instructions-existing.sh"
@@ -1809,8 +1825,9 @@ rdvc() {
         return 1
     fi
 
-    local total_upvotes="${args["total_upvotes"]}"
-    local upvote_percentage="${args["upvote_percentage"]}"
+    local total_upvotes upvote_percentage
+    total_upvotes="${args["total_upvotes"]}"
+    upvote_percentage="${args["upvote_percentage"]}"
 
     upvote_percentage_decimal=$(bc <<< "scale=2; $upvote_percentage / 100")
     total_votes=$(bc <<< "scale=2; $total_upvotes / $upvote_percentage_decimal")
@@ -1952,7 +1969,7 @@ script_repo() {
         break
         ;;
       "Install Rust Programming Language")
-        bash <(curl -fsSL "https://rust.optimizethis.net")
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
         break
         ;;
       "Install Essential Build Tools")
@@ -1981,8 +1998,7 @@ script_repo() {
         break
         ;;
       "Install Tilix")
-        wget --show-progress -cqO build-tilix.sh "https://tilix.optimizethis.net"
-        sudo bash build-tilix.sh
+        sudo apt install tilix
         break
         ;;
       "Install Python 3.12.0")
@@ -2060,8 +2076,9 @@ www() {
 
 # The master script download menu for github repository script-repo
 dlmaster() {
-    local script_path="/usr/local/bin/download_master.py"
-    local script_url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/download_master.py"
+    local script_path script_url
+    script_path="/usr/local/bin/download_master.py"
+    script_url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/download_master.py"
 
     # Check if the script exists
     if [[ ! -f "$script_path" ]]; then
@@ -2123,9 +2140,10 @@ adt() {
 
 # Aria2c batch downloader
 adt() {
-    local json_script="add_video_to_json.py"
-    local run_script="batch_downloader.py"
-    local repo_base="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/aria2"
+    local json_script run_script repo_base
+    json_script="add_video_to_json.py"
+    run_script="batch_downloader.py"
+    repo_base="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/aria2"
 
     # Check and download Python scripts if they don't exist
     for script in "$json_script" "$run_script"; do
@@ -2265,13 +2283,15 @@ df() {
 port_manager() {
     # Global Variables
     declare -a ports
-    local action=""
-    local port_number=""
-    local verbose=false
+    local action port_number verbose
+    action=""
+    port_number=""
+    verbose=false
 
     # Display Help Menu
     display_help() {
-        local function_name="port_manager"
+        local function_name
+        function_name="port_manager"
         echo "Usage: $function_name [options] <action> [port]"
         echo
         echo "Options:"
@@ -2303,7 +2323,8 @@ port_manager() {
 
     # Log function
     log_action() {
-        local log_file="/var/log/port_manager.log"
+        local log_file
+        log_file="/var/log/port_manager.log"
         echo "$(date): $1" | sudo tee -a $log_file > /dev/null
     }
 
@@ -2504,7 +2525,8 @@ port_manager() {
                     echo "Firewall rule for port $port has been removed."
                     log_action "Closed port $port"
                     
-                    local pid=$(sudo lsof -t -i:$port)
+                    local pid
+                    pid=$(sudo lsof -t -i:$port)
                     if [[ -n "$pid" ]]; then
                         read -p "Process with PID $pid is using port $port. Terminate it? (y/n): " terminate
                         if [[ $terminate == [yY] || $terminate == [yY][eE][sS] ]]; then
@@ -2529,7 +2551,8 @@ port_manager() {
                         echo "Firewall rule for port $i has been removed."
                         log_action "Closed port $i"
                         
-                        local pid=$(sudo lsof -t -i:$i)
+                        local pid
+                        pid=$(sudo lsof -t -i:$i)
                         if [[ -n "$pid" ]]; then
                             read -p "Process with PID $pid is using port $i. Terminate it? (y/n): " terminate
                             if [[ $terminate == [yY] || $terminate == [yY][eE][sS] ]]; then

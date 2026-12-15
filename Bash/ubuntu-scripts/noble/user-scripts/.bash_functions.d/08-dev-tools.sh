@@ -220,7 +220,8 @@ pipu() {
 
 pipua() {
     local outdated_json package_names package
-    local status=0
+    local status
+    status=0
 
     if ! outdated_json=$(pip list --outdated --exclude-editable --format=json); then
         return 1
@@ -336,7 +337,7 @@ script_repo() {
         break
         ;;
       "Install Rust Programming Language")
-        bash <(curl -fsSL "https://rust.optimizethis.net")
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
         break
         ;;
       "Install Essential Build Tools")
@@ -365,8 +366,7 @@ script_repo() {
         break
         ;;
       "Install Tilix")
-        wget --show-progress -cqO build-tilix.sh "https://tilix.optimizethis.net"
-        sudo bash build-tilix.sh
+        sudo apt install tilix
         break
         ;;
       "Install Python 3.12.0")
@@ -393,8 +393,9 @@ script_repo() {
 
 # The master script download menu for github repository script-repo
 dlmaster() {
-    local script_path="/usr/local/bin/download-master.py"
-    local script_url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/download_master.py"
+    local script_path script_url
+    script_path="/usr/local/bin/download-master.py"
+    script_url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/download_master.py"
 
     # Check if the script exists
     if [[ ! -f "$script_path" ]]; then
