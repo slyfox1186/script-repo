@@ -2,6 +2,10 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-14 Batch file moves
+
+- `Bash/misc/file-editing/batch-rename-files.sh LIST DIRECTORY` reads an existing text list instead of replacing it with example paths. It moves files and directories as the current user, preserves existing destinations, and reports how many moves succeeded or failed. Any failed move sets exit status 1. It requires GNU mv with `--update=none-fail`.
+
 ## 2026-12-14 Bash functions wrapped at 80 columns, newest DeepSeek Flash, `CLEANUP.md` untracked, `fs_info` indentation
 
 - Both copies of every `.bash_functions.d` script wrap at 80 columns, the Google Shell Style Guide limit. Only parse-neutral breaks were used, and `declare -f` output from the old and new files matched on both PCs' code paths. Help text, prompts, heredocs, awk programs and other literal strings that cannot be split stay long. `deep()` now declares its variables in one `local` statement.
