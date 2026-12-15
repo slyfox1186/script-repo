@@ -127,7 +127,6 @@ def review_help() -> tuple[str, str]:
 Select an exact model ID or saved CLI alias with --model. No built-in model list,
 automatic panel, retry, or model fallback. Use OPENROUTER_HELPERS.md to decide
 whether a second opinion is useful and which current model fits the question.
-GLM models are disabled, including saved aliases that resolve to them.
 
   helper_llms.py check --model AUTHOR/MODEL
   helper_llms.py ask --caller codex --task audio-72 -n audio-72-r1 \\
@@ -166,17 +165,10 @@ Codes: 0 success; 2 usage/configuration; 3 failed/skipped/partial; 4 wait timeou
     )
 
 
-def is_glm_model(value: str) -> bool:
-    """Recognize GLM/ChatGLM family names, including provider-prefixed IDs."""
-    return bool(re.search(r"(?:^|[^a-z0-9])(?:chat)?glm(?=$|[^a-z])", value, re.I))
-
-
 def model_id(value: str) -> str:
     value = value.strip()
     if not value or value.startswith("-") or not value.isprintable():
         raise argparse.ArgumentTypeError("expected a model ID or a saved model name")
-    if is_glm_model(value):
-        raise argparse.ArgumentTypeError("GLM models are disabled; choose a different model")
     return value
 
 
@@ -222,7 +214,7 @@ def selected_model(args: argparse.Namespace, *, check: bool = False) -> str | No
     # 'deepseek' was an alias for the OpenRouter transport when an explicit ID was supplied.
     if legacy == "openrouter" or (legacy == "deepseek" and args.model):
         legacy = None
-    if legacy in {"claude", "codex", "glm", "deepseek"}:
+    if legacy in {"claude", "codex", "deepseek"}:
         fail(f"-m {legacy} previously selected a different reviewer or transport; "
              "use --model AUTHOR/MODEL or --model ALIAS to authorize an OpenRouter consultation")
     if legacy and args.model and legacy != args.model:
@@ -742,11 +734,6 @@ def _router_quote(exe, selector, quant, cwd, deadline, cancel, env):
     if (len(identity) != 1 or "/" not in identity[0] or identity[0].startswith("-")
             or len(pins) != 1 or not re.search(r"^ZDR compatible:[ \t]+Yes[ \t]*$", listing, re.M)):
         raise ReviewError("unrecognized openrouter-cli show output; cannot verify the model, provider pins and ZDR")
-    # Saved aliases must not bypass the model restriction. Catalog lookups carry
-    # no prompt or attachments and happen before the paid inference request.
-    canonical = re.findall(r"^Canonical slug:[ \t]+(\S+)", listing, re.M)
-    if any(is_glm_model(name) for name in identity + canonical):
-        raise ReviewError("GLM models are disabled; no inference was submitted")
     saved = [] if pins[0].strip() == "none" else [tag.strip() for tag in pins[0].split(",")]
     if re.search(r"^No provider endpoints match\b", listing, re.M):
         raise ReviewError(f"no OpenRouter endpoints match ZDR{f' and {quant}' if quant else ''} for {identity[0]}")
@@ -1313,7 +1300,7 @@ def command_ask(args: argparse.Namespace) -> int:
             status = make_plan(args, root, out_dir, caller, selector)
             # Do not overwrite orphaned artifacts, even when their status is missing.
             outputs = [Path(status["brief"]), out_dir / f"{args.name}_git.diff"]
-            outputs += [out_dir / f"{args.name}_{m}{suffix}" for m in ("openrouter", "codex", "claude", "glm", "deepseek") for suffix in (".md", ".log")]
+            outputs += [out_dir / f"{args.name}_{m}{suffix}" for m in ("openrouter", "codex", "claude", "deepseek") for suffix in (".md", ".log")]
             if any(os.path.lexists(p) for p in outputs):
                 fail(f"round {args.name} has existing artifacts; choose a new name")
             # Read the packet before a detached worker can remove its temporary files.
