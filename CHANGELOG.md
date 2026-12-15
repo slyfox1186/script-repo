@@ -2,6 +2,12 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-14 `user-agent-lookup.sh` no longer passes off an old answer as current
+
+- When neither Google release service answered, it printed the last cached Chrome version, however old, and exited 0, with only a warning on stderr that most callers discard; `--force` did the same. It now prints nothing and exits 1 unless it confirmed the version within the last 6 hours.
+- Each failure says what went wrong (no connection, an HTTP status, a reply in an unexpected form, an unsafe or unwritable cache folder, curl missing), lists each service's own error, mentions any cached version it refused to use, and tells the user what to do. Usage errors exit 2. A failed cache write after a successful lookup is a warning, not a lost answer. `--help` documents the cache and exit statuses.
+- `build-adobe-fonts.sh` shows that message and says it continues with curl's own User-Agent, instead of hiding it.
+
 ## 2026-12-14 Made every README install command work as written
 
 Each README command was run or traced as a new user would, on Debian 13 and Ubuntu 24.04 and 26.04 (containers) and Arch Linux where it applies.
