@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -eu
 
+if (( $# > 3 )) || { (( $# == 3 )) && [[ $3 != --no-clipboard ]]; }; then
+    printf 'Expected a run directory, a name and optionally --no-clipboard.\n' >&2
+    exit 1
+fi
 run_dir=$(realpath -e -- "${1:?Supply the private run directory}")
 name=${2:?Supply a short run name}
 [[ -d $run_dir && $name =~ ^[a-zA-Z0-9_-]+$ ]] || {
@@ -21,6 +25,10 @@ chmod 700 "$watch_script"
 
 # A headless session needs the clipboard on the desktop running the terminal.
 command_line="bash $watch_script"
+if [[ ${3-} == --no-clipboard ]]; then
+    printf '%s\n' "$command_line"
+    exit 0
+fi
 desktop=()
 if [[ $(hostname) == JSERVERPC ]]; then
     desktop=("$HOME/miniconda3/bin/python" "$HOME/tmp/transfer_to_jdesktop.py" run --)
