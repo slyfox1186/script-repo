@@ -215,9 +215,7 @@ net_info Show network interfaces and connection details
 speed_test Measure internet connection speed
 getua Print the current Chrome user agent
 getuat Print the current Chrome user agent for Linux
-_jserver_address Resolve the address of JSERVERPC
-_cssh_check_route Check the route to JSERVERPC
-cssh Connect to JSERVERPC or run an SSH command
+cssh Clear the terminal and start Codex Voice
 sss Sync screenshots or delete remote images
 _sss_help Explain screenshot destinations and deletion flags
 _run_ffmpeg_builder Run a Bash or Python FFmpeg build script

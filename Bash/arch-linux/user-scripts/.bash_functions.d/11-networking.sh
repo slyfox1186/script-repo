@@ -1005,54 +1005,11 @@ getuat() {
 
 if [[ $HOSTNAME == arch7950x ]]; then
 
-# JSERVERPC's address, port, user and key live in the `Host jserverpc` entry in
-# ~/.ssh/config. Password auth is disabled server-side, so sss and cssh rely on
-# it.
 JSERVER_HOST="jserverpc"
 
-# Print the address ~/.ssh/config resolves for JSERVERPC.
-_jserver_address() {
-    command ssh -G "$JSERVER_HOST" 2>/dev/null </dev/null |
-        awk '$1 == "hostname" { print $2; exit }'
-}
-
-_cssh_check_route() {
-    local server_ip route
-    route=""
-    server_ip=$(_jserver_address)
-
-    if [[ -z "$server_ip" ]] || ! route=$(ip route get "$server_ip" 2>&1); then
-        printf 'cssh: unable to determine route to %s: %s\n' \
-            "${server_ip:-$JSERVER_HOST}" "$route" >&2
-        return 1
-    fi
-    if [[ " $route " == *" dev nordlynx "* ]]; then
-        printf 'cssh: NordVPN is routing %s through nordlynx; SSH cannot reach the LAN server.\n' "$server_ip" >&2
-        printf 'Fix: nordvpn allowlist add subnet %s/32\n' "$server_ip" >&2
-        return 1
-    fi
-}
-
 cssh() {
-    _cssh_check_route || return
     clear
-    if [[ $# -eq 0 ]]; then
-        # No arguments - interactive SSH session
-        ssh "$JSERVER_HOST"
-    else
-        # Arguments provided - run command then stay in interactive shell.
-        # printf '%q' shell-quotes each arg, preventing injection via '$' or
-        # quotes.
-        # sshd runs remote commands via a non-interactive 'bash -c' that never
-        # sources ~/.bashrc, so aliases like cdg don't exist in it. Wrapping the
-        # command in 'bash -ic' forces an interactive shell that sources
-        # ~/.bashrc and expands aliases; 'exec bash' then keeps the session
-        # open in whatever directory the command landed in.
-        local quoted_cmd remote_cmd
-        printf -v quoted_cmd '%q ' "$@"
-        printf -v remote_cmd '%q' "${quoted_cmd% }; exec bash"
-        ssh -t "$JSERVER_HOST" "bash -ic ${remote_cmd}"
-    fi
+    codex-voice
 }
 
 sss() {
