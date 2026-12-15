@@ -1,78 +1,50 @@
-//! Shared HTTP client with optimized settings for GCC downloads.
-//!
-//! Uses `OnceLock` for lazy initialization of a single shared client instance,
-//! following reqwest best practices for connection pooling and resource efficiency.
-
+use anyhow::{ensure, Context, Result};
 use reqwest::Client;
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::{env, process::Command, time::Duration};
 
-/// Global HTTP client instance for all download operations
-static HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
+pub const RELEASES: &str = "https://gcc.gnu.org/ftp/gcc/releases/";
 
-/// Default timeouts for HTTP operations (in seconds)
-pub mod timeouts {
-    /// Connection timeout - how long to wait for initial TCP connection
-    pub const CONNECT_SECS: u64 = 10;
-    /// Read timeout - how long to wait for data after connection established
-    pub const READ_SECS: u64 = 30;
-    /// Overall request timeout for small requests (checksums, version lookups)
-    pub const REQUEST_SECS: u64 = 60;
-    /// Overall request timeout for large file downloads
-    pub const DOWNLOAD_SECS: u64 = 600; // 10 minutes for large tarballs
+pub fn client() -> Result<Client> {
+    let agent = match env::var("USER_AGENT") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => {
+            let output = Command::new("bash")
+                .args(["-ic", r#"printf '\0%s\0' "$USER_AGENT""#])
+                .output()
+                .context("Reading USER_AGENT from interactive Bash")?;
+            ensure!(output.status.success(), "Could not read USER_AGENT");
+            shell_agent(&output.stdout)?.to_owned()
+        }
+    };
+    ensure!(
+        !agent.trim().is_empty(),
+        "Set USER_AGENT to your browser user agent"
+    );
+    Ok(Client::builder()
+        .https_only(true)
+        .user_agent(agent.trim())
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(60))
+        .build()?)
 }
 
-/// Get or initialize the shared HTTP client
-///
-/// This client is configured with:
-/// - Connection pooling for efficient reuse
-/// - Appropriate timeouts for stalled connection detection
-/// - Built-in decompression support (enabled by default in reqwest)
-///
-/// # Example
-/// ```ignore
-/// let client = get_client();
-/// let response = client.get("https://example.com").send().await?;
-/// ```
-pub fn get_client() -> &'static Client {
-    HTTP_CLIENT.get_or_init(|| {
-        Client::builder()
-            .connect_timeout(Duration::from_secs(timeouts::CONNECT_SECS))
-            .read_timeout(Duration::from_secs(timeouts::READ_SECS))
-            .timeout(Duration::from_secs(timeouts::REQUEST_SECS))
-            .pool_max_idle_per_host(4)
-            .build()
-            .expect("Failed to create HTTP client")
-    })
-}
-
-/// Create a client specifically configured for large file downloads
-///
-/// Uses longer timeouts suitable for downloading GCC tarballs (100+ MB)
-pub fn create_download_client() -> reqwest::Result<Client> {
-    Client::builder()
-        .connect_timeout(Duration::from_secs(timeouts::CONNECT_SECS))
-        .read_timeout(Duration::from_secs(timeouts::READ_SECS))
-        .timeout(Duration::from_secs(timeouts::DOWNLOAD_SECS))
-        .pool_max_idle_per_host(2)
-        .build()
+fn shell_agent(bytes: &[u8]) -> Result<&str> {
+    let mut fields = bytes.split(|b| *b == 0);
+    let value = fields.nth(1).context("Missing User-Agent delimiter")?;
+    ensure!(fields.next().is_some(), "Incomplete User-Agent");
+    Ok(std::str::from_utf8(value)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn test_client_initialization() {
-        let client = get_client();
-        // Client should be the same instance on subsequent calls
-        let client2 = get_client();
-        assert!(std::ptr::eq(client, client2));
-    }
-
-    #[test]
-    fn test_download_client_creation() {
-        let client = create_download_client();
-        assert!(client.is_ok());
+    fn ignore_shell_banner() {
+        assert_eq!(
+            shell_agent(b"welcome\n\0Browser\0logout\n").unwrap(),
+            "Browser"
+        );
+        assert!(shell_agent(b"banner").is_err());
     }
 }

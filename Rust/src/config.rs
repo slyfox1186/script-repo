@@ -2,10 +2,7 @@ use crate::cli::Args;
 use std::path::PathBuf;
 
 /// Available GCC major versions
-pub const AVAILABLE_VERSIONS: &[u32] = &[10, 11, 12, 13, 14, 15];
-
-/// Script version (matching the bash script)
-pub const SCRIPT_VERSION: &str = "2.6";
+pub const AVAILABLE_VERSIONS: [u32; 6] = [10, 11, 12, 13, 14, 15];
 
 /// Default installation prefix base
 pub const DEFAULT_PREFIX_BASE: &str = "/usr/local/programs";
@@ -15,9 +12,6 @@ pub const MIN_RAM_MB: u64 = 2000;
 
 /// Estimated disk space per GCC version in GB
 pub const DISK_SPACE_PER_VERSION_GB: u64 = 25;
-
-/// Version cache TTL in seconds (1 hour)
-pub const VERSION_CACHE_TTL_SECS: u64 = 3600;
 
 /// Maximum download retry attempts
 pub const MAX_DOWNLOAD_ATTEMPTS: u32 = 3;
@@ -60,15 +54,12 @@ impl std::fmt::Display for GccVersion {
 /// Build configuration derived from CLI arguments
 #[derive(Debug, Clone)]
 pub struct BuildConfig {
-    pub dry_run: bool,
     pub enable_multilib: bool,
     pub static_build: bool,
     pub generic: bool,
-    pub keep_build_dir: bool,
     pub optimization: String,
     pub prefix: Option<PathBuf>,
     pub save_binaries: bool,
-    pub parallel: usize,
     pub target_arch: String,
     pub build_dir: PathBuf,
     pub workspace: PathBuf,
@@ -79,15 +70,12 @@ impl BuildConfig {
     pub fn from_args(args: &Args, build_dir: PathBuf, target_arch: String) -> Self {
         let workspace = build_dir.join("workspace");
         Self {
-            dry_run: args.dry_run,
             enable_multilib: args.enable_multilib,
             static_build: args.static_build,
             generic: args.generic,
-            keep_build_dir: args.keep_build_dir,
             optimization: args.optimization.clone(),
             prefix: args.prefix.clone(),
             save_binaries: args.save,
-            parallel: args.parallel,
             target_arch,
             build_dir,
             workspace,
@@ -103,7 +91,9 @@ impl BuildConfig {
     pub fn cflags(&self) -> String {
         let mut flags = format!("{} -pipe", self.optimization_flag());
 
-        if !self.generic {
+        if !self.generic
+            && (self.target_arch.starts_with("x86_64-") || self.target_arch.starts_with("aarch64-"))
+        {
             flags.push_str(" -march=native");
         }
 
@@ -111,17 +101,6 @@ impl BuildConfig {
         flags
     }
 
-    /// Get CXXFLAGS for the build
-    pub fn cxxflags(&self) -> String {
-        self.cflags()
-    }
-
-    /// Get CPPFLAGS for the build
-    pub fn cppflags(&self) -> String {
-        "-D_FORTIFY_SOURCE=2".to_string()
-    }
-
-    /// Get LDFLAGS for the build
     pub fn ldflags(&self) -> String {
         let mut flags = String::new();
 
@@ -130,16 +109,6 @@ impl BuildConfig {
         }
 
         flags.push_str("-Wl,-z,relro -Wl,-z,now");
-
-        // Add library path for target architecture
-        let lib_path = format!("/usr/lib/{}", self.target_arch);
-        if PathBuf::from(&lib_path).exists() {
-            flags.push_str(&format!(" -L{}", lib_path));
-        } else if PathBuf::from("/usr/lib64").exists() && self.target_arch.contains("64") {
-            flags.push_str(" -L/usr/lib64");
-        } else if PathBuf::from("/usr/lib").exists() {
-            flags.push_str(" -L/usr/lib");
-        }
 
         flags
     }
@@ -155,18 +124,20 @@ pub const REQUIRED_PACKAGES: &[&str] = &[
     "bison",
     "texinfo",
     "patch",
-    "curl",
-    "wget",
     "ca-certificates",
     "ccache",
-    "libtool",
-    "libtool-bin",
     "autoconf",
     "automake",
     "zlib1g-dev",
     "libisl-dev",
+    "libgmp-dev",
+    "libmpfr-dev",
+    "libmpc-dev",
+    "xz-utils",
+    "gpgv",
+    "tar",
     "libzstd-dev",
 ];
 
 /// Additional packages for multilib support
-pub const MULTILIB_PACKAGES: &[&str] = &["libc6-dev-i386"];
+pub const MULTILIB_PACKAGES: &[&str] = &["libc6-dev-i386", "g++-multilib"];

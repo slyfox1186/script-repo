@@ -1,254 +1,177 @@
 use crate::config::{DISK_SPACE_PER_VERSION_GB, MIN_RAM_MB};
-use crate::error::BuildError;
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use fs2::FileExt;
-use nix::unistd::Uid;
-use std::fs::{File, OpenOptions};
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use sysinfo::System;
-use tracing::{debug, info, warn};
+use nix::{
+    sys::signal::{killpg, Signal},
+    unistd::{Pid, Uid},
+};
+use std::{
+    fs::{self, File, OpenOptions},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+use tokio::process::Command;
 
-/// Check if running as root
-pub fn check_not_root() -> Result<()> {
-    if Uid::effective().is_root() {
-        return Err(BuildError::RunningAsRoot.into());
-    }
-    Ok(())
-}
-
-/// Get the target architecture triplet
-pub fn get_target_arch() -> String {
-    // Try gcc -dumpmachine first
-    if let Ok(output) = Command::new("gcc").arg("-dumpmachine").output() {
-        if output.status.success() {
-            let arch = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !arch.is_empty() {
-                info!(
-                    "Auto-detected machine type using 'gcc -dumpmachine': {}",
-                    arch
-                );
-                return arch;
-            }
+pub fn cache_directory(temp: &Path) -> Result<PathBuf> {
+    let uid = Uid::effective().as_raw();
+    let path = temp.join(format!("build-gcc-{uid}"));
+    if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&path) {
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(e.into());
         }
     }
-
-    // Fallback to cc -dumpmachine
-    if let Ok(output) = Command::new("cc").arg("-dumpmachine").output() {
-        if output.status.success() {
-            let arch = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !arch.is_empty() {
-                info!(
-                    "Auto-detected machine type using 'cc -dumpmachine': {}",
-                    arch
-                );
-                return arch;
-            }
-        }
-    }
-
-    // Default fallback
-    warn!("Could not auto-detect machine type, using default: x86_64-linux-gnu");
-    "x86_64-linux-gnu".to_string()
-}
-
-/// Check system resources (RAM and disk space)
-pub fn check_system_resources(build_dir: &Path, num_versions: usize) -> Result<()> {
-    info!("Checking system resources...");
-
-    // Check RAM
-    let mut sys = System::new_all();
-    sys.refresh_memory();
-
-    let available_ram_mb = sys.available_memory() / 1024 / 1024;
-    if available_ram_mb < MIN_RAM_MB {
-        return Err(BuildError::InsufficientResources {
-            message: format!(
-                "Insufficient RAM. Required: {}MB, Available: {}MB",
-                MIN_RAM_MB, available_ram_mb
-            ),
-        }
-        .into());
-    }
-    info!(
-        "Available RAM: {}MB (Required: {}MB)",
-        available_ram_mb, MIN_RAM_MB
+    let meta = path.symlink_metadata()?;
+    ensure!(
+        meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0,
+        "Expected private directory at {}",
+        path.display()
     );
+    Ok(path)
+}
 
-    // Check disk space
-    let required_space_gb = DISK_SPACE_PER_VERSION_GB * num_versions as u64 + 5; // +5GB margin
-
-    // Get available disk space using df command
-    let output = Command::new("df")
-        .args(["-BG", build_dir.to_str().unwrap_or("/tmp")])
-        .output()
-        .context("Failed to check disk space")?;
-
-    if output.status.success() {
-        let output_str = String::from_utf8_lossy(&output.stdout);
-        // Parse second line, fourth column (Available)
-        if let Some(line) = output_str.lines().nth(1) {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() >= 4 {
-                let available_str = parts[3].trim_end_matches('G');
-                if let Ok(available_gb) = available_str.parse::<u64>() {
-                    if available_gb < required_space_gb {
-                        return Err(BuildError::InsufficientResources {
-                            message: format!(
-                                "Insufficient disk space. Required: {}GB for {} version(s), Available: {}GB",
-                                required_space_gb, num_versions, available_gb
-                            ),
-                        }
-                        .into());
-                    }
-                    info!(
-                        "Available disk space: {}GB (Required: {}GB for {} version(s))",
-                        available_gb, required_space_gb, num_versions
-                    );
-                }
-            }
-        }
+pub struct Lock(File);
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.0);
     }
+}
 
+pub fn lock(cache: &Path) -> Result<Lock> {
+    // Keep one inode across runs. Unlinking on unlock can split competing locks.
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(nix::libc::O_NOFOLLOW)
+        .open(cache.join("lock"))?;
+    file.try_lock_exclusive()
+        .context("Cannot lock workspace. Is another build running?")?;
+    Ok(Lock(file))
+}
+
+pub fn check_system_resources(dir: &Path, count: usize, parallel: usize) -> Result<()> {
+    let mut system = sysinfo::System::new();
+    system.refresh_memory();
+    let ram = MIN_RAM_MB * parallel as u64;
+    ensure!(
+        system.available_memory() >> 20 >= ram,
+        "Need {ram} MiB free RAM for {parallel} concurrent builds"
+    );
+    let disk = DISK_SPACE_PER_VERSION_GB * count as u64 + 5;
+    ensure!(
+        fs2::available_space(dir)? >> 30 >= disk,
+        "Need {disk} GiB free on {}",
+        dir.display()
+    );
     Ok(())
 }
 
-/// Lock file manager for preventing concurrent execution
-pub struct LockFile {
-    file: File,
-    path: PathBuf,
+pub fn jobs(cpus: usize, parallel: usize) -> usize {
+    (cpus.saturating_sub(2) / parallel).max(1)
 }
 
-impl LockFile {
-    /// Acquire an exclusive lock
-    pub fn acquire() -> Result<Self> {
-        let uid = Uid::effective();
-        let lock_path = PathBuf::from(format!("/tmp/build-gcc-{}.lock", uid));
-
-        debug!("Acquiring lock at {:?}", lock_path);
-
-        let file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&lock_path)
-            .context("Failed to create lock file")?;
-
-        // Try to acquire exclusive lock (non-blocking)
-        match file.try_lock_exclusive() {
-            Ok(()) => {
-                info!("Lock acquired successfully");
-                Ok(Self {
-                    file,
-                    path: lock_path,
-                })
-            }
-            Err(_) => Err(BuildError::LockFailed.into()),
-        }
-    }
-
-    /// Release the lock
-    pub fn release(&self) -> Result<()> {
-        FileExt::unlock(&self.file)?;
-        // Try to remove lock file
-        let _ = std::fs::remove_file(&self.path);
-        debug!("Lock released");
-        Ok(())
-    }
-}
-
-impl Drop for LockFile {
+struct ProcessGroup(Option<Pid>);
+impl Drop for ProcessGroup {
     fn drop(&mut self) {
-        let _ = self.release();
-    }
-}
-
-/// Check if CUDA/nvcc is available
-pub fn check_cuda() -> Option<String> {
-    if which::which("nvcc").is_ok() {
-        if let Ok(output) = Command::new("nvcc").arg("--version").output() {
-            if output.status.success() {
-                let version = String::from_utf8_lossy(&output.stdout);
-                info!("CUDA (nvcc) found. Enabling nvptx offload target.");
-                debug!("nvcc version: {}", version.trim());
-                return Some("--enable-offload-targets=nvptx-none".to_string());
-            }
+        if let Some(pid) = self.0 {
+            let _ = killpg(pid, Signal::SIGKILL);
         }
     }
-    info!("CUDA (nvcc) not found. nvptx offload target will not be configured.");
-    None
 }
 
-/// Get the number of make threads to use
-pub fn get_make_threads() -> usize {
-    let available = std::thread::available_parallelism()
-        .map(|p| p.get())
-        .unwrap_or(4);
-
-    // Use all cores minus 2, with a minimum of 2
-    std::cmp::max(2, available.saturating_sub(2))
+pub async fn run(cmd: &mut Command) -> Result<()> {
+    let program = cmd.as_std().get_program().to_string_lossy().into_owned();
+    // Configure and make spawn descendants. Cancel the whole group before cleanup.
+    let mut child = cmd
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .with_context(|| format!("Starting {program}"))?;
+    let mut group = ProcessGroup(child.id().map(|id| Pid::from_raw(id as i32)));
+    let status = child.wait().await?;
+    ensure!(status.success(), "{program} failed with {status}");
+    group.0 = None;
+    Ok(())
 }
 
-/// Run a command and return its output
-pub async fn run_command(
-    program: &str,
-    args: &[&str],
-    cwd: Option<&Path>,
-    env_vars: Option<&[(&str, &str)]>,
-) -> Result<std::process::Output> {
-    let mut cmd = tokio::process::Command::new(program);
-    cmd.args(args);
+pub async fn sudo(program: &str, args: &[&str]) -> Result<()> {
+    // Keep sudo in the foreground for prompts. Finish an active package or copy
+    // operation before cancellation can remove its workspace.
+    let status = std::process::Command::new("sudo")
+        .arg(program)
+        .args(args)
+        .status()
+        .with_context(|| format!("Starting sudo {program}"))?;
+    tokio::task::yield_now().await;
+    ensure!(status.success(), "sudo {program} failed with {status}");
+    Ok(())
+}
 
-    if let Some(dir) = cwd {
-        cmd.current_dir(dir);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn cancelled_process_group() {
+        use tokio::time::{timeout, Duration};
+        let dir = tempfile::tempdir().unwrap();
+        let mut command = Command::new("sh");
+        command
+            .current_dir(dir.path())
+            .args(["-c", "sleep 30 & echo $! > child; wait"]);
+        assert!(timeout(Duration::from_millis(300), run(&mut command))
+            .await
+            .is_err());
+        assert_child_stopped(dir.path()).await;
     }
-
-    if let Some(vars) = env_vars {
-        for (key, value) in vars {
-            cmd.env(key, value);
-        }
-    }
-
-    let output = cmd
-        .output()
+    #[tokio::test]
+    async fn failed_parent_stops_descendants() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(run(Command::new("sh")
+            .current_dir(dir.path())
+            .args(["-c", "sleep 30 & echo $! > child; exit 9"]))
         .await
-        .with_context(|| format!("Failed to execute command: {} {}", program, args.join(" ")))?;
-
-    Ok(output)
-}
-
-/// Run a command with sudo
-pub async fn run_sudo_command(
-    program: &str,
-    args: &[&str],
-    cwd: Option<&Path>,
-) -> Result<std::process::Output> {
-    let mut full_args = vec![program];
-    full_args.extend(args);
-
-    run_command("sudo", &full_args, cwd, None).await
-}
-
-/// Create a secure temporary directory
-pub fn create_secure_temp_dir() -> Result<tempfile::TempDir> {
-    tempfile::Builder::new()
-        .prefix("build-gcc.")
-        .tempdir()
-        .context("Failed to create secure temporary directory")
-}
-
-/// Get current user name
-pub fn get_username() -> String {
-    std::env::var("USER").unwrap_or_else(|_| "unknown".to_string())
-}
-
-/// Get current user's group name
-pub fn get_groupname() -> String {
-    // Use id -gn command
-    if let Ok(output) = Command::new("id").arg("-gn").output() {
-        if output.status.success() {
-            return String::from_utf8_lossy(&output.stdout).trim().to_string();
-        }
+        .is_err());
+        assert_child_stopped(dir.path()).await;
     }
-    get_username() // Fallback to username
+    async fn assert_child_stopped(dir: &Path) {
+        use tokio::time::{timeout, Duration};
+        let pid = fs::read_to_string(dir.join("child")).unwrap();
+        let stat = format!("/proc/{}/stat", pid.trim());
+        timeout(Duration::from_secs(2), async {
+            while let Ok(s) = fs::read_to_string(&stat) {
+                if s.contains(") Z ") {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    #[test]
+    fn cache_respects_temp_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = cache_directory(tmp.path()).unwrap();
+        assert_eq!(cache.parent(), Some(tmp.path()));
+        assert_eq!(cache.metadata().unwrap().mode() & 0o077, 0);
+    }
+    #[test]
+    fn lock_contention() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = lock(dir.path()).unwrap();
+        assert!(lock(dir.path()).is_err());
+        drop(first);
+        assert!(lock(dir.path()).is_ok());
+    }
+    #[test]
+    fn job_budget() {
+        assert_eq!(jobs(1, 1), 1);
+        assert_eq!(jobs(16, 2), 7);
+        assert_eq!(jobs(2, 5), 1);
+    }
+    #[tokio::test]
+    async fn failed_process() {
+        assert!(run(&mut Command::new("false")).await.is_err());
+    }
 }
