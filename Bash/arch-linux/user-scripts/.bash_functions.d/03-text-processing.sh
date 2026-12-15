@@ -843,7 +843,7 @@ greps() (
         exclude_dirs=()
     local -a include_dirs=()
     added=0
-    case_sensitive=0
+    case_sensitive=1
     fast=0
     has_inline=0
     match_mode=''
@@ -915,6 +915,7 @@ greps() (
             # Pattern matching
             # ------------------------------------------------------------------
 
+            -c|--case-off) case_sensitive=0 ;;
             -s|--case-sensitive) case_sensitive=1 ;;
 
             -w|--word) grep_args+=(--word-regexp) ;;
@@ -937,14 +938,14 @@ greps() (
             # Output control (mutually exclusive)
             # ------------------------------------------------------------------
 
-            -l|--files|-c|--count|-o|--only-match|-q|--quiet)
+            -l|--files|--count|-o|--only-match|-q|--quiet)
                 if [[ -n $output_mode ]]; then
-                    printf '%s Use only one of -l, -c, -o, or -q.\n' "$err" >&2
+                    printf '%s Use only one of -l, --count, -o, or -q.\n' "$err" >&2
                     return 2
                 fi
                 case $option in
                     -l|--files)      output_mode='--files-with-matches' ;;
-                    -c|--count)      output_mode='--count' ;;
+                    --count)         output_mode='--count' ;;
                     -o|--only-match) output_mode='--only-matching' ;;
                     *)               output_mode='--quiet' ;;
                 esac
@@ -1051,7 +1052,7 @@ greps() (
         echo "${cyan}DESCRIPTION${reset}"
         echo "  By default, searches the starting directory only, including hidden files."
         echo "  Paths are relative to the search directory, including when using -d."
-        echo "  Matches literal text without regard to case unless specified."
+        echo "  Matches literal text and respects case by default."
         echo "  Skips binary files, devices, FIFOs, sockets, and nested symlinks."
         echo "  Value options also accept --option=value."
         echo
@@ -1081,16 +1082,16 @@ greps() (
         echo "  A positive depth enables recursion without -r."
         echo
         echo "${cyan}PATTERN MATCHING${reset}"
-        echo "  -s, --case-sensitive              Enable case-sensitive matching"
+        echo "  -c, --case-off                    Ignore case when matching text"
         echo "  -w, --word                        Match whole words only"
         echo "  -x, --exact-line                  Match complete lines only"
         echo "  -E, --regex                       Extended regular expressions"
         echo "  -P, --perl                        Perl-compatible regular expressions"
         echo "  -v, --invert                      Display nonmatching lines"
         echo
-        echo "${cyan}OUTPUT CONTROL${reset} (use at most one of -l, -c, -o, -q)"
+        echo "${cyan}OUTPUT CONTROL${reset} (use at most one of -l, --count, -o, -q)"
         echo "  -l, --files                       Display matching file paths only"
-        echo "  -c, --count                       Count matching lines per file"
+        echo "      --count                       Count matching lines per file"
         echo "  -o, --only-match                  Display only matching text"
         echo "  -q, --quiet                       Suppress output and return exit status"
         echo "  -m, --max-count NUM               Limit matching lines per file"
@@ -1111,6 +1112,8 @@ greps() (
         echo "${cyan}EXAMPLES${reset}"
         echo "  ${green}greps \"timeout\"${reset}"
         echo "      Search only the current directory"
+        echo "  ${green}greps -c \"timeout\"${reset}"
+        echo "      Match timeout, Timeout and TIMEOUT"
         echo "  ${green}greps -r \"timeout\"${reset}"
         echo "      Search the current directory and all subdirectories"
         echo "  ${green}greps -r -f --include-dir src,tests -D cache \"timeout\"${reset}"
