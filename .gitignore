@@ -150,6 +150,7 @@ dist/
 
 # Local project notes and handoffs at any depth
 JEFF_*.md
+**/.bash_functions.d/CLEANUP.md
 *.local.md
 PLAN.md
 NEXT_STEPS.md

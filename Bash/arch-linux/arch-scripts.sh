@@ -11,7 +11,7 @@ functions_d=(
     08-dev-tools.sh 09-file-analysis.sh 10-security.sh 11-networking.sh
     12-multimedia.sh 13-ai-tools.sh 14-utilities.sh
     function-search.sh function_summaries.txt claudecmd_progress.py
-    startup/pip.sh README.md CLEANUP.md
+    startup/pip.sh README.md
 )
 
 fail() {

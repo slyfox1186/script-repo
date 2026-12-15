@@ -42,8 +42,6 @@ The provider menu is `switch_provider`; its definition is in `13-ai-tools.sh`. S
 
 The function files keep private permissions because the originals were private.
 
-The cleanup decisions and verification are recorded in [CLEANUP.md](CLEANUP.md).
-
 Changes on 2026-10-13:
 
 - Removed functions whose download sources are gone (404 GitHub paths or the parked optimizethis.net domain): `dl_clang`, `gitdl`, `dlfs`, `venv`, `dlmaster`, `script_repo`, `adt`, `ffdl`, `ffstaticdl`, `imow`, plus the WSL-only `mnd`. Also removed the `gzip` override, the redundant `cdiff` wrapper and the `clean` function, which the `clean` alias already replaced.
@@ -102,7 +100,7 @@ The two copies of this directory were merged function by function. Where both PC
 
 | Area | What changed |
 |---|---|
-| Removed | `aie` (its script `~/custom-scripts/instructions-existing.sh` is gone, as recorded in `CLEANUP.md`), JSERVERPC's `_7z_archive_then_offer_delete` (replaced by `_7z_archive`), `_pid_alive` (replaced by `_pid_start`), and JSERVERPC's `_show_category` and `_search_functions` (replaced by the shared `funcs` catalog). |
+| Removed | `aie` (its script `~/custom-scripts/instructions-existing.sh` is gone), JSERVERPC's `_7z_archive_then_offer_delete` (replaced by `_7z_archive`), `_pid_alive` (replaced by `_pid_start`), and JSERVERPC's `_show_category` and `_search_functions` (replaced by the shared `funcs` catalog). |
 | Behavior | `watch_log` with no file follows the journal on both PCs. The Ubuntu `bat` installs the `bat` package, which provides `batcat`; `batn` is `bat -n` on both PCs. `fwa` hides journal warnings about old corrupted files. |
 | Downloads | Functions use the optimizethis.net shortlinks: `ffdl` uses `ffmpeg-scripts`, `dlmaster` uses `download-master`, `dlu` uses `domain-lookup`, and the `script_repo` menu uses `build-gcc`, `7zip`, `openssl` and `wsl-kernel`. The old shortlink names still redirect. `getua` keeps the raw GitHub URL that `~/.bashrc` uses. |
 | uutils | `head` and `tail` calls use `-n N`, which JSERVERPC's uutils coreutils requires. |

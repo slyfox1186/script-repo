@@ -427,41 +427,42 @@ fs_info() {
     fi
 
     if [[ -n "$specific_dir" ]]; then
-         echo -e "\nDisk usage for directory: $specific_dir"
-         du -sh "$specific_dir" 2>/dev/null
+        echo -e "\nDisk usage for directory: $specific_dir"
+        du -sh "$specific_dir" 2>/dev/null
     fi
 
     echo -e "\nFilesystem usage:"
     echo -e "Filesystem\tSize\tUsed\tAvail\tUse%\tMounted on"
     while read -r source size used avail pcent mount; do
-         usage=${pcent%\%}
-         if [[ "$usage" -ge "$threshold" ]]; then
-             color="\033[0;31m"  # Red if usage is at or above threshold
-         else
-             color="\033[0;32m"  # Green if below threshold
-         fi
-         echo -e \
-             "$source\t$size\t$used\t$avail\t${color}${pcent}\033[0m\t$mount"
+        usage=${pcent%\%}
+        if [[ "$usage" -ge "$threshold" ]]; then
+            color="\033[0;31m"
+        else
+            color="\033[0;32m"
+        fi
+        echo -e \
+            "$source\t$size\t$used\t$avail\t${color}${pcent}\033[0m\t$mount"
     done < <(df -h --output=source,size,used,avail,pcent,target | tail -n +2)
 
     if [[ "$show_inode" -eq 1 ]]; then
-         echo -e "\nInode usage:"
-         echo -e "Filesystem\tInodes\tIUsed\tIFree\tIUse%\tMounted on"
-         while read -r source inodes iused ifree pcent mount; do
-              usage=${pcent%\%}
-              if [[ "$usage" -ge "$threshold" ]]; then
-                  color="\033[0;31m"
-              else
-                  color="\033[0;32m"
-              fi
-              echo -e "$source\t$inodes\t$iused\t$ifree\t${color}${pcent}\033[0m\t$mount"
-         done < <(df -ih --output=source,inodes,iused,ifree,pcent,target |
-             tail -n +2)
+        echo -e "\nInode usage:"
+        echo -e "Filesystem\tInodes\tIUsed\tIFree\tIUse%\tMounted on"
+        while read -r source inodes iused ifree pcent mount; do
+            usage=${pcent%\%}
+            if [[ "$usage" -ge "$threshold" ]]; then
+                color="\033[0;31m"
+            else
+                color="\033[0;32m"
+            fi
+            echo -e \
+                "$source\t$inodes\t$iused\t$ifree\t${color}${pcent}\033[0m\t$mount"
+        done < <(df -ih --output=source,inodes,iused,ifree,pcent,target |
+            tail -n +2)
     fi
 
     if [[ "$show_summary" -eq 1 ]]; then
-         echo -e "\nOverall summary:"
-         df -h --total | tail -n 1
+        echo -e "\nOverall summary:"
+        df -h --total | tail -n 1
     fi
 }
 

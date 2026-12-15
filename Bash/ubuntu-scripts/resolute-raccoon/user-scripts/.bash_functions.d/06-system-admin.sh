@@ -831,7 +831,7 @@ _start_service_usage() {
     echo ""
     echo "2. The Most Common Use Case (Do Both):"
     echo "   To make a service persistent and run it immediately, use both flags: 'start_service -e -s your.service'"
-    echo "   This is the equivalent of the powerful 'systemctl enable --now' command."
+    echo "   This is the same as 'systemctl enable --now'."
     echo ""
     echo "3. Check Your Work:"
     echo "   You can always verify a service's status with: 'systemctl status your.service'"

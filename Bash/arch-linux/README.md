@@ -8,7 +8,6 @@ configuration. The other Arch utilities in this directory are separate scripts.
   expansion disabled during parsing.
 - `.bashrc` loads `.bash_aliases`, the function loader, and the two startup wrappers.
 - `.bash_functions.d/README.md` documents commands and loading.
-- `.bash_functions.d/CLEANUP.md` records the cleanup decisions and validation.
 
 `arch-scripts.sh` requires APT, downloads and syntax-checks the complete snapshot
 before installation, backs up existing dotfiles privately, and replaces the

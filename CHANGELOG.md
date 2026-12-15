@@ -2,6 +2,13 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-14 Bash functions wrapped at 80 columns, newest DeepSeek Flash, `CLEANUP.md` untracked, `fs_info` indentation
+
+- Both copies of every `.bash_functions.d` script wrap at 80 columns, the Google Shell Style Guide limit. Only parse-neutral breaks were used, and `declare -f` output from the old and new files matched on both PCs' code paths. Help text, prompts, heredocs, awk programs and other literal strings that cannot be split stay long. `deep()` now declares its variables in one `local` statement.
+- `deep` and `deepseek` (`13-ai-tools.sh`) pick the newest DeepSeek Flash model from OpenRouter's free model list through `_deepseek_flash_model`: higher version first, then the later release time, because the MMDD suffix has no year (a January release must beat `-1214`). They never go below `deepseek/deepseek-v4.1-flash-1214`, which is also the fallback when the list cannot be read; `-m` skips the lookup.
+- Both `.bash_functions.d/CLEANUP.md` files are untracked and ignored: they record one local cleanup session rather than any part of the scripts. The two READMEs, `Bash/arch-linux/README.md` and the download list in `arch-scripts.sh` no longer reference them. This reverses the earlier "kept after review" decision below.
+- `fs_info` (`02-filesystem.sh`) uses 4-space indentation throughout instead of 5, 9 and 14, and drops two comments that only named the colors. `start_service`'s help (`06-system-admin.sh`) calls `systemctl enable --now` the same thing instead of "the powerful" one.
+
 ## 2026-12-14 Synced the JSERVERPC `.bashrc` backup and removed em and en dashes
 
 - `Bash/ubuntu-scripts/resolute-raccoon/user-scripts/.bashrc` now matches JSERVERPC's live `~/.bashrc` except for its API key lines, which never go in the repo: it gains the User-Agent lookup block and the ffmpeg PATH block's closing marker, and its ShellCheck `source=` paths match the live file.
