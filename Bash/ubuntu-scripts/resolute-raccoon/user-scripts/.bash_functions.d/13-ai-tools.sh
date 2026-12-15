@@ -690,6 +690,250 @@ EOF
 }
 
 
+# Prints improve_review's help, in color only when stdout is a terminal and NO_COLOR is unset.
+_improve_review_help() {
+    local h c v r
+    h=''
+    c=''
+    v=''
+    r=''
+    if [[ -t 1 && ! -v NO_COLOR && ${TERM-} != dumb ]]; then
+        h=$'\033[1;36m'
+        c=$'\033[1;32m'
+        v=$'\033[1;33m'
+        r=$'\033[0m'
+    fi
+    cat <<EOF
+${h}IMPROVE_REVIEW${r}  Exhaustive improvement review of code by an outside model
+
+${h}USAGE${r}
+  ${c}improve_review${r} [OPTIONS] [${v}PATH${r}...] [${c}--${r} ${v}OPENROUTER-CLI OPTIONS${r}]
+
+  Sends the files to review with a fixed brief that asks for every meaningful correction,
+  simplification and improvement, ranked and written for Claude Code or Codex to implement.
+  With no PATH it reviews the current folder.
+
+${h}PATHS${r}
+  ${v}FILE${r}             Attached as given.
+  ${v}FOLDER${r}           Its text files: tracked and untracked-but-not-ignored files in a git
+                   checkout, otherwise every file outside build, cache and dependency folders.
+  ${v}'PATTERN'${r}        A quoted wildcard, expanded by openrouter-cli.
+
+  Inside folders it skips binary and empty files, files over 1 MiB, symlinks, lock files,
+  minified files and secret-looking names (.env, *.pem, *.key, id_rsa*, *secret*,
+  *credentials*, .netrc, .npmrc, .pypirc).
+
+${h}OPTIONS${r}
+  ${c}-c, --context${r} ${v}TEXT${r}       Project facts or a focus added to the brief. ${v}@FILE${r} reads a file.
+  ${c}-x, --exclude${r} ${v}PATTERN${r}    Skip folder files whose path or name matches. Repeatable.
+  ${c}-m, --model${r} ${v}MODEL${r}        Model to ask. Default: deepseek/deepseek-v4.1-flash-1214.
+  ${c}-e, --effort${r} ${v}LEVEL${r}       Reasoning effort. Default: high.
+  ${c}-Q, --quant${r} ${v}FORMAT${r}       Provider precision, or ${v}any${r}. Default: fp8.
+  ${c}-n, --dry-run${r}            List the files, brief and command without sending. Free.
+  ${c}-h, --help${r}               Show this help.
+  ${c}--${r}                       Pass everything after it to openrouter-cli (${c}-p${r} ${v}TAG${r},
+                           ${c}--session${r} ${v}NAME${r}, ${c}--preflight${r} ...).
+
+${h}EXAMPLES${r}
+  ${c}improve_review${r}                                   Review the current folder.
+  ${c}improve_review -n src${r}                            See what would be sent, free.
+  ${c}improve_review src tests -x 'fixtures'${r}           Two folders, without test fixtures.
+  ${c}improve_review -c 'Focus on the parser' cli.py${r}   One file with a focus.
+  ${c}improve_review -c @notes.md . | tee review.md${r}    Save the answer as it prints.
+  ${c}improve_review . -- -p deepinfra/fp8${r}             Send to one provider.
+
+${h}NOTES${r}
+  OpenRouter bills each review. The answer goes to stdout, reasoning to stderr. Always sent:
+  --role review, --zdr on, --max-output-tokens 307200.
+EOF
+}
+
+# Asks an outside model for an exhaustive improvement review of files and folders. Folders are
+# expanded here because openrouter-cli attaches only regular text files, and a single binary or
+# oversized file would refuse the whole call.
+improve_review() {
+    local arg opt value model effort quant context dry_run name base size total max_bytes skipped_binary skipped_large skipped_excluded query pattern matched
+    local -a paths=() excludes=() files=() listed=() file_args=() quant_args=() passthrough=() skip_names=()
+    model=deepseek/deepseek-v4.1-flash-1214
+    effort=high
+    quant=fp8
+    context=''
+    dry_run=0
+    opt=''
+    total=0
+    skipped_binary=0
+    skipped_large=0
+    skipped_excluded=0
+    max_bytes=${OPENROUTER_CLI_MAX_FILE_BYTES:-1048576}
+    skip_names=('.env' '.env.*' '*.pem' '*.key' '*.p12' '*.pfx' 'id_rsa*' 'id_ed25519*' 'id_ecdsa*' '.netrc' '.npmrc' '.pypirc' '*secret*' '*credentials*' '*.lock' 'package-lock.json' 'npm-shrinkwrap.json' 'pnpm-lock.yaml' '*.min.js' '*.min.css' '*.map')
+
+    while (($# > 0)); do
+        arg=$1
+        case $arg in
+            -h|--help) _improve_review_help; return 0 ;;
+            -n|--dry-run) dry_run=1 ;;
+            -c|--context|-x|--exclude|-m|--model|-e|--effort|-Q|--quant)
+                if (($# < 2)); then
+                    _aicmd_error improve_review "$arg needs a value."
+                    return 2
+                fi
+                opt=$arg
+                value=$2
+                shift
+                ;;
+            --context=*|--exclude=*|--model=*|--effort=*|--quant=*)
+                opt=${arg%%=*}
+                value=${arg#*=}
+                ;;
+            --help=*|--dry-run=*)
+                _aicmd_error improve_review "${arg%%=*} takes no value."
+                return 2
+                ;;
+            -[a-zA-Z]=*)
+                _aicmd_error improve_review "write ${arg%%=*} VALUE, not $arg."
+                return 2
+                ;;
+            --)
+                shift
+                passthrough=("$@")
+                break
+                ;;
+            -?*)
+                _aicmd_error improve_review "unknown option: $arg"
+                return 2
+                ;;
+            *) paths+=("$arg") ;;
+        esac
+        if [[ -n $opt ]]; then
+            if [[ -z $value ]]; then
+                _aicmd_error improve_review "$opt needs a value."
+                return 2
+            fi
+            case $opt in
+                -c|--context) context=$value ;;
+                -x|--exclude) excludes+=("$value") ;;
+                -m|--model) model=$value ;;
+                -e|--effort) effort=$value ;;
+                -Q|--quant) quant=$value ;;
+            esac
+            opt=''
+        fi
+        shift
+    done
+
+    if [[ $context == @* ]]; then
+        if [[ ! -f ${context#@} || ! -r ${context#@} ]]; then
+            _aicmd_error improve_review "cannot read context file ${context#@}."
+            return 2
+        fi
+        context=$(<"${context#@}")
+    fi
+    if [[ $quant != any ]]; then
+        quant_args=(-Q "$quant")
+    fi
+    if ((${#paths[@]} == 0)); then
+        paths=(.)
+    fi
+
+    for arg in "${paths[@]}"; do
+        if [[ -d $arg ]]; then
+            listed=()
+            if git -C "$arg" rev-parse --is-inside-work-tree &>/dev/null; then
+                mapfile -d '' -t listed < <(git -C "$arg" ls-files -z --cached --others --exclude-standard)
+            else
+                mapfile -d '' -t listed < <(cd -- "$arg" && find . \( -name .git -o -name node_modules -o -name .venv -o -name venv -o -name __pycache__ -o -name .mypy_cache -o -name .pytest_cache -o -name .ruff_cache -o -name .tox -o -name .cache -o -name .next -o -name target -o -name dist -o -name build \) -prune -o -type f -printf '%P\0')
+            fi
+            for name in "${listed[@]}"; do
+                name=${arg%/}/$name
+                name=${name#./}
+                # Symlinks are skipped because openrouter-cli would send their target, which can
+                # lie outside the folder being reviewed.
+                if [[ -L $name || ! -f $name ]]; then
+                    continue
+                fi
+                base=${name##*/}
+                matched=0
+                # The patterns are matched unquoted on purpose: they are globs.
+                # shellcheck disable=SC2053
+                for pattern in "${skip_names[@]}"; do
+                    if [[ $base == $pattern ]]; then
+                        matched=1
+                        break
+                    fi
+                done
+                # shellcheck disable=SC2053
+                for pattern in "${excludes[@]}"; do
+                    if [[ $name == $pattern || $base == $pattern || $name == $pattern/* || $name == */$pattern/* ]]; then
+                        matched=1
+                        break
+                    fi
+                done
+                if ((matched == 1)); then
+                    ((skipped_excluded += 1))
+                    continue
+                fi
+                size=$(stat -c %s -- "$name")
+                if ((size > max_bytes)); then
+                    ((skipped_large += 1))
+                    continue
+                fi
+                if ! LC_ALL=C grep -Iq . -- "$name"; then
+                    ((skipped_binary += 1))
+                    continue
+                fi
+                files+=("$name")
+                ((total += size))
+            done
+        elif [[ -e $arg ]]; then
+            files+=("$arg")
+            size=$(stat -L -c %s -- "$arg")
+            ((total += size))
+        elif [[ $arg == *[*?[]* ]]; then
+            files+=("$arg")
+        else
+            _aicmd_error improve_review "no such file or folder: $arg"
+            return 2
+        fi
+    done
+
+    if ((${#files[@]} == 0)); then
+        _aicmd_error improve_review "nothing to review: no text files found in ${paths[*]}."
+        return 1
+    fi
+    for name in "${files[@]}"; do
+        file_args+=(-f "$name")
+    done
+
+    query="Review all attached code and related materials, exhaustively and critically, and find everything that can be meaningfully corrected, simplified, optimized, strengthened or otherwise improved. Your response goes directly to Claude Code or Codex for implementation, so it must be self-contained, technically accurate and actionable without guesswork.
+
+First understand the intended purpose, behavior, requirements, constraints, execution flow, dependencies and interactions. Then challenge every assumption, architectural decision, design pattern and implementation choice instead of presuming it correct or optimal; working code, passing tests and existing documentation prove nothing on their own. Look for anything wrong, inefficient, redundant, ambiguous, obsolete, fragile, needlessly complex, incomplete, missing or unnecessary, across correctness, security, performance, reliability, architecture, scalability, maintainability, readability, resource use, concurrency, error handling, compatibility, portability, dependencies, configuration, testing, documentation and best practices, and beyond these categories, conventional approaches and obvious defects. Inspect implementations, trace execution, verify assumptions, run tests and measure performance wherever practical, and address root causes rather than symptoms.
+
+For each recommendation: name the exact code or material; describe its current behavior and why it falls short; give precise implementation instructions, with code examples where useful; justify the solution against the alternatives you weighed, covering trade-offs, effort, downstream effects, compatibility, dependencies and regression risk; and give a test procedure with measurable acceptance criteria. Preserve intended behavior unless you justify changing it.
+
+Merge related findings, resolve conflicts between them, rank them by severity, impact, confidence, effort and risk, and give the implementation order. Back each finding with evidence and label it verified, unverified or subjective preference. State what you could not inspect, test or validate. Never fabricate findings, assumptions, measurements or verification results.
+
+Recommend only changes with genuine value: no premature optimization, needless abstraction, overengineering or unjustified dependencies. Recommend substantial refactoring, replacement, removal or redesign without hesitation when the evidence justifies it, and report every meaningful improvement whatever its size or kind. Aim for the highest quality reasonably attainable within the applicable requirements and constraints."
+    if [[ -n $context ]]; then
+        query+=$'\n\nContext from the project owner:\n'"$context"
+    fi
+
+    if ((dry_run == 1)); then
+        printf '%s\n' "${files[@]}"
+        printf '\n%d files, %d KiB. Skipped: %d excluded, %d over %d bytes, %d binary or empty.\n\n' "${#files[@]}" $(((total + 1023) / 1024)) "$skipped_excluded" "$skipped_large" "$max_bytes" "$skipped_binary"
+        printf '%s\n\n' "$query"
+        printf '%q ' openrouter-cli -m "$model" -e "$effort" "${quant_args[@]}" --zdr on --max-output-tokens 307200 --role review "${file_args[@]}" "${passthrough[@]}" --query QUERY
+        printf '\n'
+        return 0
+    fi
+
+    if [[ -t 1 ]]; then
+        clear
+    fi
+    printf 'improve_review: %d files, %d KiB to %s. Skipped: %d excluded, %d too large, %d binary or empty.\n' "${#files[@]}" $(((total + 1023) / 1024)) "$model" "$skipped_excluded" "$skipped_large" "$skipped_binary" >&2
+    openrouter-cli -m "$model" -e "$effort" "${quant_args[@]}" --zdr on --max-output-tokens 307200 --role review "${file_args[@]}" "${passthrough[@]}" --query "$query"
+}
+
+
 # ==============================================================================
 # MODEL JOBS
 # ==============================================================================

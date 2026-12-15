@@ -219,6 +219,8 @@ switch_provider Choose a provider for Codex or Claude Code
 deepseek Review a question or files with DeepSeek V4.1 Flash via OpenRouter (high effort, ZDR, FP8)
 _llm_status_once Report current model jobs and recent results
 llm_status Monitor model jobs and identify stalled runs
+_improve_review_help Print improve_review's help
+improve_review Ask an outside model for an exhaustive improvement review of files and folders
 testapi Check Hugging Face and OpenRouter credentials
 _ta_colors Set terminal colors for API checks
 _ta_msg Print a colored diagnostic message
