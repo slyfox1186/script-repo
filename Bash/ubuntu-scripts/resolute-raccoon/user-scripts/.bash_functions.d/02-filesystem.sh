@@ -809,10 +809,13 @@ resetperms() {
             want=$dir_mode
         else
             want=$file_mode
-            magic=''
-            LC_ALL=C IFS= read -r -n 4 -d '' magic < "$item" 2>/dev/null
-            if [[ $magic == '#!'* || $magic == $'\x7fELF' ]]; then
-                want=$exec_mode
+            # Only regular files are read: opening a FIFO or device would block forever.
+            if [[ -f $item ]]; then
+                magic=''
+                LC_ALL=C IFS= read -r -n 4 -d '' magic < "$item" 2>/dev/null
+                if [[ $magic == '#!'* || $magic == $'\x7fELF' ]]; then
+                    want=$exec_mode
+                fi
             fi
         fi
         current=$(stat -c %a -- "$item") || { status=1; return 0; }
