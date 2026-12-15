@@ -26,7 +26,8 @@ if [[ $(hostname) == JSERVERPC ]]; then
     desktop=("$HOME/miniconda3/bin/python" "$HOME/tmp/transfer_to_jdesktop.py" run --)
 fi
 # Close stderr on the desktop so the clipboard owner cannot hold SSH open.
-if ! "${desktop[@]}" bash -c 'exec wl-copy "$1" 2>/dev/null' bash "$command_line" >/dev/null; then
+printf -v copy_command "exec wl-copy %q 2>/dev/null" "$command_line"
+if ! "${desktop[@]}" bash -c "$copy_command" >/dev/null; then
     printf 'Clipboard copy failed. Copy the printed command manually.\n' >&2
 fi
 printf '%s\n' "$command_line"
