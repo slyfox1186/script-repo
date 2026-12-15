@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 
 # GitHub repository URL for Docker Compose releases.
-readonly REPO_URL=https://github.com/docker/compose/releases
-readonly INSTALL_DIR="${DOCKER_COMPOSE_INSTALL_DIR:-/usr/local/bin}"
-readonly INSTALL_PATH="$INSTALL_DIR/docker-compose"
+REPO_URL=https://github.com/docker/compose/releases
+readonly REPO_URL
+INSTALL_DIR="${DOCKER_COMPOSE_INSTALL_DIR:-/usr/local/bin}"
+readonly INSTALL_DIR
+INSTALL_PATH="$INSTALL_DIR/docker-compose"
+readonly INSTALL_PATH
 
 log() {
     printf '[LOG] %s\n' "$1"

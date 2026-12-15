@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-script_ver="1.6"
+script_ver="1.7"
 
 TMPDIR=/tmp
 TMP=/tmp
@@ -18,7 +18,7 @@ chrome_user_agent() {
     if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
         bash "$lookup_path" "$@"
     else
-        script_text=$(curl -qfsS -m 2 -A "${USER_AGENT:-}" 'https://raw.githubusercontent.com/slyfox1186/script-repo/42a3a31f09da33b555ccbc35f238be18e65761c0/Bash/misc/user_agent_lookup.sh') || return 1
+        script_text=$(curl -qfsS -m 2 -A "${USER_AGENT:-}" 'https://raw.githubusercontent.com/slyfox1186/script-repo/7c6620f737bc8455d3056d648af8b6ab8bc34a76/Bash/misc/user-agent-lookup.sh') || return 1
         digest=$(sha256sum <<< "$script_text") || return 1
         [[ ${digest%% *} == df9fd62a9ca321171fffc97a10f868cbdc6e93ec0473a89d056da5022b126e81 ]] ||
             { echo 'Invalid User-Agent helper.' >&2; return 1; }
@@ -172,7 +172,7 @@ gnu_jobs="${JOBS:-$(nproc)}"
 ##  GitHub Script: https://github.com/slyfox1186/script-repo/edit/main/Bash/installer-scripts/gnu-software/build-attr.sh
 ##  Purpose: build gnu attr
 ##  Updated: 12.15.26
-##  Script version: 1.6
+##  Script version: 1.7
 
 if [[ "$EUID" -eq 0 ]]; then
     echo "You must run this script without root or sudo."

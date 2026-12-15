@@ -15,7 +15,7 @@ show_help() {
     echo "  --                        End options for paths beginning with a dash."
     echo
     echo "Example:"
-    echo "  $0 ./called_script.sh strings_to_check.txt -o results_output.txt"
+    echo "  $0 ./called-script.sh strings_to_check.txt -o results_output.txt"
 }
 
 output_file=""

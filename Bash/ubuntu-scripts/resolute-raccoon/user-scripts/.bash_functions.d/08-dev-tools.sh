@@ -330,7 +330,7 @@ alias gitutils='git_utils'
 
 # Project template creator
 create_project() {
-    local project_name project_type
+    local project_name project_type script_name
     local -A templates=()
     project_name="$1"
     project_type="$2"
@@ -371,10 +371,11 @@ create_project() {
 
     case "$project_type" in
         bash)
-            echo "#!/usr/bin/env bash" > "$project_name.sh"
-            echo "# $project_name - Bash script" >> "$project_name.sh"
-            echo >> "$project_name.sh"
-            chmod +x "$project_name.sh"
+            script_name=${project_name//_/-}.sh
+            echo "#!/usr/bin/env bash" > "$script_name"
+            echo "# $project_name - Bash script" >> "$script_name"
+            echo >> "$script_name"
+            chmod +x "$script_name"
             ;;
         python)
             echo "#!/usr/bin/env python3" > main.py

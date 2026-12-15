@@ -682,7 +682,7 @@ os.execv(sys.executable, [sys.executable, sys.argv[1], *arguments])
 if [[ $HOSTNAME == JSERVERPC ]]; then
 run-opencode() {
     local launcher arg
-    launcher="$HOME/tmp/local_llm_projects/strata-engine/run_opencode.sh"
+    launcher="$HOME/tmp/local_llm_projects/strata-engine/run-opencode.sh"
     # The launcher enables --auto and defaults to its own checkout unless given
     # a path.
     for arg in "$@"; do
