@@ -611,7 +611,7 @@ run-opencode() {
 deepseek() {
     local i session state default_role model effort precision zdr heading command value reset
     local -a role=()
-    model=deepseek/deepseek-v4.1-flash-1017
+    model=deepseek/deepseek-v4.1-flash-1214
     effort=high
     precision=fp8
     zdr=on

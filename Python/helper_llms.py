@@ -197,7 +197,7 @@ OPENROUTER PROVIDER SELECTION (calling agent, before each paid round):
   Discover eligible providers and current prices for the selected model:
     openrouter-cli show MODEL_HERE -q fp8 --zdr on
   Example (not a pinned model):
-    openrouter-cli show deepseek/deepseek-v4.1-flash-1017 -q fp8 --zdr on
+    openrouter-cli show deepseek/deepseek-v4.1-flash-1214 -q fp8 --zdr on
   Choose the lowest estimated total cost among FP8, zero-data-retention
   providers that support the evidence size, effort and output budget.
   Pass the choice with --openrouter-route=--provider=TAG (repeatable) and
