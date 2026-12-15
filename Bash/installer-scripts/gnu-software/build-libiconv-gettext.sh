@@ -29,6 +29,7 @@ done
 
 # Keep these helpers local so a downloaded installer remains standalone.
 set -Ee -o pipefail
+trap 'printf "\nCancelled.\n" >&2; exit 130' INT
 trap 'printf "Build failed at line %s. Build files were retained for inspection.\n" "$LINENO" >&2; exit 1' ERR
 
 gnu_curl() {
@@ -60,7 +61,7 @@ usage() {
     fi
 
     cat <<EOF
-${heading}GNU LIBICONV AND GETTEXT INSTALLER${reset} v2.3
+${heading}GNU LIBICONV AND GETTEXT INSTALLER${reset} v2.5
   ${heading}Usage${reset}  ${command}./build-libiconv-gettext.sh${reset} [--remove]
 
 ${heading}OPTIONS${reset}
@@ -76,7 +77,7 @@ ${heading}EXAMPLES${reset}
   ${command}./build-libiconv-gettext.sh${reset}         Install both releases.
   ${value}JOBS=4${reset} ${command}./build-libiconv-gettext.sh${reset}  Limit the build to four jobs.
 
-The installer asks before removing older releases.
+Older and newer releases are listed separately. Enter keeps them.
 Run as a normal user. The installer uses sudo when needed.
 Install both releases under ${value}/usr/local/programs/${reset}
 EOF
@@ -84,9 +85,21 @@ EOF
 
 # Only dedicated release directories may be removed as a unit.
 remove_installs() {
-    local base pkg dir entry answer artifact folder link dest name orphan config line changed refresh current older owner gettext_release
+    if [[ -z ${1:-} ]]; then
+        remove_group all "$@"
+        return
+    fi
+    remove_group older "$@"
+    remove_group newer "$@"
+}
+
+remove_group() {
+    local base pkg dir entry answer artifact folder link dest name orphan config line changed refresh current candidate owner gettext_release group order
     local -a roots=() admin=() links=() destinations=() lines=()
-    # An upgrade keeps the installed version and newer releases. Explicit removal has no cutoff.
+    group=$1
+    shift
+    order=-VCu
+    if [[ $group == newer ]]; then order=-rVCu; fi
     current=$1
     gettext_release=$2
     shift 2
@@ -108,9 +121,9 @@ remove_installs() {
             [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
             if [[ -n $current ]]; then
                 if [[ $pkg == libiconv ]]; then artifact=bin/iconv; else artifact=bin/gettext; fi
-                older=${dir##*-}
-                [[ $older != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
-                printf '%s\n' "$older" "$current" | sort -VCu || continue
+                candidate=${dir##*-}
+                [[ $candidate != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+                printf '%s\n' "$candidate" "$current" | sort "$order" || continue
             fi
             if [[ -e $entry || -L $entry ]]; then
                 [[ -f $entry && ! -L $entry ]] || continue
@@ -155,13 +168,13 @@ remove_installs() {
         return 0
     fi
     if [[ -n $current ]]; then
-        printf 'Remove these older release directories and any listed links?\n'
+        printf 'Remove these %s release directories and any listed links?\n' "$group"
     else
         printf 'Remove the following release directories and matching links?\n'
     fi
     if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
     if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
-    printf 'Type yes to remove, or press Enter to cancel. '
+    printf 'Type yes to remove, or press Enter to keep. '
     if ! read -r answer || [[ $answer != yes && $answer != y ]]; then
         printf 'Cancelled.\n'
         return 0
@@ -222,7 +235,7 @@ gnu_jobs="${JOBS:-$(nproc)}"
 #  Purpose: Build gettext and libiconv
 #  Changed: Static build to both
 #  Updated: 12.15.26
-#  Script version: 2.3
+#  Script version: 2.5
 
 if [[ "$EUID" -eq 0 ]]; then
     echo "You must run this script without root or sudo."
@@ -235,11 +248,11 @@ RED='\033[0;31m'
 YELLOW='\033[0;33m'
 NC='\033[0m'
 
-script_ver="2.3"
+script_ver="2.5"
 prog_name1="libiconv"
 prog_name2="gettext"
-version1=$(gnu_curl -fsS "https://ftp.gnu.org/gnu/libiconv/" | grep -oP 'libiconv-\K[0-9]+(\.[0-9]+)+(?=\.tar\.)' | sort -ruV | sed -n '1p')
-version2=$(gnu_curl -fsS "https://ftp.gnu.org/gnu/gettext/" | grep -oP 'gettext-\K[0-9]+(\.[0-9]+)+(?=\.tar\.)' | sort -ruV | sed -n '1p')
+version1=$(gnu_curl -fsS "https://ftp.gnu.org/gnu/libiconv/" | grep -oP 'href="libiconv-\K[0-9]+(\.[0-9]+)+(?=\.tar\.gz")' | sort -ruV | sed -n '1p')
+version2=$(gnu_curl -fsS "https://ftp.gnu.org/gnu/gettext/" | grep -oP 'href="gettext-\K[0-9]+(\.[0-9]+)+(?=\.tar\.lz")' | sort -ruV | sed -n '1p')
 archive_name1="$prog_name1-$version1"
 archive_name2="$prog_name2-$version2"
 archive_url1="https://ftp.gnu.org/gnu/libiconv/$archive_name1.tar.gz"

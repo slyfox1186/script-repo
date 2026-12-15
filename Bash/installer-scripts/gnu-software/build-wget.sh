@@ -38,7 +38,7 @@ gnu_curl() {
 # Purpose: build the latest stable release of GNU Wget from source
 # Target:  Ubuntu 24.04 (works on other Debian/Ubuntu releases as well)
 # Source:  https://ftp.gnu.org/gnu/wget/
-# Script version: 2.3
+# Script version: 2.4
 #
 # What this script does, in order:
 #   1. Finds the newest release on the GNU servers (or uses --version).
@@ -58,7 +58,7 @@ gnu_curl() {
 
 set -Eeuo pipefail
 
-script_ver="2.3"
+script_ver="2.4"
 prog_name="wget"
 version_regex='^[0-9]+(\.[0-9]+)+$'
 
@@ -292,7 +292,7 @@ EOF
     printf '%s\n' 'The default install links the command in /usr/local/bin.' \
         'Use --remove -i /usr/local for a previous shared-prefix install.' \
         'Use --remove -v VERSION to select one release.' \
-        'The installer asks before removing older releases.'
+        'Older and newer releases are listed separately. Enter keeps them.'
     printf '%s\n' 'Run as a normal user. Only missing packages and protected paths need sudo.'
     printf '%s--linux%s uses Linux Chrome. %s--refresh-ua%s forces a fresh lookup.\n' \
         "$YELLOW" "$NC" "$YELLOW" "$NC"
@@ -552,7 +552,7 @@ list_versions() {
     local base page versions
     for base in ${mirror:+"$mirror"} "$gnu_master" "$gnu_mirror"; do
         page="$(try_fetch "$base/$prog_name/")" || continue
-        versions="$(grep -oP 'wget-\K[0-9]+(\.[0-9]+)+(?=\.tar\.gz)' <<<"$page" | sort -ruV)" || continue
+        versions="$(grep -oP 'href="wget-\K[0-9]+(\.[0-9]+)+(?=\.tar\.gz")' <<<"$page" | sort -ruV)" || continue
         if [[ -n "$versions" ]]; then
             echo "$versions"
             return 0
@@ -1288,8 +1288,21 @@ wgetrc_unchanged() {
 }
 
 remove_releases() {
-    local base pkg dir entry answer folder link dest name orphan config line changed refresh current older
+    if [[ -z ${1:-} ]]; then
+        remove_group all "$@"
+        return
+    fi
+    remove_group older "$@"
+    remove_group newer "$@"
+}
+
+remove_group() {
+    local base pkg dir entry answer folder link dest name orphan config line changed refresh current candidate group order
     local -a roots=() links=() destinations=() lines=()
+    group=$1
+    shift
+    order=-VCu
+    if [[ $group == newer ]]; then order=-rVCu; fi
     current=${1:-}
     base=/usr/local/programs
 
@@ -1300,9 +1313,9 @@ remove_releases() {
         [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
         [[ -n $current || -z $version || $dir == "/usr/local/programs/$prog_name-$version" ]] || continue
         if [[ -n $current ]]; then
-            older=${dir##*-}
-            [[ $older != latest ]] || continue
-            printf '%s\n' "$older" "$current" | sort -VCu || continue
+            candidate=${dir##*-}
+            [[ $candidate != latest ]] || continue
+            printf '%s\n' "$candidate" "$current" | sort "$order" || continue
         fi
         if ! wgetrc_unchanged "$dir" "$current"; then
             warn "Keeping $dir because its wgetrc is modified or unverified."
@@ -1341,11 +1354,15 @@ remove_releases() {
     if (( ${#roots[@]} == 0 && ${#links[@]} == 0 )); then
         return 0
     fi
-    printf 'Remove the following release directories and matching links?\n'
+    if [[ -n $current ]]; then
+        printf 'Remove these %s release directories and their matching links?\n' "$group"
+    else
+        printf 'Remove the following release directories and matching links?\n'
+    fi
     if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
     if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
     if [[ $dry_run == true ]]; then return 0; fi
-    printf 'Type yes to remove, or press Enter to cancel. '
+    printf 'Type yes to remove, or press Enter to keep. '
     if ! read -r answer || [[ $answer != yes && $answer != y ]]; then
         printf 'Cancelled.\n'
         return 0

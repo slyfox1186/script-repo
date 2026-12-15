@@ -29,6 +29,7 @@ done
 
 # Keep these helpers local so a downloaded installer remains standalone.
 set -Ee -o pipefail
+trap 'printf "\nCancelled.\n" >&2; exit 130' INT
 trap 'printf "Build failed at line %s. Build files were retained for inspection.\n" "$LINENO" >&2; exit 1' ERR
 
 gnu_curl() {
@@ -53,7 +54,7 @@ usage() {
     fi
 
     cat <<EOF
-${heading}PKG-CONFIG INSTALLER${reset} v1.7
+${heading}PKG-CONFIG INSTALLER${reset} v1.9
   ${heading}Usage${reset}  ${command}./build-pkg-config.sh${reset} [--remove]
 
 ${heading}OPTIONS${reset}
@@ -69,7 +70,7 @@ ${heading}EXAMPLES${reset}
   ${command}./build-pkg-config.sh${reset}         Install pkg-config-0.29.2.
   ${value}JOBS=4${reset} ${command}./build-pkg-config.sh${reset}  Limit the build to four jobs.
 
-The installer asks before removing older releases.
+Older and newer releases are listed separately. Enter keeps them.
 Run as a normal user. The installer uses sudo when needed.
 Install path   ${value}/usr/local/programs/pkg-config-0.29.2${reset}
 EOF
@@ -77,9 +78,21 @@ EOF
 
 # Only dedicated release directories may be removed as a unit.
 remove_installs() {
-    local base pkg dir entry answer folder link dest name orphan config current older owner
+    if [[ -z ${1:-} ]]; then
+        remove_group all "$@"
+        return
+    fi
+    remove_group older "$@"
+    remove_group newer "$@"
+}
+
+remove_group() {
+    local base pkg dir entry answer folder link dest name orphan config current candidate owner group order
     local -a roots=() admin=() links=() destinations=()
-    # An upgrade keeps the installed version and newer releases. Explicit removal has no cutoff.
+    group=$1
+    shift
+    order=-VCu
+    if [[ $group == newer ]]; then order=-rVCu; fi
     current=$1
     shift
     [[ -n $current || $# -gt 0 ]] || return 0
@@ -98,9 +111,9 @@ remove_installs() {
         entry="$dir/.gnu-installer"
         [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
         if [[ -n $current ]]; then
-            older=${dir##*-}
-            [[ $older != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
-            printf '%s\n' "$older" "$current" | sort -VCu || continue
+            candidate=${dir##*-}
+            [[ $candidate != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+            printf '%s\n' "$candidate" "$current" | sort "$order" || continue
         fi
         if [[ -e $entry || -L $entry ]]; then
             [[ -f $entry && ! -L $entry ]] || continue
@@ -141,13 +154,13 @@ remove_installs() {
         return 0
     fi
     if [[ -n $current ]]; then
-        printf 'Remove these older release directories and any listed links?\n'
+        printf 'Remove these %s release directories and any listed links?\n' "$group"
     else
         printf 'Remove the following release directories and matching links?\n'
     fi
     if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
     if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
-    printf 'Type yes to remove, or press Enter to cancel. '
+    printf 'Type yes to remove, or press Enter to keep. '
     if ! read -r answer || [[ $answer != yes && $answer != y ]]; then
         printf 'Cancelled.\n'
         return 0
@@ -188,7 +201,7 @@ gnu_jobs="${JOBS:-$(nproc)}"
 
 # Purpose: Build GNU pkg-config from source
 # Updated: 12.15.26
-# Script version: 1.7
+# Script version: 1.9
 
 # ANSI color codes for logging
 RED='\033[0;31m'
@@ -385,7 +398,7 @@ log "Starting build of GNU pkg-config $version"
 
 install_dependencies
 build_pkg_config
-"$install_dir/bin/pkg-config" --version >/dev/null || fail "Installed pkg-config failed its version check. Keeping older releases."
+"$install_dir/bin/pkg-config" --version >/dev/null || fail "Installed pkg-config failed its version check. Keeping existing releases."
 remove_installs "${install_dir##*-}"
 cleanup
 

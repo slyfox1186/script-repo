@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-script_ver="1.4"
+script_ver="1.6"
 
 TMPDIR=/tmp
 TMP=/tmp
@@ -37,6 +37,7 @@ done
 
 # Keep these helpers local so a downloaded installer remains standalone.
 set -Ee -o pipefail
+trap 'printf "\nCancelled.\n" >&2; exit 130' INT
 trap 'printf "Build failed at line %s. Build files were retained for inspection.\n" "$LINENO" >&2; exit 1' ERR
 
 gnu_curl() {
@@ -74,20 +75,32 @@ ${heading}BUILD SETTINGS${reset}
   ${value}--linux${reset}  Use Linux Chrome. ${value}--refresh-ua${reset} forces a fresh lookup.
 
 ${heading}EXAMPLES${reset}
-  ${command}./build-autoconf-archive.sh${reset}         Install autoconf-archive-2023.02.20.
+  ${command}./build-autoconf-archive.sh${reset}         Install the latest release.
   ${value}JOBS=4${reset} ${command}./build-autoconf-archive.sh${reset}  Limit the build to four jobs.
 
-The installer asks before removing older releases.
+Older and newer releases are listed separately. Enter keeps them.
 Run as a normal user. The installer uses sudo when needed.
-Install path   ${value}/usr/local/programs/autoconf-archive-2023.02.20${reset}
+Install path   ${value}/usr/local/programs/autoconf-archive-VERSION${reset}
 EOF
 }
 
 # Only dedicated release directories may be removed as a unit.
 remove_installs() {
-    local base pkg dir entry answer config current older owner
+    if [[ -z ${1:-} ]]; then
+        remove_group all "$@"
+        return
+    fi
+    remove_group older "$@"
+    remove_group newer "$@"
+}
+
+remove_group() {
+    local base pkg dir entry answer config current candidate owner group order
     local -a roots=() admin=()
-    # An upgrade keeps the installed version and newer releases. Explicit removal has no cutoff.
+    group=$1
+    shift
+    order=-VCu
+    if [[ $group == newer ]]; then order=-rVCu; fi
     current=$1
     shift
     [[ -n $current || $# -gt 0 ]] || return 0
@@ -106,9 +119,9 @@ remove_installs() {
         entry="$dir/.gnu-installer"
         [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
         if [[ -n $current ]]; then
-            older=${dir##*-}
-            [[ $older != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
-            printf '%s\n' "$older" "$current" | sort -VCu || continue
+            candidate=${dir##*-}
+            [[ $candidate != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+            printf '%s\n' "$candidate" "$current" | sort "$order" || continue
         fi
         if [[ -e $entry || -L $entry ]]; then
             [[ -f $entry && ! -L $entry ]] || continue
@@ -125,12 +138,12 @@ remove_installs() {
         return 0
     fi
     if [[ -n $current ]]; then
-        printf 'Remove these older release directories and any listed links?\n'
+        printf 'Remove these %s release directories and any listed links?\n' "$group"
     else
         printf 'Remove these installations and their links?\n'
     fi
     printf '  %s\n' "${roots[@]}"
-    printf 'Type yes to remove, or press Enter to cancel. '
+    printf 'Type yes to remove, or press Enter to keep. '
     if ! read -r answer || [[ $answer != yes && $answer != y ]]; then
         printf 'Cancelled.\n'
         return 0
@@ -166,19 +179,12 @@ gnu_jobs="${JOBS:-$(nproc)}"
 ##  GitHub Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-autoconf-archive.sh
 ##  Purpose: build gnu autoconf-archive
 ##  Updated: 12.15.26
-##  Script version: 1.4
+##  Script version: 1.6
 
 if [[ "$EUID" -eq 0 ]]; then
     echo "You must run this script without root or sudo."
     exit 1
 fi
-
-# Set the variables
-archive_dir=autoconf-archive-2023.02.20
-archive_url="https://ftp.gnu.org/gnu/autoconf-archive/$archive_dir.tar.xz"
-archive_ext="${archive_url##*.}"
-archive_name="$archive_dir.tar.$archive_ext"
-install_dir="/usr/local/programs/$archive_dir"
 
 # Create output directory
 
@@ -261,6 +267,12 @@ if [[ ${#missing_pkgs[@]} -gt 0 ]]; then
     sudo apt install -y "${missing_pkgs[@]}"
 fi
 
+version=$(gnu_curl -fsS "https://ftp.gnu.org/gnu/autoconf-archive/" | grep -oP 'href="autoconf-archive-\K[0-9]{4}\.[0-9]{2}\.[0-9]{2}(?=\.tar\.xz")' | sort -ruV | sed -n '1p') || fail "Could not find a stable Autoconf Archive release."
+archive_dir="autoconf-archive-$version"
+archive_name="$archive_dir.tar.xz"
+archive_url="https://ftp.gnu.org/gnu/autoconf-archive/$archive_name"
+install_dir="/usr/local/programs/$archive_dir"
+
 # Download the archive file
 if [[ ! -f "$cwd/$archive_name" ]]; then
     gnu_curl -Lso "$cwd/$archive_name" "$archive_url"
@@ -292,7 +304,8 @@ fi
 printf '%s\n' 'build-autoconf-archive.sh' > "$cwd/installer-record"
 sudo install -m 0644 "$cwd/installer-record" "$install_dir/.gnu-installer"
 
-remove_installs "${install_dir##*-}"
+[[ -f $install_dir/share/info/autoconf-archive.info ]] || fail "Missing Autoconf Archive installation."
+remove_installs "$version"
 cleanup
 
 # Show exit message

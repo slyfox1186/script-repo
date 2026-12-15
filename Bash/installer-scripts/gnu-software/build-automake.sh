@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-script_ver="1.4"
+script_ver="1.5"
 
 TMPDIR=/tmp
 TMP=/tmp
@@ -37,6 +37,7 @@ done
 
 # Keep these helpers local so a downloaded installer remains standalone.
 set -Ee -o pipefail
+trap 'printf "\nCancelled.\n" >&2; exit 130' INT
 trap 'printf "Build failed at line %s. Build files were retained for inspection.\n" "$LINENO" >&2; exit 1' ERR
 
 gnu_curl() {
@@ -156,7 +157,7 @@ esac
 gnu_jobs="${JOBS:-$(nproc)}"
 [[ "$gnu_jobs" =~ ^[1-9][0-9]*$ ]] || { printf 'JOBS must be a positive integer.\n' >&2; exit 1; }
 
-# Build GNU Automake - v1.4 - 12.14.26
+# Build GNU Automake - v1.5 - 12.15.26
 # GitHub: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-automake.sh
 
 set -Ee -o pipefail

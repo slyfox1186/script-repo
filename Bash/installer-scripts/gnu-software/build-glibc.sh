@@ -29,6 +29,7 @@ done
 
 # Keep these helpers local so a downloaded installer remains standalone.
 set -Ee -o pipefail
+trap 'printf "\nCancelled.\n" >&2; exit 130' INT
 trap 'printf "Build failed at line %s. Build files were retained for inspection.\n" "$LINENO" >&2; exit 1' ERR
 
 gnu_curl() {
@@ -53,7 +54,7 @@ show_usage() {
     fi
 
     cat <<EOF
-${heading}GNU C LIBRARY INSTALLER${reset} v3.2
+${heading}GNU C LIBRARY INSTALLER${reset} v3.4
   ${heading}Usage${reset}  ${command}./build-glibc.sh${reset} [OPTIONS]
 
 ${heading}OPTIONS${reset}
@@ -72,7 +73,7 @@ ${heading}EXAMPLES${reset}
   ${command}./build-glibc.sh${reset}            Install glibc-2.39.
   ${command}./build-glibc.sh --verbose${reset}  Show build details.
 
-The installer asks before removing older releases.
+Older and newer releases are listed separately. Enter keeps them.
 Run as a normal user. The installer uses sudo when needed.
 Install path   ${value}/usr/local/programs/glibc-2.39${reset}
 Installation requires a passing make check. Use the new loader explicitly.
@@ -81,9 +82,21 @@ EOF
 
 # Only dedicated release directories may be removed as a unit.
 remove_installs() {
-    local base pkg dir entry answer current older
+    if [[ -z ${1:-} ]]; then
+        remove_group all "$@"
+        return
+    fi
+    remove_group older "$@"
+    remove_group newer "$@"
+}
+
+remove_group() {
+    local base pkg dir entry answer current candidate group order
     local -a roots=() admin=()
-    # An upgrade keeps the installed version and newer releases. Explicit removal has no cutoff.
+    group=$1
+    shift
+    order=-VCu
+    if [[ $group == newer ]]; then order=-rVCu; fi
     current=$1
     shift
     [[ -n $current || $# -gt 0 ]] || return 0
@@ -102,9 +115,9 @@ remove_installs() {
         entry="$dir/.gnu-installer"
         [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
         if [[ -n $current ]]; then
-            older=${dir##*-}
-            [[ $older != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
-            printf '%s\n' "$older" "$current" | sort -VCu || continue
+            candidate=${dir##*-}
+            [[ $candidate != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+            printf '%s\n' "$candidate" "$current" | sort "$order" || continue
         fi
         if [[ -e $entry || -L $entry ]]; then
             [[ -f $entry && ! -L $entry && $(head -n 1 -- "$entry") == build-glibc.sh ]] || continue
@@ -119,12 +132,12 @@ remove_installs() {
         return 0
     fi
     if [[ -n $current ]]; then
-        printf 'Remove these older release directories and any listed links?\n'
+        printf 'Remove these %s release directories and any listed links?\n' "$group"
     else
         printf 'Remove these installations and their links?\n'
     fi
     printf '  %s\n' "${roots[@]}"
-    printf 'Type yes to remove, or press Enter to cancel. '
+    printf 'Type yes to remove, or press Enter to keep. '
     if ! read -r answer || [[ $answer != yes && $answer != y ]]; then
         printf 'Cancelled.\n'
         return 0
@@ -151,8 +164,8 @@ gnu_jobs="${JOBS:-$(nproc)}"
 
 # Github script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-glibc.sh
 # Purpose: Build GNU glibc
-# Updated: 12.14.26
-# Script version: 3.2
+# Updated: 12.15.26
+# Script version: 3.4
 
 # ANSI color codes
 RED='\033[0;31m'

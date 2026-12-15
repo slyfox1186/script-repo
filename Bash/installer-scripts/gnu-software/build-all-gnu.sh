@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-script_ver="1.7"
+script_ver="1.9"
 
 TMPDIR=/tmp
 TMP=/tmp
@@ -37,6 +37,7 @@ done
 
 # Keep these helpers local so a downloaded installer remains standalone.
 set -Ee -o pipefail
+trap 'printf "\nCancelled.\n" >&2; exit 130' INT
 trap 'printf "Build failed at line %s. Build files were retained for inspection.\n" "$LINENO" >&2; exit 1' ERR
 
 gnu_curl() {
@@ -57,7 +58,7 @@ gnu_wget() {
 # GitHub: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-all-gnu.sh
 # Purpose: Build various GNU programs from source code
 # Updated: 12.15.26
-# Version: 1.7
+# Version: 1.9
 
 if [[ -t 1 && -z "${NO_COLOR:-}" && ${TERM:-} != dumb ]]; then
     CYAN=$'\033[1;36m'
@@ -252,7 +253,7 @@ ${CYAN}${BOLD}EXAMPLES${NC}
   ${GREEN}./build-all-gnu.sh -p bash,make,grep${NC}  Install three programs.
   ${GREEN}./build-all-gnu.sh -p all${NC}             Install every listed program.
 
-The installer asks before removing older releases.
+Older and newer releases are listed separately. Enter keeps them.
 Run as a normal user. The installer uses sudo when needed.
 Install path   ${YELLOW}/usr/local/programs/NAME-VERSION${NC}
 EOF
@@ -276,9 +277,21 @@ wgetrc_unchanged() {
 
 # Only dedicated release directories may be removed as a unit.
 remove_installs() {
-    local base pkg dir entry answer artifact folder link dest name orphan config line changed refresh current older owner
+    if [[ -z ${1:-} ]]; then
+        remove_group all "$@"
+        return
+    fi
+    remove_group older "$@"
+    remove_group newer "$@"
+}
+
+remove_group() {
+    local base pkg dir entry answer artifact folder link dest name orphan config line changed refresh current candidate owner group order
     local -a roots=() admin=() selected=() links=() destinations=() lines=()
-    # An upgrade keeps the installed version and newer releases. Explicit removal has no cutoff.
+    group=$1
+    shift
+    order=-VCu
+    if [[ $group == newer ]]; then order=-rVCu; fi
     current=$1
     shift
     [[ -n $current || $# -gt 0 ]] || return 0
@@ -312,9 +325,9 @@ remove_installs() {
                     texinfo) artifact=bin/texi2any ;;
                     *) artifact=bin/$pkg ;;
                 esac
-                older=${dir##*-}
-                [[ $older != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
-                printf '%s\n' "$older" "$current" | sort -VCu || continue
+                candidate=${dir##*-}
+                [[ $candidate != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+                printf '%s\n' "$candidate" "$current" | sort "$order" || continue
             fi
             if [[ -e $entry || -L $entry ]]; then
                 [[ -f $entry && ! -L $entry ]] || continue
@@ -363,13 +376,13 @@ remove_installs() {
         return 0
     fi
     if [[ -n $current ]]; then
-        printf 'Remove these older release directories and any listed links?\n'
+        printf 'Remove these %s release directories and any listed links?\n' "$group"
     else
         printf 'Remove the following release directories and matching links?\n'
     fi
     if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
     if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
-    printf 'Type yes to remove, or press Enter to cancel. '
+    printf 'Type yes to remove, or press Enter to keep. '
     if ! read -r answer || [[ $answer != yes && $answer != y ]]; then
         printf 'Cancelled.\n'
         return 0
@@ -551,9 +564,9 @@ get_latest_version_url() {
     local prog_name version
     prog_name=$1
     if [[ "$prog_name" == "pkg-config" ]]; then
-        version=$(gnu_curl -fsS "https://pkgconfig.freedesktop.org/releases/" | grep -oP 'pkg-config-\K[0-9]+\.[0-9\.]+(?=\.tar\.gz)' | sort -ruV | sed -n '1p')
+        version=$(gnu_curl -fsS "https://pkgconfig.freedesktop.org/releases/" | grep -oP 'href="pkg-config-\K[0-9]+(\.[0-9]+)+(?=\.tar\.gz")' | sort -ruV | sed -n '1p')
     else
-        version=$(gnu_curl -fsS "https://ftp.gnu.org/gnu/$prog_name/" | grep -oP "$prog_name-\K([0-9.]+)(?=\.tar\.)" | sort -ruV | sed -n '1p')
+        version=$(gnu_curl -fsS "https://ftp.gnu.org/gnu/$prog_name/" | grep -oP "href=\"$prog_name-\K[0-9]+(\.[0-9]+)*(?=\.tar\.(xz|bz2|gz|lz)\")" | sort -ruV | sed -n '1p')
     fi
     if [[ -z "$version" ]]; then
         fail "Failed to find the latest version for $prog_name. Please check the program name or the respective server."

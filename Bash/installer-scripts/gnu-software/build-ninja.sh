@@ -44,7 +44,7 @@ gnu_curl() {
 # Purpose: build the latest stable release of the Ninja build system from source
 # Target:  Ubuntu 24.04 (works on other Debian/Ubuntu releases as well)
 # Source:  https://github.com/ninja-build/ninja
-# Script version: 1.2
+# Script version: 1.4
 #
 # Ninja's upstream install rule only copies the binary, so this script also
 # installs the files from misc/ and doc/ (shell completions, vim syntax file,
@@ -52,8 +52,9 @@ gnu_curl() {
 # a manifest for removal from an explicit prefix.
 
 set -Eeuo pipefail
+trap 'printf "\nCancelled.\n" >&2; exit 130' INT
 
-script_ver="1.2"
+script_ver="1.4"
 prog_name="ninja"
 repo_url="https://github.com/ninja-build/ninja"
 version_regex='^[0-9]+\.[0-9]+\.[0-9]+$'
@@ -220,7 +221,7 @@ print_usage() {
     printf '%s\n' 'The default install links the command in /usr/local/bin.' \
         'Use --remove -i /usr/local for a previous shared-prefix install.' \
         'Use --remove -v VERSION to select one release.' \
-        'The installer asks before removing older releases.'
+        'Older and newer releases are listed separately. Enter keeps them.'
     printf '%s\n' 'Run as a normal user. Only missing packages and protected paths need sudo.'
     printf '%s--linux%s uses Linux Chrome. %s--refresh-ua%s forces a fresh lookup.\n' \
         "$YELLOW" "$NC" "$YELLOW" "$NC"
@@ -664,17 +665,30 @@ activate_release() {
 }
 
 remove_releases() {
-    local current dir older link answer
+    if [[ -z ${1:-} ]]; then
+        remove_group all "$@"
+        return
+    fi
+    remove_group older "$@"
+    remove_group newer "$@"
+}
+
+remove_group() {
+    local current dir candidate link answer group order
     local -a roots=()
+    group=$1
+    shift
+    order=-VCu
+    if [[ $group == newer ]]; then order=-rVCu; fi
     current=${1:-}
     link=/usr/local/bin/ninja
     for dir in /usr/local/programs/ninja-*; do
         [[ -d $dir && ! -L $dir && -f $dir/bin/ninja ]] || continue
-        older=${dir##*-}
+        candidate=${dir##*-}
         [[ ${dir#/usr/local/programs/ninja-} =~ $version_regex ]] || continue
         [[ -n $current || -z $version || $dir == "/usr/local/programs/$prog_name-$version" ]] || continue
         if [[ -n $current ]]; then
-            printf '%s\n' "$older" "$current" | sort -VCu || continue
+            printf '%s\n' "$candidate" "$current" | sort "$order" || continue
         fi
         if [[ -e $dir/.gnu-installer || -L $dir/.gnu-installer ]]; then
             [[ -f $dir/.gnu-installer && ! -L $dir/.gnu-installer && $(<"$dir/.gnu-installer") == build-ninja.sh ]] || continue
@@ -682,10 +696,14 @@ remove_releases() {
         roots+=("$dir")
     done
     (( ${#roots[@]} )) || return 0
-    printf 'Remove these release directories and matching command links?\n'
+    if [[ -n $current ]]; then
+        printf 'Remove these %s release directories and their matching links?\n' "$group"
+    else
+        printf 'Remove these release directories and matching command links?\n'
+    fi
     printf '  %s\n' "${roots[@]}"
     [[ $dry_run != true ]] || return 0
-    printf 'Type yes to remove, or press Enter to cancel. '
+    printf 'Type yes to remove, or press Enter to keep. '
     if ! read -r answer || [[ $answer != yes && $answer != y ]]; then return 0; fi
     for dir in "${roots[@]}"; do
         if [[ -L $link && $(readlink -- "$link") == "$dir/bin/ninja" ]]; then

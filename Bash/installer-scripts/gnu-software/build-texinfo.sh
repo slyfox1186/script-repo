@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-script_ver="1.6"
+script_ver="1.8"
 
 TMPDIR=/tmp
 TMP=/tmp
@@ -37,6 +37,7 @@ done
 
 # Keep these helpers local so a downloaded installer remains standalone.
 set -Eeo pipefail
+trap 'printf "\nCancelled.\n" >&2; exit 130' INT
 trap 'printf "Build failed at line %s. Build files were retained for inspection.\n" "$LINENO" >&2; exit 1' ERR
 
 gnu_curl() {
@@ -74,19 +75,31 @@ ${heading}BUILD SETTINGS${reset}
   ${value}--linux${reset}  Use Linux Chrome. ${value}--refresh-ua${reset} forces a fresh lookup.
 
 ${heading}EXAMPLE${reset}
-  ${command}./build-texinfo.sh${reset}  Install texinfo-7.3.
+  ${command}./build-texinfo.sh${reset}  Install the latest release.
 
-The installer asks before removing older releases.
+Older and newer releases are listed separately. Enter keeps them.
 Run as a normal user. The installer uses sudo when needed.
-Install path   ${value}/usr/local/programs/texinfo-7.3${reset}
+Install path   ${value}/usr/local/programs/texinfo-VERSION${reset}
 EOF
 }
 
 # Only dedicated release directories may be removed as a unit.
 remove_installs() {
-    local base pkg dir entry answer folder link dest name orphan config current older owner
+    if [[ -z ${1:-} ]]; then
+        remove_group all "$@"
+        return
+    fi
+    remove_group older "$@"
+    remove_group newer "$@"
+}
+
+remove_group() {
+    local base pkg dir entry answer folder link dest name orphan config current candidate owner group order
     local -a roots=() admin=() links=() destinations=()
-    # An upgrade keeps the installed version and newer releases. Explicit removal has no cutoff.
+    group=$1
+    shift
+    order=-VCu
+    if [[ $group == newer ]]; then order=-rVCu; fi
     current=$1
     shift
     [[ -n $current || $# -gt 0 ]] || return 0
@@ -105,9 +118,9 @@ remove_installs() {
         entry="$dir/.gnu-installer"
         [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
         if [[ -n $current ]]; then
-            older=${dir##*-}
-            [[ $older != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
-            printf '%s\n' "$older" "$current" | sort -VCu || continue
+            candidate=${dir##*-}
+            [[ $candidate != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+            printf '%s\n' "$candidate" "$current" | sort "$order" || continue
         fi
         if [[ -e $entry || -L $entry ]]; then
             [[ -f $entry && ! -L $entry ]] || continue
@@ -148,13 +161,13 @@ remove_installs() {
         return 0
     fi
     if [[ -n $current ]]; then
-        printf 'Remove these older release directories and any listed links?\n'
+        printf 'Remove these %s release directories and any listed links?\n' "$group"
     else
         printf 'Remove the following release directories and matching links?\n'
     fi
     if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
     if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
-    printf 'Type yes to remove, or press Enter to cancel. '
+    printf 'Type yes to remove, or press Enter to keep. '
     if ! read -r answer || [[ $answer != yes && $answer != y ]]; then
         printf 'Cancelled.\n'
         return 0
@@ -186,7 +199,7 @@ done
 ##  Github Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-texinfo.sh
 ##  Purpose: build gnu texinfo
 ##  Updated: 12.15.26
-##  Script version: 1.6
+##  Script version: 1.8
 
 # Set color variables
 RED='\033[0;31m'
@@ -194,10 +207,6 @@ GREEN='\033[0;32m'
 NC='\033[0m'
 
 # Set variables
-archive_dir="texinfo-7.3"
-archive_url="https://ftp.gnu.org/gnu/texinfo/$archive_dir.tar.xz"
-archive_name="$archive_dir.tar.${archive_url##*.}"
-install_dir="/usr/local/programs/$archive_dir"
 
 # Create logging functions
 log() {
@@ -279,8 +288,8 @@ install_dependencies() {
         fi
     done
     if [[ ${#missing_pkgs[@]} -gt 0 ]]; then
-        sudo apt-get update
-        sudo apt-get install -y "${missing_pkgs[@]}"
+        sudo apt update
+        sudo apt install -y "${missing_pkgs[@]}"
     fi
 }
 
@@ -354,6 +363,11 @@ main() {
     check_root
     display_info
     install_dependencies
+    version=$(gnu_curl -fsS "https://ftp.gnu.org/gnu/texinfo/" | grep -oP 'href="texinfo-\K[0-9]+(\.[0-9]+)+(?=\.tar\.xz")' | sort -ruV | sed -n '1p') || fail "Could not find a stable texinfo release."
+    archive_dir="texinfo-$version"
+    archive_name="$archive_dir.tar.xz"
+    archive_url="https://ftp.gnu.org/gnu/texinfo/$archive_name"
+    install_dir="/usr/local/programs/$archive_dir"
 
     cwd=$(mktemp -d -- "/tmp/${0##*/}.XXXXXX")
     CCACHE_TEMPDIR="$cwd/ccache-tmp"
@@ -364,8 +378,8 @@ main() {
     extract_archive
     build_program
     create_soft_links "$install_dir"
-    "$install_dir/bin/texi2any" --version >/dev/null || fail "Installed texi2any failed its version check. Keeping older releases."
-    remove_installs "${install_dir##*-}"
+    "$install_dir/bin/texi2any" --version >/dev/null || fail "Installed texi2any failed its version check. Keeping existing releases."
+    remove_installs "$version"
     cleanup
     exit_fn
 }

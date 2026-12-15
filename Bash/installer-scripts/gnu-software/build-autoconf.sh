@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-script_ver="1.4"
+script_ver="1.6"
 
 TMPDIR=/tmp
 TMP=/tmp
@@ -37,6 +37,7 @@ done
 
 # Keep these helpers local so a downloaded installer remains standalone.
 set -Eeuo pipefail
+trap 'printf "\nCancelled.\n" >&2; exit 130' INT
 trap 'printf "Build failed at line %s. Build files were retained for inspection.\n" "$LINENO" >&2; exit 1' ERR
 
 gnu_curl() {
@@ -75,10 +76,10 @@ ${heading}BUILD SETTINGS${reset}
   ${value}--linux${reset}  Use Linux Chrome. ${value}--refresh-ua${reset} forces a fresh lookup.
 
 ${heading}EXAMPLES${reset}
-  ${command}./build-autoconf.sh${reset}                 Install Autoconf 2.71.
+  ${command}./build-autoconf.sh${reset}                 Install the latest release.
   ${command}./build-autoconf.sh --version 2.72${reset}  Choose a release.
 
-The installer asks before removing older releases.
+Older and newer releases are listed separately. Enter keeps them.
 Run as a normal user. The installer uses sudo when needed.
 Install path   ${value}/usr/local/programs/autoconf-VERSION${reset}
 EOF
@@ -86,9 +87,21 @@ EOF
 
 # Only dedicated release directories may be removed as a unit.
 remove_installs() {
-    local base pkg dir entry answer version folder link dest name orphan config current older owner
+    if [[ -z ${1:-} ]]; then
+        remove_group all "$@"
+        return
+    fi
+    remove_group older "$@"
+    remove_group newer "$@"
+}
+
+remove_group() {
+    local base pkg dir entry answer version folder link dest name orphan config current candidate owner group order
     local -a roots=() admin=() links=() destinations=()
-    # An upgrade keeps the installed version and newer releases. Explicit removal has no cutoff.
+    group=$1
+    shift
+    order=-VCu
+    if [[ $group == newer ]]; then order=-rVCu; fi
     current=$1
     shift
     [[ -n $current || $# -gt 0 ]] || return 0
@@ -98,6 +111,7 @@ remove_installs() {
         case $1 in
             --remove) shift ;;
             -h|--help) usage; return 0 ;;
+            --version=*) set -- --version "${1#*=}" "${@:2}" ;;
             -v|--version)
                 [[ ${2:-} =~ ^[0-9]+(\.[0-9]+)+$ ]] || { printf 'Invalid release number.\n' >&2; return 2; }
                 version=$2
@@ -113,9 +127,9 @@ remove_installs() {
         [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
         [[ -z $version || $dir == "$base/$pkg-$version" ]] || continue
         if [[ -n $current ]]; then
-            older=${dir##*-}
-            [[ $older != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
-            printf '%s\n' "$older" "$current" | sort -VCu || continue
+            candidate=${dir##*-}
+            [[ $candidate != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+            printf '%s\n' "$candidate" "$current" | sort "$order" || continue
         fi
         if [[ -e $entry || -L $entry ]]; then
             [[ -f $entry && ! -L $entry ]] || continue
@@ -157,13 +171,13 @@ remove_installs() {
         return 0
     fi
     if [[ -n $current ]]; then
-        printf 'Remove these older release directories and any listed links?\n'
+        printf 'Remove these %s release directories and any listed links?\n' "$group"
     else
         printf 'Remove the following release directories and matching links?\n'
     fi
     if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
     if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
-    printf 'Type yes to remove, or press Enter to cancel. '
+    printf 'Type yes to remove, or press Enter to keep. '
     if ! read -r answer || [[ $answer != yes && $answer != y ]]; then
         printf 'Cancelled.\n'
         return 0
@@ -201,9 +215,7 @@ gnu_jobs="${JOBS:-$(nproc)}"
 
 # Build GNU Autoconf from source
 # Updated: 12.15.26
-# Script version: 1.4
-# You can set the version of autoconf by executing the
-# script like this: ./build-autoconf.sh --version 2.71
+# Script version: 1.6
 
 set -Ee -o pipefail
 
@@ -212,7 +224,7 @@ YELLOW='\033[0;33m'
 RED='\033[0;31m'
 NC='\033[0m'
 
-version="2.71" # Default version
+program_version=""
 program_name="autoconf"
 install_prefix="/usr/local/programs"
 
@@ -220,6 +232,7 @@ install_prefix="/usr/local/programs"
 parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
+            --version=*) set -- --version "${1#*=}" "${@:2}" ;;
             -v|--version)
                 [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || { printf 'Option %s requires a value.\n' "$1" >&2; exit 1; }
                 program_version="$2"
@@ -235,8 +248,7 @@ parse_args() {
                 ;;
         esac
     done
-    program_version="${program_version:-$version}"
-    [[ "$program_version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || fail "Invalid version: $program_version"
+    [[ -z $program_version || $program_version =~ ^[0-9]+(\.[0-9]+)+$ ]] || fail "Invalid version: $program_version"
 }
 
 # Enhanced logging and error handling
@@ -257,7 +269,7 @@ fail() {
 # Install dependencies
 install_deps() {
     log "Installing dependencies..."
-    if command -v apt-get &>/dev/null; then
+    if command -v apt &>/dev/null; then
         sudo apt update
         sudo apt install autoconf-archive autogen automake autopoint autotools-dev binutils bison build-essential bzip2 ccache curl libtool libtool-bin lzip xz-utils m4 nasm texinfo zlib1g-dev yasm
     elif command -v dnf &>/dev/null; then
@@ -353,11 +365,14 @@ main() {
         exit 1
     fi
     install_deps
+    if [[ -z $program_version ]]; then
+        program_version=$(gnu_curl -fsS "https://ftp.gnu.org/gnu/autoconf/" | grep -oP 'href="autoconf-\K[0-9]+(\.[0-9]+)+(?=\.tar\.xz")' | sort -ruV | sed -n '1p') || fail "Could not find a stable Autoconf release."
+    fi
     prepare_build
     download_and_extract
     build_and_install
     create_symlinks
-    "$install_prefix/$program_name-$program_version/bin/autoconf" --version >/dev/null || fail "Installed autoconf failed its version check. Keeping older releases."
+    "$install_prefix/$program_name-$program_version/bin/autoconf" --version >/dev/null || fail "Installed autoconf failed its version check. Keeping existing releases."
     remove_installs "$program_version"
     cleanup
 }

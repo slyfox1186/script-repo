@@ -35,6 +35,7 @@ gnu_git() {
 
 # Keep these helpers local so a downloaded installer remains standalone.
 set -Ee -o pipefail
+trap 'printf "\nCancelled.\n" >&2; exit 130' INT
 trap 'printf "Build failed at line %s. Build files were retained for inspection.\n" "$LINENO" >&2; exit 1' ERR
 
 show_usage() {
@@ -51,7 +52,7 @@ show_usage() {
     fi
 
     cat <<EOF
-${heading}ISL INSTALLER${reset}
+${heading}ISL INSTALLER${reset} v2.2
   ${heading}Usage${reset}  ${command}./build-isl.sh${reset} [OPTIONS]
 
 ${heading}OPTIONS${reset}
@@ -162,8 +163,8 @@ gnu_jobs="${JOBS:-$(nproc)}"
 
 ## Github Script: https://github.com/slyfox1186/script-repo/edit/main/Bash/installer-scripts/gnu-software/build-isl
 ## Purpose: build gnu isl
-## Updated: 08.03.23
-## Script version: 2.1
+## Updated: 12.15.26
+## Script version: 2.2
 
 # Colors
 RED='\033[0;31m'
@@ -175,7 +176,7 @@ NC='\033[0m'
 verbose=false
 silent=false
 cleanup_files=false
-script_ver="2.1"
+script_ver="2.2"
 archive_dir="isl-git"
 archive_url="https://repo.or.cz/isl.git"
 install_dir="/usr/local/programs/$archive_dir"
