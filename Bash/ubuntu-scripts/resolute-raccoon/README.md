@@ -10,8 +10,7 @@ Everything is in `user-scripts/` and belongs in your home directory:
 
 | File | Purpose |
 | --- | --- |
-| `.bashrc` | Loads the top-level `.bash_functions.d/*.sh` files directly and sets up the interactive shell |
-| `.bash_aliases` | Loads the alias modules in filename order |
+| `.bashrc` | Loads alias and function modules directly from `.bash_aliases.d/` and `.bash_functions.d/` and sets up the interactive shell |
 | `.bash_aliases.d/` | Aliases grouped by topic, including APT, Docker, navigation, and editors |
 | `.bash_functions.d/` | Functions grouped by topic, `01-gui-apps.sh` to `14-utilities.sh` |
 | `.bash_functions.d/startup/` | `pip.sh` uses `~/.local/bin/pip-aria2` for installs when executable. `reminders.sh` displays due entries from `~/.config/reminders.tsv`. |
@@ -29,7 +28,7 @@ Review the paths in this personal snapshot and run the following block from this
 ```bash
 (
     set -e
-    files=(.bash_aliases .bash_aliases.d .bash_functions.d .bash_profile .profile
+    files=(.bash_aliases.d .bash_functions.d .bash_profile .profile
            .bash_logout .inputrc .nanorc .local/bin/pip-aria2 .bashrc)
     for name in "${files[@]}"; do
         [[ -r "user-scripts/$name" ]] || { printf 'Missing user-scripts/%s\n' "$name" >&2; exit 1; }

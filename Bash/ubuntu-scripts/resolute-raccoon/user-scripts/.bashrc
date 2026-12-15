@@ -1,4 +1,3 @@
-# shellcheck shell=bash
 # $HOME/.bashrc: read by interactive non-login shells, and by login shells through
 # ~/.bash_profile.
 
@@ -48,15 +47,13 @@ fi
 GCC_COLORS='error=01;31:warning=01;35:note=01;36:caret=01;32:locus=01:quote=01'
 export GCC_COLORS
 
-# Alias definitions.
-# You may want to put all your additions into a separate file like
-# $HOME/.bash_aliases, instead of adding them here directly.
-# See /usr/share/doc/bash-doc/examples in the bash-doc package.
-
-if [[ -f "$HOME/.bash_aliases" ]]; then
-    # shellcheck source=/home/jman/.bash_aliases
-    source "$HOME/.bash_aliases"
-fi
+for alias_module in "$HOME"/.bash_aliases.d/*.sh; do
+    if [[ -f "$alias_module" && -r "$alias_module" ]]; then
+        # shellcheck source=/dev/null
+        source "$alias_module"
+    fi
+done
+unset alias_module
 
 # Login shells already loaded bash-completion through /etc/profile.d/bash_completion.sh,
 # which sets BASH_COMPLETION_VERSINFO.
