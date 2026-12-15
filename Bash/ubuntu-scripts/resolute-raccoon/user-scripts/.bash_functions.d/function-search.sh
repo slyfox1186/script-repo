@@ -53,7 +53,8 @@ ${heading}Reading results${reset}
 HELP
                 return ;;
             --) shift; break ;;
-            -*) printf 'Unknown option %s. Try funcs --help\n' "$1" >&2; return 2 ;;
+            -*) printf 'Unknown option %s. Try funcs --help\n' \
+                "$1" >&2; return 2 ;;
             *) break ;;
         esac
         shift
@@ -71,8 +72,9 @@ HELP
     [[ -r $summaries ]] || summaries=/dev/null
 
     # Consume search terms before awk treats them as files or assignments.
-    gawk -v count="$#" -v body="$body" -v names="$names" -v terminal="$terminal" \
-        -v heading="$heading" -v green="$example" -v yellow="$option" -v dim="$dim" \
+    gawk -v count="$#" -v body="$body" -v names="$names" \
+        -v terminal="$terminal" -v heading="$heading" -v green="$example" \
+        -v yellow="$option" -v dim="$dim" \
         -v reset="$reset" \
         -v width="${COLUMNS:-80}" -- '
         BEGIN {
@@ -216,6 +218,7 @@ HELP
             if (count) printf "\n%d of %d definitions match, best first\n", found, shown
             else printf "\n%d definitions\n", shown
         }
-    ' "$@" <(shopt -s extdebug; compgen -A function | while read -r loaded; do declare -F "$loaded"; done) \
+    ' "$@" <(shopt -s extdebug; compgen -A function |
+        while read -r loaded; do declare -F "$loaded"; done) \
         "$summaries" "${files[@]}"
 )

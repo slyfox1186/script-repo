@@ -18,7 +18,8 @@ big_file() (
         return 1
     }
     set -o pipefail
-    find . -type f -print0 | du -h --null --files0-from=- | LC_ALL=C sort -zrh | sed -z -n "1,${count}p" | tr '\0' '\n'
+    find . -type f -print0 | du -h --null --files0-from=- |
+        LC_ALL=C sort -zrh | sed -z -n "1,${count}p" | tr '\0' '\n'
 )
 
 big_files() {
@@ -34,20 +35,23 @@ big_files() {
     printf 'Largest Folders:\n'
     (
         set -o pipefail
-        du -h --max-depth=1 --null . | LC_ALL=C sort -zrh | sed -z -n "1,${count}p" | tr '\0' '\n'
+        du -h --max-depth=1 --null . | LC_ALL=C sort -zrh |
+            sed -z -n "1,${count}p" | tr '\0' '\n'
     ) || return
     printf '\nLargest Files:\n'
     big_file "$count"
 }
 
 # Usage: large_files [EXTENSION]
-# Lists every file with EXTENSION under the current folder, largest first, with full paths.
+# Lists every file with EXTENSION under the current folder, largest first, with
+# full paths.
 large_files() {
     local choice
     choice="${1-}"
 
     if [[ -z "$choice" ]]; then
-        read -r -p "Enter the file extension to search for (without a dot): " choice || return 1
+        read -r -p "Enter the file extension to search for (without a dot): " \
+            choice || return 1
     fi
     choice=${choice#.}
     if [[ -z "$choice" ]]; then
@@ -74,7 +78,8 @@ find_large() (
     # Simple and portable argument parsing
     while [[ "$#" -gt 0 ]]; do
         case $1 in
-            --count=*|--min-size=*|--type=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
+            --count=*|--min-size=*|--type=*)
+                set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
         esac
         case $1 in
             -c|--count|-s|--min-size|-t|--type)
@@ -105,8 +110,11 @@ find_large() (
         shift
     done
 
-    if [[ ! $count =~ ^[1-9][0-9]*$ || ( -n $min_size && ! $min_size =~ ^[0-9]+[bcwkMG]?$ ) ]]; then
-        printf 'find_large: expected a positive count and a size such as 10M.\n' >&2
+    if [[ ! $count =~ ^[1-9][0-9]*$ ||
+        ( -n $min_size && ! $min_size =~ ^[0-9]+[bcwkMG]?$ ) ]]; then
+        printf \
+            'find_large: expected a positive count and a size such as 10M.\n' \
+            >&2
         return 2
     fi
     if [[ "$search_mode" == "dir" ]]; then
@@ -120,8 +128,10 @@ find_large() (
         [[ -n "$type_filter" ]] && find_cmd+=(-name "*.${type_filter}")
         [[ -n "$min_size" ]] && find_cmd+=(-size "+${min_size}")
 
-        "${find_cmd[@]}" -printf '%s\t%p\0' | sort -zrn | sed -zn "1,${count}p" |
-            numfmt -z --field=1 --delimiter=$'\t' --to=iec-i --suffix=B | tr '\0' '\n'
+        "${find_cmd[@]}" -printf '%s\t%p\0' | sort -zrn |
+            sed -zn "1,${count}p" |
+            numfmt -z --field=1 --delimiter=$'\t' --to=iec-i --suffix=B |
+            tr '\0' '\n'
     fi
 )
 
@@ -129,7 +139,8 @@ find_large() (
 # files passed via -f/--file or as positional arguments. Unlike find_large
 # (which searches), this operates only on the files you hand it.
 file_size() {
-    local ascending no_sort top_n show_words show_chars show_bytes no_blanks no_total quiet
+    local ascending no_sort top_n show_words show_chars show_bytes no_blanks \
+        no_total quiet
     local -a files=() _split=()
     ascending=0
     no_sort=0
@@ -215,7 +226,9 @@ EOF
                 return 0
                 ;;
             --) shift; files+=("$@"); break ;;
-            -*) echo "file_size: unknown option: $1 (try --help)" >&2; return 1 ;;
+            -*)
+                echo "file_size: unknown option: $1 (try --help)" >&2
+                return 1 ;;
             *)  files+=("$1"); shift ;;
         esac
     done
@@ -245,8 +258,10 @@ EOF
         return 1
     fi
 
-    # Collect metrics into TSV rows: lines<TAB>words<TAB>chars<TAB>bytes<TAB>path
-    local lines words chars bytes total_lines total_words total_chars total_bytes
+    # Collect metrics into TSV rows:
+    # lines<TAB>words<TAB>chars<TAB>bytes<TAB>path
+    local lines words chars bytes total_lines total_words total_chars \
+        total_bytes
     local -a rows=()
     total_lines=0
     total_words=0
@@ -329,11 +344,15 @@ EOF
     } | column -t -s $'\t'
 }
 
-# Sizes are disk usage, matching du: each hard-linked file counts once toward a total.
-# When stderr is a terminal, a progress bar shows percent done, elapsed time and time left.
-# A first pass counts entries without reading their metadata so that the bar has an end.
+# Sizes are disk usage, matching du: each hard-linked file counts once toward a
+# total.
+# When stderr is a terminal, a progress bar shows percent done, elapsed time and
+# time left.
+# A first pass counts entries without reading their metadata so that the bar has
+# an end.
 dsize() (
-    local recurse show cols path abs status errors skipped entries began opt value kib min_kib
+    local recurse show cols path abs status errors skipped entries began opt \
+        value kib min_kib
     local max_kib usage
     local -a paths=()
     recurse=0
@@ -360,7 +379,8 @@ dsize() (
             '') power=0 ;; k) power=1 ;; m) power=2 ;; g) power=3 ;;
             t) power=4 ;; p) power=5 ;; e) power=6 ;;
         esac
-        gawk -v n="${BASH_REMATCH[1]}" -v p="$power" 'BEGIN { printf "%.6f\n", n * 1024 ^ (p - 1) }'
+        gawk -v n="${BASH_REMATCH[1]}" -v p="$power" \
+            'BEGIN { printf "%.6f\n", n * 1024 ^ (p - 1) }'
     }
 
     local awk_lib count_awk
@@ -378,8 +398,8 @@ BEGIN { start = gettimeofday() }
 show && NR % 1024 == 0 && due() { show_line(sprintf("Counting entries... %\047d  %s", NR, clock(gettimeofday() - start))) }
 END { printf "%d %.6f\n", NR, start }
 '
-    # Input: type, link count, device:inode, KiB used, path. Output records sort with the
-    # total (kind 0) first, then files (kind 1) largest first.
+    # Input: type, link count, device:inode, KiB used, path. Output records sort
+    # with the total (kind 0) first, then files (kind 1) largest first.
     local scan_awk
     scan_awk='
 function repeat(c, n,  s) { s = ""; while (n-- > 0) s = s c; return s }
@@ -444,7 +464,10 @@ BEGIN {
 }
 '
 
-    command -v gawk > /dev/null || { printf 'dsize: gawk is required.\n' >&2; return 1; }
+    command -v gawk > /dev/null || {
+        printf 'dsize: gawk is required.\n' >&2
+        return 1
+    }
     while (($#)); do
         case "$1" in
             -r) recurse=1 ;;
@@ -460,7 +483,8 @@ BEGIN {
                     return 2
                 fi
                 kib=$(size_kib "$value") || {
-                    printf 'dsize: invalid size for -%s: %s\n%s\n' "$opt" "$value" "$usage" >&2
+                    printf 'dsize: invalid size for -%s: %s\n%s\n' \
+                        "$opt" "$value" "$usage" >&2
                     return 2
                 }
                 if [[ $opt == min ]]; then min_kib=$kib; else max_kib=$kib; fi
@@ -468,13 +492,17 @@ BEGIN {
                 ;;
             -h|--help) printf '%s\n' "$usage"; return 0 ;;
             --) shift; paths+=("$@"); break ;;
-            -*) printf 'dsize: unknown option: %s\n%s\n' "$1" "$usage" >&2; return 2 ;;
+            -*)
+                printf 'dsize: unknown option: %s\n%s\n' "$1" "$usage" >&2
+                return 2 ;;
             *) paths+=("$1") ;;
         esac
         shift
     done
     ((${#paths[@]})) || paths=(.)
-    if [[ -n $min_kib && -n $max_kib ]] && gawk -v a="$min_kib" -v b="$max_kib" 'BEGIN { exit !(a + 0 > b + 0) }'; then
+    if [[ -n $min_kib && -n $max_kib ]] &&
+        gawk -v a="$min_kib" -v b="$max_kib" \
+            'BEGIN { exit !(a + 0 > b + 0) }'; then
         printf 'dsize: -min is larger than -max.\n' >&2
         return 2
     fi
@@ -489,14 +517,17 @@ BEGIN {
         abs=$(realpath -e -- "$path") || { status=1; continue; }
         entries=0 began=0
         if ((show)); then
-            read -r entries began < <(command find "$abs" -printf '\n' 2> /dev/null |
+            read -r entries began \
+                < <(command find "$abs" -printf '\n' 2> /dev/null |
                 gawk -v show=1 -v cols="$cols" "$awk_lib$count_awk")
         fi
         command find "$abs" -printf '%y\t%n\t%D:%i\t%k\t%p\0' 2>> "$errors" |
-            gawk -v show="$show" -v cols="$cols" -v recurse="$recurse" -v entries="$entries" \
-                -v min_kib="$min_kib" -v max_kib="$max_kib" "$awk_lib$scan_awk" |
+            gawk -v show="$show" -v cols="$cols" -v recurse="$recurse" \
+                -v entries="$entries" -v min_kib="$min_kib" \
+                -v max_kib="$max_kib" "$awk_lib$scan_awk" |
             LC_ALL=C sort -z -t $'\t' -k1,1n -k2,2nr |
-            DSIZE_PATH=$abs gawk -v show="$show" -v cols="$cols" -v recurse="$recurse" -v began="$began" \
+            DSIZE_PATH=$abs gawk -v show="$show" -v cols="$cols" \
+                -v recurse="$recurse" -v began="$began" \
                 -v filtered="$([[ -n $min_kib$max_kib ]] && echo 1)" \
                 "$awk_lib$format_awk" ||
             status=1
@@ -504,7 +535,8 @@ BEGIN {
 
     skipped=$(wc -l < "$errors")
     if ((skipped > 0)); then
-        printf 'dsize: %d path(s) could not be read and were skipped.\n' "$skipped" >&2
+        printf 'dsize: %d path(s) could not be read and were skipped.\n' \
+            "$skipped" >&2
         status=1
     fi
     return "$status"
@@ -522,7 +554,8 @@ _jpg_files_over_size() {
         printf 'Image size must be a nonnegative whole number of MiB.\n' >&2
         return 1
     }
-    find "$PWD" -type f \( -iname '*.jpg' -o -iname '*.jpeg' \) -size "+${size}M"
+    find "$PWD" -type f \( -iname '*.jpg' -o -iname '*.jpeg' \) \
+        -size "+${size}M"
 }
 
 big_img() {
@@ -551,5 +584,7 @@ big_vids() {
     fi
     echo "Listing the $count largest videos"
     echo
-    find "$PWD" -type f \( -iname '*.mkv' -o -iname '*.mp4' \) -exec du -h -- {} + | grep -Ev '\(x265\)' | sort -hr | head -n "$count"
+    find "$PWD" -type f \( -iname '*.mkv' -o -iname '*.mp4' \) \
+        -exec du -h -- {} + | grep -Ev '\(x265\)' | sort -hr |
+        head -n "$count"
 }

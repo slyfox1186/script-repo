@@ -1,5 +1,7 @@
-# Prints each reminder in ~/.config/reminders.tsv at shell startup once its warning window opens.
-# Line format: YYYY-MM-DD<TAB>days of warning<TAB>message. Delete a line once it's handled.
+# Prints each reminder in ~/.config/reminders.tsv at shell startup once its
+# warning window opens.
+# Line format: YYYY-MM-DD<TAB>days of warning<TAB>message. Delete a line once
+# it's handled.
 # REMINDERS_FILE overrides the path (used for testing).
 _reminders_show() {
     local file due lead msg due_s now_s days
@@ -8,7 +10,8 @@ _reminders_show() {
     now_s=$(date -d 'today 00:00' +%s)
     while IFS=$'\t' read -r due lead msg; do
         [[ -z $due || $due == \#* ]] && continue
-        if ! [[ $lead =~ ^[0-9]+$ ]] || ! due_s=$(date -d "$due" +%s 2>/dev/null); then
+        if ! [[ $lead =~ ^[0-9]+$ ]] ||
+            ! due_s=$(date -d "$due" +%s 2>/dev/null); then
             printf '\e[1;31m%s: malformed line:\e[0m %s\n' "$file" "$due"
             continue
         fi

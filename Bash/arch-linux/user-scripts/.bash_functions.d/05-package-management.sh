@@ -2,7 +2,8 @@
 #
 # 05-package-management.sh
 #
-# Installs, updates, searches, repairs and lists system packages: pacman on Arch (JDESKTOP), apt on Ubuntu (JSERVERPC).
+# Installs, updates, searches, repairs and lists system packages: pacman on
+# Arch (JDESKTOP), apt on Ubuntu (JSERVERPC).
 #
 
 if [[ -f /etc/arch-release ]]; then
@@ -11,7 +12,8 @@ if [[ -f /etc/arch-release ]]; then
 # INSTALL AND UPDATE (pacman)
 # ==============================================================================
 
-# Helper: print the installed package whose Provides list contains $1, or nothing.
+# Helper: print the installed package whose Provides list contains $1, or
+# nothing.
 # $2 is a pre-fetched `pacman -Qi` snapshot (avoids reparsing per call).
 _install_find_provider() {
     local target db
@@ -35,12 +37,14 @@ _install_find_provider() {
 
 # Smart package install.
 # Behavior:
-#   1. If pkg is installed under that exact name -> sudo pacman -S (updates if newer is available)
+#   1. If pkg is installed under that exact name -> sudo pacman -S (updates if
+#      newer is available)
 #   2. If pkg is provided by another installed package -> skip with notice;
 #      and if the provider ends in -git, rebuild it from upstream HEAD via yay
 #   3. Otherwise -> sudo pacman -S to install fresh
-# This avoids the conflict error when installing names already provided by an AUR variant
-# (e.g. `install imagemagick` when imagemagick-essentials-git is installed).
+# This avoids the conflict error when installing names already provided by an
+# AUR variant (e.g. `install imagemagick` when imagemagick-essentials-git is
+# installed).
 # sudo runs the coreutils install binary, never this function.
 # shellcheck disable=SC2032
 install() {
@@ -58,7 +62,8 @@ install() {
         return 1
     fi
 
-    # Snapshot the installed-package DB once so we can scan it cheaply per target
+    # Snapshot the installed-package DB once so we can scan it cheaply per
+    # target
     local installed_db
     installed_db=$(LC_ALL=C pacman -Qi 2>/dev/null) || {
         printf 'install: could not read pacman database\n' >&2
@@ -95,10 +100,12 @@ install() {
     fi
     if (( ${#rebuild_pkgs[@]} )); then
         if command -v yay &>/dev/null; then
-            printf 'Rebuilding AUR -git providers from upstream HEAD: %s\n' "${rebuild_pkgs[*]}"
+            printf 'Rebuilding AUR -git providers from upstream HEAD: %s\n' \
+                "${rebuild_pkgs[*]}"
             yay -S --rebuild --noconfirm -- "${rebuild_pkgs[@]}" || rc=$?
         else
-            printf 'install: yay not found, skipping rebuild of: %s\n' "${rebuild_pkgs[*]}" >&2
+            printf 'install: yay not found, skipping rebuild of: %s\n' \
+                "${rebuild_pkgs[*]}" >&2
             rc=1
         fi
     fi
@@ -146,7 +153,8 @@ list() {
         param="$1"
     fi
     clear
-    pacman -Ss "$param" 2>/dev/null | grep -v '^\s' | awk '{print $1}' | sort -fuV
+    pacman -Ss "$param" 2>/dev/null | grep -v '^\s' | awk '{print $1}' |
+        sort -fuV
 }
 
 listd() {
@@ -157,7 +165,8 @@ listd() {
         param="$1"
     fi
     clear
-    pacman -Ss "(${param}-dev|${param}-devel)" 2>/dev/null | grep -v '^\s' | awk '{print $1}' | sort -fuV
+    pacman -Ss "(${param}-dev|${param}-devel)" 2>/dev/null | grep -v '^\s' |
+        awk '{print $1}' | sort -fuV
 }
 
 else
@@ -196,7 +205,8 @@ list() {
         param="$1"
     fi
     clear
-    apt list -- "*$param*" 2>/dev/null | awk -F'/' '{print $1}' | grep -Eiv '\-dev|Listing' | sort -fuV
+    apt list -- "*$param*" 2>/dev/null | awk -F'/' '{print $1}' |
+        grep -Eiv '\-dev|Listing' | sort -fuV
 }
 
 listd() {
@@ -223,7 +233,8 @@ fix() {
     # Missing dependencies can prevent configuration until APT repairs them.
     if ! sudo dpkg --configure -a; then
         retry_configuration=true
-        printf 'Package configuration failed; attempting dependency repair.\n' >&2
+        printf 'Package configuration failed; attempting dependency repair.\n' \
+            >&2
     fi
     sudo apt --fix-broken -y install || return
     if [[ "$retry_configuration" == true ]]; then
@@ -232,8 +243,9 @@ fix() {
 }
 
 # Usage: fix_key NAME.gpg URL
-# Installs a repository signing key as /etc/apt/keyrings/NAME.gpg. Reference it from that
-# repository's entry with signed-by, so APT trusts the key for that repository only.
+# Installs a repository signing key as /etc/apt/keyrings/NAME.gpg. Reference it
+# from that repository's entry with signed-by, so APT trusts the key for that
+# repository only.
 fix_key() {
     local file url downloaded key
     file="${1-}"
@@ -245,11 +257,13 @@ fix_key() {
         echo
     fi
     if [[ ! "$file" =~ ^[A-Za-z0-9._-]+\.gpg$ ]]; then
-        printf 'The key file name must be a plain name ending in .gpg: %s\n' "$file" >&2
+        printf 'The key file name must be a plain name ending in .gpg: %s\n' \
+            "$file" >&2
         return 1
     fi
     if [[ ! "$url" =~ ^https?:// ]]; then
-        printf 'The key URL must start with http:// or https://: %s\n' "$url" >&2
+        printf 'The key URL must start with http:// or https://: %s\n' \
+            "$url" >&2
         return 1
     fi
 
@@ -271,7 +285,8 @@ fix_key() {
         return 1
     fi
     # shellcheck disable=SC2033 # sudo runs the coreutils install binary.
-    if ! sudo install -D -m 644 -o root -g root -- "$key" "/etc/apt/keyrings/$file"; then
+    if ! sudo install -D -m 644 -o root -g root -- "$key" \
+        "/etc/apt/keyrings/$file"; then
         rm -f -- "$downloaded" "$key"
         return 1
     fi
@@ -280,14 +295,18 @@ fix_key() {
     printf 'Add signed-by=/etc/apt/keyrings/%s to the matching repository entry.\n' "$file"
 }
 
-# Shows which processes hold the APT and dpkg locks and offers to stop the APT front ends.
-# dpkg itself is never signalled: interrupting it mid-write leaves packages half-installed.
+# Shows which processes hold the APT and dpkg locks and offers to stop the APT
+# front ends.
+# dpkg itself is never signalled: interrupting it mid-write leaves packages
+# half-installed.
 tkapt() {
     local pid
     local -a dpkg_pids=() frontends=() holders=() others=() locks=()
-    locks=(/var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock /var/cache/apt/archives/lock)
+    locks=(/var/lib/dpkg/lock-frontend /var/lib/dpkg/lock
+        /var/lib/apt/lists/lock /var/cache/apt/archives/lock)
 
-    mapfile -t holders < <(sudo fuser -- "${locks[@]}" 2>/dev/null | tr -s ' ' '\n' | grep -E '^[0-9]+$' | sort -un)
+    mapfile -t holders < <(sudo fuser -- "${locks[@]}" 2>/dev/null |
+        tr -s ' ' '\n' | grep -E '^[0-9]+$' | sort -un)
     if ((${#holders[@]} == 0)); then
         printf 'No process holds the APT or dpkg locks.\n'
         return 0
@@ -296,7 +315,8 @@ tkapt() {
     for pid in "${holders[@]}"; do
         case "$(ps -o comm= -p "$pid")" in
             dpkg*) dpkg_pids+=("$pid") ;;
-            apt|apt-get|aptitude|unattended-upgr*|packagekitd) frontends+=("$pid") ;;
+            apt|apt-get|aptitude|unattended-upgr*|packagekitd) \
+                frontends+=("$pid") ;;
             *) others+=("$pid") ;;
         esac
     done
@@ -348,9 +368,10 @@ dL() {
 }
 
 # Usage: dl_apt PACKAGE
-# Downloads PACKAGE and its complete dependency closure into ./PACKAGE-debs, for installing on
-# a machine without network access. Resolving against an empty dpkg status makes APT include
-# dependencies that are already installed here.
+# Downloads PACKAGE and its complete dependency closure into ./PACKAGE-debs,
+# for installing on a machine without network access. Resolving against an
+# empty dpkg status makes APT include dependencies that are already installed
+# here.
 dl_apt() {
     local package empty_status target
     local -a urls=()
@@ -362,8 +383,10 @@ dl_apt() {
     fi
 
     empty_status=$(mktemp) || return
-    # apt-get, not apt: apt prints an install summary on stdout even with -qq, which would corrupt the URI list.
-    mapfile -t urls < <(apt-get -o Dir::State::status="$empty_status" --print-uris -qq install -- "$package" | cut -d"'" -f2)
+    # apt-get, not apt: apt prints an install summary on stdout even with -qq,
+    # which would corrupt the URI list.
+    mapfile -t urls < <(apt-get -o Dir::State::status="$empty_status" \
+        --print-uris -qq install -- "$package" | cut -d"'" -f2)
     rm -f -- "$empty_status"
     if ((${#urls[@]} == 0)); then
         printf 'APT found nothing to download for: %s\n' "$package" >&2
@@ -403,8 +426,9 @@ health() {
     rc=0
     running=$(uname -r)
 
-    # A glob lists kernel directories without depending on `ls` formatting. It matches version
-    # directories only: linux-modules-nvidia-* also installs /lib/modules/kernel.
+    # A glob lists kernel directories without depending on `ls` formatting. It
+    # matches version directories only: linux-modules-nvidia-* also installs
+    # /lib/modules/kernel.
     kernels=(/lib/modules/[0-9]*/)
     kernels=("${kernels[@]%/}")
     kernels=("${kernels[@]##*/}")
@@ -424,8 +448,10 @@ health() {
     fi
 
     if command grep -qs 0x10de /sys/bus/pci/devices/*/vendor; then
-        # DKMS builds land in updates/dkms; Ubuntu's prebuilt signed modules live under kernel/.
-        if [[ -z $(find "/lib/modules/$newest" -name 'nvidia.ko*' -print -quit 2>/dev/null) ]]; then
+        # DKMS builds land in updates/dkms; Ubuntu's prebuilt signed modules
+        # live under kernel/.
+        if [[ -z $(find "/lib/modules/$newest" -name 'nvidia.ko*' \
+            -print -quit 2>/dev/null) ]]; then
             echo -e "${RED}GPU: no NVIDIA kernel module built for $newest.${NC}"
             echo "  Fix: sudo apt -y install nvidia-driver-620-open linux-modules-nvidia-620-open-generic && sudo reboot"
             rc=1
@@ -453,8 +479,8 @@ list_pkgs() {
     dpkg-query -Wf '${Package;-40}${Priority}\n' | sort -b -k2,2 -k1,1
 }
 
-# Prints an add-apt-repository command for every enabled binary repository, read from both
-# one-line .list files and deb822 .sources files.
+# Prints an add-apt-repository command for every enabled binary repository,
+# read from both one-line .list files and deb822 .sources files.
 list_ppa() {
     local comps file host ppa suite uri user
 
@@ -492,17 +518,20 @@ list_ppa() {
         done
     } | while read -r uri suite comps; do
         IFS=/ read -r _ _ host user ppa _ <<< "$uri"
-        if [[ "$host" == ppa.launchpad.net || "$host" == ppa.launchpadcontent.net ]]; then
+        if [[ "$host" == ppa.launchpad.net ||
+            "$host" == ppa.launchpadcontent.net ]]; then
             printf 'sudo add-apt-repository ppa:%s/%s\n' "$user" "$ppa"
         else
-            printf 'sudo add-apt-repository "deb %s %s%s"\n' "$uri" "$suite" "${comps:+ $comps}"
+            printf 'sudo add-apt-repository "deb %s %s%s"\n' \
+                "$uri" "$suite" "${comps:+ $comps}"
         fi
     done
 }
 
 # Pipe all development packages names to file
 save_apt_dev() {
-    apt-cache search dev | grep '\-dev' | cut -d " " -f1 | sort > dev-packages.list
+    apt-cache search dev | grep '\-dev' | cut -d " " -f1 |
+        sort > dev-packages.list
     gnome-text-editor dev-packages.list
 }
 

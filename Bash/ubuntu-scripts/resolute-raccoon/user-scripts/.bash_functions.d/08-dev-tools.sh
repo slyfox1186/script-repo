@@ -2,7 +2,8 @@
 #
 # 08-dev-tools.sh
 #
-# Tests compilers, manages Python packages, lints scripts, and helps with Git and local projects.
+# Tests compilers, manages Python packages, lints scripts, and helps with Git
+# and local projects.
 #
 
 # ==============================================================================
@@ -21,7 +22,8 @@ _test_c_compiler() {
     fi
     work_dir=$(mktemp -d) || return
     printf '#include <stdio.h>\nint main(void)\n{\n    printf("Hello World!\\n");\n    return 0;\n}\n' > "$work_dir/hello.c"
-    "$compiler" "$@" -v "$work_dir/hello.c" -o "$work_dir/hello" && "$work_dir/hello"
+    "$compiler" "$@" -v "$work_dir/hello.c" -o "$work_dir/hello" &&
+        "$work_dir/hello"
     status=$?
     rm -rf -- "$work_dir"
     return "$status"
@@ -31,7 +33,8 @@ test_gcc() {
     local choice
     choice="${1-}"
     if [[ -z "$choice" ]]; then
-        read -r -p "Enter the GCC binary you wish to test (example: gcc-11): " choice || return 1
+        read -r -p "Enter the GCC binary you wish to test (example: gcc-11): " \
+            choice || return 1
         echo
     fi
     _test_c_compiler "$choice" -Q
@@ -41,7 +44,9 @@ test_clang() {
     local choice
     choice="${1-}"
     if [[ -z "$choice" ]]; then
-        read -r -p "Enter the Clang binary you wish to test (example: clang-11): " choice || return 1
+        read -r -p \
+            "Enter the Clang binary you wish to test (example: clang-11): " \
+            choice || return 1
         echo
     fi
     _test_c_compiler "$choice"
@@ -79,7 +84,8 @@ else
 c_cmake() {
     local dir
     dir=${1-}
-    if [[ $(dpkg-query -W -f='${Status}' cmake-curses-gui 2>/dev/null) != "install ok installed" ]]; then
+    if [[ $(dpkg-query -W -f='${Status}' cmake-curses-gui 2>/dev/null) \
+        != "install ok installed" ]]; then
         sudo apt -y install cmake-curses-gui || return
         echo
     fi
@@ -99,7 +105,8 @@ show_rpath() {
     clear
 
     if [[ -z "$find_rpath" ]]; then
-        read -r -p "Enter the command name or path to the binary: " find_rpath || return 1
+        read -r -p "Enter the command name or path to the binary: " \
+            find_rpath || return 1
     fi
 
     clear
@@ -126,14 +133,17 @@ pipua() {
     local outdated_json package_names pip_location
     local -a packages=()
 
-    # pip upgrades in the conda base environment replace conda's own dependencies.
+    # pip upgrades in the conda base environment replace conda's own
+    # dependencies.
     pip_location=$(type -P pip)
-    if [[ "${CONDA_DEFAULT_ENV-}" == base || "$pip_location" == "$HOME/miniconda3/bin/pip" ]]; then
+    if [[ "${CONDA_DEFAULT_ENV-}" == base ||
+        "$pip_location" == "$HOME/miniconda3/bin/pip" ]]; then
         printf 'pipua: refusing to pip-upgrade the conda base environment; use "conda update --all" there.\n' >&2
         return 1
     fi
 
-    if ! outdated_json=$(pip list --outdated --exclude-editable --format=json); then
+    if ! outdated_json=$(pip list --outdated --exclude-editable \
+        --format=json); then
         return 1
     fi
 
@@ -182,7 +192,9 @@ sc() {
     for file in "${files[@]}"; do
         box_out_banner "Parsing: $file"
         echo
-        shellcheck --color=always -x --severity=warning --source-path="$PATH:$HOME/tmp:/etc:/usr/local/lib64:/usr/local/lib:/usr/local64:/usr/lib:/lib64:/lib:/lib32" "$file"
+        shellcheck --color=always -x --severity=warning \
+            --source-path="$PATH:$HOME/tmp:/etc:/usr/local/lib64:/usr/local/lib:/usr/local64:/usr/lib:/lib64:/lib:/lib32" \
+            "$file"
         echo
     done
 }
@@ -284,7 +296,8 @@ git_utils() {
             ;;
         clean-branches)
             echo "Cleaning merged branches..."
-            branches=$(git branch --merged --format='%(refname:short)') || return
+            branches=$(git branch --merged --format='%(refname:short)') ||
+                return
             while IFS= read -r branch; do
                 case $branch in
                     ''|main|master) continue ;;
@@ -299,7 +312,8 @@ git_utils() {
             read -rp "Base branch (default: main): " base_branch
             base_branch="${base_branch:-main}"
 
-            [[ -n $branch_name ]] || { echo "A branch name is required." >&2; return 1; }
+            [[ -n $branch_name ]] ||
+                { echo "A branch name is required." >&2; return 1; }
             git checkout "$base_branch" || return
             git pull origin "$base_branch" || return
             git checkout -b "$branch_name" || return
@@ -443,7 +457,8 @@ rbi() (
     local backend frontend python
     if [[ -f backend/app.py ]]; then
         python=${CONDA_PREFIX-}/bin/python
-        if [[ $python != "$HOME"/miniconda3/envs/*/bin/python || ! -x $python ]]; then
+        if [[ $python != "$HOME"/miniconda3/envs/*/bin/python ||
+            ! -x $python ]]; then
             printf 'Activate the backend Conda environment first.\n' >&2
             return 1
         fi
@@ -516,5 +531,6 @@ sql_mem() {
         return 1
     fi
 
-    psql -U "${SQL_MEM_USER:-$USER}" -d "$SQL_MEM_DB" -c "SELECT * FROM messages ORDER BY created_at DESC LIMIT $NUM;"
+    psql -U "${SQL_MEM_USER:-$USER}" -d "$SQL_MEM_DB" \
+        -c "SELECT * FROM messages ORDER BY created_at DESC LIMIT $NUM;"
 }

@@ -2,10 +2,11 @@
 #
 # 03-text-processing.sh
 #
-# Removes duplicate lines, edits with sed, searches text, and views or compares files.
+# Removes duplicate lines, edits with sed, searches text, and views or compares
+# files.
 #
-# Needs ripgrep, bat and perl; gnome-text-editor is optional. bat is the pacman version on
-# JDESKTOP and Ubuntu's batcat elsewhere.
+# Needs ripgrep, bat and perl; gnome-text-editor is optional. bat is the pacman
+# version on JDESKTOP and Ubuntu's batcat elsewhere.
 #
 
 # ==============================================================================
@@ -53,7 +54,8 @@ rmdc() { dedupe_consecutive_lines "$@"; }
 # Remove all duplicate lines: outputs to terminal
 rmd_lines() { dedupe_lines "$@"; }
 
-# Remove all duplicate lines and removes trailing spaces before comparing: replaces the file
+# Remove all duplicate lines and removes trailing spaces before comparing:
+# replaces the file
 rmdl() {
     if (( $# != 1 )) || [[ ! -f ${1-} ]]; then
         printf 'Usage: rmdl FILE\n' >&2
@@ -75,19 +77,21 @@ rmdl() {
 # FIND AND REPLACE
 # ==============================================================================
 
-# Build one GNU sed substitution. PATTERN stays a basic regular expression; REPLACEMENT is
-# literal, so &, \ and \1 are inserted as typed.
+# Build one GNU sed substitution. PATTERN stays a basic regular expression;
+# REPLACEMENT is literal, so &, \ and \1 are inserted as typed.
 _text_sed_expression() {
     local delimiter expression replacement
     delimiter=$'\037'
-    if (( $# != 2 )) || [[ -z $1 || $1 == *"$delimiter"* || $1 == *$'\n'* ]]; then
+    if (( $# != 2 )) || [[ -z $1 || $1 == *"$delimiter"* ||
+        $1 == *$'\n'* ]]; then
         printf 'Expected a nonempty single-line search pattern without ASCII 31.\n' >&2
         return 2
     fi
-    replacement=$(printf '%s.' "$2" | command sed -z 's/[\\&\x1f\n]/\\&/g') || return
+    replacement=$(printf '%s.' "$2" | command sed -z 's/[\\&\x1f\n]/\\&/g') ||
+        return
     expression="s${delimiter}${1}${delimiter}${replacement%.}${delimiter}g"
-    # Reject a pattern sed cannot compile, such as a trailing backslash that would escape
-    # the closing delimiter, before any file is touched.
+    # Reject a pattern sed cannot compile, such as a trailing backslash that
+    # would escape the closing delimiter, before any file is touched.
     if ! command sed -e "$expression" -- /dev/null >/dev/null; then
         return 2
     fi
@@ -95,7 +99,8 @@ _text_sed_expression() {
 }
 
 # Usage: fsed [PATTERN REPLACEMENT]
-# Replaces a sed basic regular expression in every file directly inside the current folder.
+# Replaces a sed basic regular expression in every file directly inside the
+# current folder.
 # Replacement text is literal, and paths work without manual escaping.
 fsed() {
     local answer expression file pattern replacement status
@@ -228,7 +233,8 @@ rpt() {
     return 1
   fi
 
-  local exclude_list exclude_regex expression ext ext_list file find_text rc replace_text status
+  local exclude_list exclude_regex expression ext ext_list file find_text rc \
+      replace_text status
   local -a excludes=() exts=() files=() find_args=()
   find_text=$1
   replace_text=$2
@@ -284,9 +290,10 @@ rpt() {
 }
 
 # Usage: rm_curly FILE...
-# Text-based rewrite, not a shell parser; review changes to quoted or escaped text.
-# Rewrites ${name} as $name only where the next character cannot extend the name, so
-# ${name}_suffix, ${10} and every other brace are left untouched.
+# Text-based rewrite, not a shell parser; review changes to quoted or escaped
+# text.
+# Rewrites ${name} as $name only where the next character cannot extend the
+# name, so ${name}_suffix, ${10} and every other brace are left untouched.
 rm_curly() {
     local file status
     status=0
@@ -299,7 +306,9 @@ rm_curly() {
     for file in "$@"; do
         if [[ -f "$file" ]]; then
             [[ $file == /* ]] || file="./$file"
-            if perl -i -pe 's/\$\{([A-Za-z_][A-Za-z0-9_]*|[0-9])\}(?![A-Za-z0-9_])/\$$1/g' -- "$file"; then
+            if perl -i -pe \
+                's/\$\{([A-Za-z_][A-Za-z0-9_]*|[0-9])\}(?![A-Za-z0-9_])/\$$1/g' \
+                -- "$file"; then
                 printf 'Modified file: %s\n' "$file"
             else
                 status=1
@@ -314,7 +323,8 @@ rm_curly() {
 
 # Usage: bvar [FILE]
 # Text-based rewrite, not a shell parser; review the diff before applying.
-# Shows the effect of rewriting $name and $1 as ${name} and ${1}, then optionally applies it.
+# Shows the effect of rewriting $name and $1 as ${name} and ${1}, then
+# optionally applies it.
 bvar() {
     local choice fname
     local -a expressions=() statuses=()
@@ -323,7 +333,8 @@ bvar() {
         return 1
     fi
     fname="${1-}"
-    expressions=(-e "s/\\\$([A-Za-z_][A-Za-z0-9_]*)/\${\\1}/g" -e "s/\\\$([0-9])/\${\\1}/g")
+    expressions=(-e "s/\\\$([A-Za-z_][A-Za-z0-9_]*)/\${\\1}/g"
+        -e "s/\\\$([0-9])/\${\\1}/g")
 
     if [[ -z "$fname" ]]; then
         read -r -p "Please enter the file path: " fname || return 1
@@ -334,7 +345,8 @@ bvar() {
     fi
 
     [[ $fname == /* ]] || fname="./$fname"
-    if sed -E "${expressions[@]}" -- "$fname" | diff -u --label "$fname" --label "$fname (braced)" -- "$fname" -; then
+    if sed -E "${expressions[@]}" -- "$fname" |
+        diff -u --label "$fname" --label "$fname (braced)" -- "$fname" -; then
         statuses=("${PIPESTATUS[@]}")
     else
         statuses=("${PIPESTATUS[@]}")
@@ -459,7 +471,10 @@ HELP
                 break
                 ;;
             -e|--regexp)
-                (($# >= 2)) || { printf 'Error: %s needs a pattern\n' "$1" >&2; return 1; }
+                (($# >= 2)) || {
+                    printf 'Error: %s needs a pattern\n' "$1" >&2
+                    return 1
+                }
                 patterns+=("$2")
                 shift 2
                 ;;
@@ -472,7 +487,10 @@ HELP
                 shift
                 ;;
             -f|--file)
-                (($# >= 2)) || { printf 'Error: %s needs a file\n' "$1" >&2; return 1; }
+                (($# >= 2)) || {
+                    printf 'Error: %s needs a file\n' "$1" >&2
+                    return 1
+                }
                 pattern_files+=("$2")
                 shift 2
                 ;;
@@ -484,12 +502,18 @@ HELP
                 pattern_files+=("${1#-f}")
                 shift
                 ;;
-            -A|-B|-C|-t|-T|-g|-m|-M|-j|-d|-E|-r|--after-context|--before-context|--context|\
-            --type|--type-not|--type-add|--type-clear|--glob|--iglob|--max-count|--max-columns|\
-            --max-depth|--max-filesize|--threads|--encoding|--sort|--sortr|--replace|\
-            --context-separator|--field-match-separator|--field-context-separator|--path-separator|--colors|--color|\
-            --engine|--ignore-file|--pre|--pre-glob|--dfa-size-limit|--regex-size-limit|--hostname-bin|--hyperlink-format)
-                (($# >= 2)) || { printf 'Error: %s needs a value\n' "$1" >&2; return 1; }
+            -A|-B|-C|-t|-T|-g|-m|-M|-j|-d|-E|-r|--after-context|\
+            --before-context|--context|--type|--type-not|--type-add|\
+            --type-clear|--glob|--iglob|--max-count|--max-columns|--max-depth|\
+            --max-filesize|--threads|--encoding|--sort|--sortr|--replace|\
+            --context-separator|--field-match-separator|\
+            --field-context-separator|--path-separator|--colors|--color|\
+            --engine|--ignore-file|--pre|--pre-glob|--dfa-size-limit|\
+            --regex-size-limit|--hostname-bin|--hyperlink-format)
+                (($# >= 2)) || {
+                    printf 'Error: %s needs a value\n' "$1" >&2
+                    return 1
+                }
                 rg_options+=("$1" "$2")
                 shift 2
                 ;;
@@ -630,10 +654,12 @@ findtext() {
   args+=( -- "$pattern" "." )
 
   # Exclude unwanted directories before searching.
-  command grep --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=disabled "${args[@]}"
+  command grep --exclude-dir=node_modules --exclude-dir=dist \
+      --exclude-dir=disabled "${args[@]}"
 }
 
-# Recursively search for a string, with optional extension filter and path exclusion
+# Recursively search for a string, with optional extension filter and path
+# exclusion
 sst() {
   local usage
   usage="Usage: sst [--case] <search_pattern> \
@@ -715,7 +741,8 @@ Arguments:
   fi
 
   if (( ${#vopts[@]} )); then
-    if command grep "${args[@]}" -- "$pattern" . | command grep --color=auto -vF "${vopts[@]}"; then
+    if command grep "${args[@]}" -- "$pattern" . |
+        command grep --color=auto -vF "${vopts[@]}"; then
       statuses=("${PIPESTATUS[@]}")
     else
       statuses=("${PIPESTATUS[@]}")
@@ -745,7 +772,8 @@ find_any() {
     return 1
   fi
 
-  # Text-based heuristic, not a TypeScript parser: ignore text after the first //.
+  # Text-based heuristic, not a TypeScript parser: ignore text after the first
+  # //.
   find "${existing[@]}" -type d -name node_modules -prune -o \
     -type f \( -name '*.ts' -o -name '*.tsx' \) -exec awk -v color="$color" '
       {
@@ -807,9 +835,12 @@ greps() (
     # Default configuration
     # --------------------------------------------------------------------------
 
-    local added arg case_sensitive fast glob has_inline item match_mode option output_mode pattern
-    local search_dir show_help suffix value color min_depth max_depth recursive full_path
-    local -a depth_args=() grep_args=() fast_dirs=() items=() positional=() exclude_dirs=()
+    local added arg case_sensitive fast glob has_inline item match_mode option \
+        output_mode pattern
+    local search_dir show_help suffix value color min_depth max_depth \
+        recursive full_path
+    local -a depth_args=() grep_args=() fast_dirs=() items=() positional=() \
+        exclude_dirs=()
     local -a include_dirs=()
     added=0
     case_sensitive=0
@@ -922,9 +953,11 @@ greps() (
             # Options requiring a nonnegative integer
             # ------------------------------------------------------------------
 
-            -C|--context|-A|--after|-B|--before|-m|--max-count|--min-depth|--max-depth)
+            -C|--context|-A|--after|-B|--before|-m|--max-count|--min-depth|\
+            --max-depth)
                 if [[ ! $value =~ ^[0-9]+$ ]]; then
-                    printf '%s %s requires a nonnegative integer.\n' "$err" "$option" >&2
+                    printf '%s %s requires a nonnegative integer.\n' \
+                        "$err" "$option" >&2
                     return 2
                 fi
 
@@ -953,14 +986,16 @@ greps() (
                     case $option in
                         -t|--type)
                             if [[ -z ${item#.} || $item == */* ]]; then
-                                printf '%s Invalid file extension: %s\n' "$err" "$item" >&2
+                                printf '%s Invalid file extension: %s\n' \
+                                    "$err" "$item" >&2
                                 return 2
                             fi
                             grep_args+=("--include=*.${item#.}")
                             ;;
                         -I|--include)     grep_args+=("--include=$item") ;;
                         -X|--exclude)     grep_args+=("--exclude=$item") ;;
-                        --include-dir)    include_dirs+=("--include-dir=$item") ;;
+                        --include-dir)
+                            include_dirs+=("--include-dir=$item") ;;
                         -D|--exclude-dir) exclude_dirs+=("$item") ;;
                     esac
 
@@ -968,7 +1003,8 @@ greps() (
                 done
 
                 if (( ! added )); then
-                    printf '%s %s requires a nonempty value.\n' "$err" "$option" >&2
+                    printf '%s %s requires a nonempty value.\n' \
+                        "$err" "$option" >&2
                     return 2
                 fi
                 ;;
@@ -1110,7 +1146,8 @@ greps() (
     # --------------------------------------------------------------------------
 
     if (( ${#positional[@]} != 1 )); then
-        printf '%s Expected exactly one search pattern, got %d.\n' "$err" "${#positional[@]}" >&2
+        printf '%s Expected exactly one search pattern, got %d.\n' \
+            "$err" "${#positional[@]}" >&2
         printf 'Usage: greps [OPTIONS] [--] "search text"\n' >&2
         return 2
     fi
@@ -1118,7 +1155,8 @@ greps() (
     pattern=${positional[0]}
 
     if [[ -z $pattern || $pattern == *$'\n'* ]]; then
-        printf '%s Search pattern must be nonempty and single-line.\n' "$err" >&2
+        printf '%s Search pattern must be nonempty and single-line.\n' \
+            "$err" >&2
         return 2
     fi
 
@@ -1136,7 +1174,8 @@ greps() (
         return 2
     fi
 
-    # Stay inside this function subshell so grep can emit relative paths directly.
+    # Stay inside this function subshell so grep can emit relative paths
+    # directly.
     [[ $search_dir == /* ]] || search_dir="./$search_dir"
     CDPATH='' builtin cd -- "$search_dir" || return 2
     search_dir=$PWD
@@ -1171,7 +1210,8 @@ greps() (
             # Unquoted on purpose: glob is a pattern.
             # shellcheck disable=SC2053
             if [[ $suffix == $glob ]]; then
-                printf '%s -D %s would exclude the search directory.\n' "$err" "$glob" >&2
+                printf '%s -D %s would exclude the search directory.\n' \
+                    "$err" "$glob" >&2
                 printf 'Use a narrower pattern.\n' >&2
                 return 2
             fi
@@ -1208,19 +1248,23 @@ greps() (
         max_depth=${max_depth:-0}
     fi
     if (( ${#include_dirs[@]} )) && [[ $max_depth =~ ^0+$ ]]; then
-        printf '%s --include-dir requires -r or a positive depth limit.\n' "$err" >&2
+        printf '%s --include-dir requires -r or a positive depth limit.\n' \
+            "$err" >&2
         return 2
     fi
-    if [[ $min_depth =~ ^0+$ && -z $max_depth ]] && (( ${#include_dirs[@]} == 0 )); then
+    if [[ $min_depth =~ ^0+$ && -z $max_depth ]] &&
+        (( ${#include_dirs[@]} == 0 )); then
         grep_args=(--recursive "${grep_args[@]}")
-        # With no explicit root, GNU grep omits the leading ./ on recursive matches.
+        # With no explicit root, GNU grep omits the leading ./ on recursive
+        # matches.
         (( full_path )) && grep_args+=("$search_dir")
     else
         depth_args=(--depth "$min_depth" "$max_depth")
         (( full_path )) || search_dir=.
         grep_args=("${include_dirs[@]}" "${grep_args[@]}" "$search_dir")
     fi
-    if [[ -t 1 && -t 0 && $output_mode != --quiet && ${TERM:-dumb} != dumb ]]; then
+    if [[ -t 1 && -t 0 && $output_mode != --quiet &&
+        ${TERM:-dumb} != dumb ]]; then
         [[ $color == auto ]] && color=always
     elif (( ${#depth_args[@]} == 0 )); then
         command grep --color="$color" "${grep_args[@]}"

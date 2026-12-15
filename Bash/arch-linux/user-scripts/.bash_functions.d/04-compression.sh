@@ -2,17 +2,19 @@
 #
 # 04-compression.sh
 #
-# Extracts archives and creates 7-Zip and zip archives at preset compression levels.
+# Extracts archives and creates 7-Zip and zip archives at preset compression
+# levels.
 #
 
 # ==============================================================================
 # EXTRACT
 # ==============================================================================
 
-# Extracts every supported archive in the current folder. Multi-file archives go into a folder
-# named after the archive; when an archive holds a single top-level folder, its contents are
-# placed there directly. Single-file .gz, .bz2, .xz and .lz files are decompressed beside the
-# original, which is kept. Returns 1 if any archive failed.
+# Extracts every supported archive in the current folder. Multi-file archives go
+# into a folder named after the archive; when an archive holds a single
+# top-level folder, its contents are placed there directly. Single-file .gz,
+# .bz2, .xz and .lz files are decompressed beside the original, which is kept.
+# Returns 1 if any archive failed.
 untar() (
     local archive dirname lower source_dir staging status
     local -a items=()
@@ -23,7 +25,8 @@ untar() (
         [[ -f "$archive" ]] || continue
         lower=${archive,,}
         case "$lower" in
-            *.tar.gz|*.tar.bz2|*.tar.xz|*.tar.lz|*.tar.zst) dirname=${archive%.*}; dirname=${dirname%.*} ;;
+            *.tar.gz|*.tar.bz2|*.tar.xz|*.tar.lz|*.tar.zst)
+                dirname=${archive%.*}; dirname=${dirname%.*} ;;
             *.tgz|*.tbz2|*.txz|*.tar|*.zip|*.7z) dirname=${archive%.*} ;;
             *.gz) gzip -dk -- "$archive" || status=1; continue ;;
             *.bz2) bzip2 -dk -- "$archive" || status=1; continue ;;
@@ -46,7 +49,8 @@ untar() (
 
         items=("$staging"/*)
         source_dir=$staging
-        if ((${#items[@]} == 1)) && [[ -d "${items[0]}" && ! -L "${items[0]}" ]]; then
+        if ((${#items[@]} == 1)) &&
+            [[ -d "${items[0]}" && ! -L "${items[0]}" ]]; then
             source_dir=${items[0]}
         fi
         if mkdir -p -- "$dirname" && cp -a -- "$source_dir/." "$dirname/"; then
@@ -61,7 +65,8 @@ untar() (
 
 zipr() {
     clear
-    find . -type f -iname '*.zip' -exec sh -c 'for archive do unzip -o -d "${archive%.*}" "$archive" && trash-put "$archive"; done' sh {} +
+    find . -type f -iname '*.zip' \
+        -exec sh -c 'for archive do unzip -o -d "${archive%.*}" "$archive" && trash-put "$archive"; done' sh {} +
 }
 
 
@@ -78,15 +83,18 @@ _7z_dir_snapshot() (
     while read -r _ _ _ _ mount _; do
         printf -v mount '%b' "$mount"
         if [[ $mount == "$1" || $mount == "$1/"* ]]; then
-            printf 'Refusing to archive and offer deletion of mount %s.\n' "$mount" >&2
+            printf 'Refusing to archive and offer deletion of mount %s.\n' \
+                "$mount" >&2
             return 1
         fi
     done < /proc/self/mountinfo
-    find "$1" -printf '%P\t%y\t%s\t%T@\t%C@\t%l\0' | LC_ALL=C sort -z | sha256sum
+    find "$1" -printf '%P\t%y\t%s\t%T@\t%C@\t%l\0' | LC_ALL=C sort -z |
+        sha256sum
 )
 
 _7z_archive() (
-    local format level source_dir archive_name choice snapshot current_snapshot staging_dir archive
+    local format level source_dir archive_name choice snapshot \
+        current_snapshot staging_dir archive
     local -a options=()
     format=$1
     level=${2-9}
@@ -115,8 +123,10 @@ _7z_archive() (
         return 1
     fi
     source_dir=$(realpath -e -- "$source_dir") || return
-    if ! declare -F _is_protected_path >/dev/null || _is_protected_path "$source_dir"; then
-        printf 'Refusing to archive and offer deletion of %s.\n' "$source_dir" >&2
+    if ! declare -F _is_protected_path >/dev/null ||
+        _is_protected_path "$source_dir"; then
+        printf 'Refusing to archive and offer deletion of %s.\n' \
+            "$source_dir" >&2
         return 1
     fi
     if [[ -z $(find "$source_dir" -mindepth 1 -print -quit) ]]; then
@@ -130,14 +140,17 @@ _7z_archive() (
             return 1 ;;
     esac
     if [[ -e "$archive_name" || -L "$archive_name" ]]; then
-        printf 'Archive already exists; refusing to overwrite: %s\n' "$archive_name" >&2
+        printf 'Archive already exists; refusing to overwrite: %s\n' \
+            "$archive_name" >&2
         return 1
     fi
     snapshot=$(_7z_dir_snapshot "$source_dir") || return
-    staging_dir=$(mktemp -d -- "${archive_name%/*}/.7z-archive.XXXXXX") || return
+    staging_dir=$(mktemp -d -- "${archive_name%/*}/.7z-archive.XXXXXX") ||
+        return
     trap 'rm -r -- "$staging_dir"' EXIT
 
-    # Archive from inside the folder to include hidden files without a shell glob.
+    # Archive from inside the folder to include hidden files without a shell
+    # glob.
     builtin cd -- "$source_dir" || return
     archive="$staging_dir/archive.$format"
     if ! 7z a -snl "${options[@]}" "-mx$level" -- "$archive" .; then
@@ -150,22 +163,29 @@ _7z_archive() (
     fi
     current_snapshot=$(_7z_dir_snapshot "$source_dir") || return
     if [[ "$current_snapshot" != "$snapshot" ]]; then
-        printf 'Source changed during compression. Source directory retained.\n' >&2
+        printf \
+            'Source changed during compression. Source directory retained.\n' \
+            >&2
         return 1
     fi
-    # A hard link publishes on the same filesystem without replacing an existing file.
+    # A hard link publishes on the same filesystem without replacing an existing
+    # file.
     ln -T -- "$archive" "$archive_name" || return
     printf '\nArchive verified: %s\n' "$archive_name"
-    read -r -p "Delete $source_dir? [1] Yes [2] No (default): " choice || choice=2
+    read -r -p "Delete $source_dir? [1] Yes [2] No (default): " choice ||
+        choice=2
     case "$choice" in
         1)
-            if [[ -L $archive_name || ! $archive_name -ef $archive ]] || ! 7z t -- "$archive" >/dev/null; then
+            if [[ -L $archive_name || ! $archive_name -ef $archive ]] ||
+                ! 7z t -- "$archive" >/dev/null; then
                 printf 'Archive changed or missing. Source retained.\n' >&2
                 return 1
             fi
             current_snapshot=$(_7z_dir_snapshot "$source_dir") || return
             if [[ "$current_snapshot" != "$snapshot" ]]; then
-                printf 'Source changed after compression. Source directory retained.\n' >&2
+                printf \
+                    'Source changed after compression. Source directory retained.\n' \
+                    >&2
                 return 1
             fi
             builtin cd -- / || return
@@ -187,7 +207,8 @@ _7z_archive() (
 7z_9() { 7z_compress 9 "$@"; }
 
 # Usage: _7z_tarball FORMAT EXTENSION [SOURCE [DESTINATION_BASE]]
-# Streams SOURCE through 7-Zip's tar writer into SOURCE.tar.EXTENSION at maximum compression.
+# Streams SOURCE through 7-Zip's tar writer into SOURCE.tar.EXTENSION at maximum
+# compression.
 _7z_tarball() (
     local format extension source output source_real output_real staging
     format="$1"
@@ -214,7 +235,8 @@ _7z_tarball() (
     done
     output="${output:-$source}.tar.$extension"
     if [[ -e "$output" || -L "$output" ]]; then
-        printf 'Archive already exists; refusing to overwrite: %s\n' "$output" >&2
+        printf 'Archive already exists; refusing to overwrite: %s\n' \
+            "$output" >&2
         return 1
     fi
 
@@ -226,7 +248,9 @@ _7z_tarball() (
     fi
     staging=$(mktemp -d -- "${output_real%/*}/.tar-archive.XXXXXX") || return
     trap 'rm -r -- "$staging"' EXIT
-    if ! 7z a -snl -ttar -so -an -- "$source" | 7z a "-t$format" -mx9 -si -- "$staging/archive.$extension" > /dev/null; then
+    if ! 7z a -snl -ttar -so -an -- "$source" |
+        7z a "-t$format" -mx9 -si -- "$staging/archive.$extension" > /dev/null
+    then
         printf 'Compression failed: %s\n' "$source" >&2
         return 1
     fi

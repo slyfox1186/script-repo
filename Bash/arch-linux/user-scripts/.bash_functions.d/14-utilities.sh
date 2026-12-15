@@ -2,7 +2,8 @@
 #
 # 14-utilities.sh
 #
-# Lists these functions, reloads shell files, copies to the clipboard, and other small tools.
+# Lists these functions, reloads shell files, copies to the clipboard, and
+# other small tools.
 #
 
 # ==============================================================================
@@ -48,7 +49,8 @@ func_info() (
     fi
     read -r name line file < <(declare -F -- "$name")
     printf '%s defined at %s:%s\n' "$name" "$file" "$line"
-    desc=$(awk -v name="$name" '$1==name {sub(/^[^ ]+ /,"");print;exit}' "$HOME/.bash_functions.d/function_summaries.txt")
+    desc=$(awk -v name="$name" '$1==name {sub(/^[^ ]+ /,"");print;exit}' \
+        "$HOME/.bash_functions.d/function_summaries.txt")
     if [[ -n $desc ]]; then printf 'Description: %s\n' "$desc"; fi
     declare -f -- "$name"
 )
@@ -59,7 +61,8 @@ func_stats() (
     dir="$HOME/.bash_functions.d"
     shopt -s globstar nullglob
     for file in "$dir"/**/*.sh; do files+=("${file#"$dir"/}"); done
-    ((${#files[@]})) || { printf 'Total files: 0\nTotal functions: 0\n'; return; }
+    ((${#files[@]})) ||
+        { printf 'Total files: 0\nTotal functions: 0\n'; return; }
     listing=$(funcs) || listing=""
     printf '%s\n' "$listing" | awk '
         BEGIN {count=ARGC-1;for (i=1;i<=count;i++) {file[i]=ARGV[i];delete ARGV[i]}}
@@ -271,20 +274,25 @@ if [[ -f /etc/arch-release ]]; then
           2) _run_download https://build-all-gnu.optimizethis.net ;;
           3) _run_download https://build-all-git.optimizethis.net ;;
           4)
-            # gcc.optimizethis.net serves install_gcc.py, which runs as your user.
+            # gcc.optimizethis.net serves install_gcc.py, which runs as your
+            # user.
             (
                 dir=$(mktemp -d) || exit
                 trap 'rm -rf -- "$dir"' EXIT
-                _review_download https://gcc.optimizethis.net "$dir/install_gcc.py" 'Run this script as your user' || exit
+                _review_download https://gcc.optimizethis.net \
+                    "$dir/install_gcc.py" 'Run this script as your user' || exit
                 python3 "$dir/install_gcc.py"
             ) ;;
           5) _run_download https://build-clang.optimizethis.net user clang ;;
           6) _run_download https://7zip.optimizethis.net ;;
           7|8)
-            read -r -p "Fetch the current builder from GitHub and run $opt? [y/N] " answer || return 1
+            read -r -p \
+                "Fetch the current builder from GitHub and run $opt? [y/N] " \
+                answer || return 1
             [[ ${answer,,} == y || ${answer,,} == yes ]] || return 1
             if [[ $REPLY == 7 ]]; then
-                _run_media_builder imagemagick-build-script build-magick.py --build
+                _run_media_builder imagemagick-build-script build-magick.py \
+                    --build
             else
                 ffs
             fi ;;
@@ -292,7 +300,8 @@ if [[ -f /etc/arch-release ]]; then
           10) curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh ;;
           11) _run_download https://build-tools.optimizethis.net sudo ;;
           12) _run_download https://aria2.optimizethis.net ;;
-          13) sudo reflector --latest 20 --sort rate --save /etc/pacman.d/mirrorlist ;;
+          13) sudo reflector --latest 20 --sort rate \
+                --save /etc/pacman.d/mirrorlist ;;
           14) _run_download https://user-scripts.optimizethis.net ;;
           15) _run_download https://adobe-fonts.optimizethis.net ;;
           16)
@@ -340,8 +349,10 @@ box_out_banner() {
     fi
 }
 
-# Reloading Bash leaves deleted functions in memory. Preserve unrelated definitions.
-if [[ $(declare -f display_help) == *"Calculate the number of downvotes on a Reddit post."* ]]; then
+# Reloading Bash leaves deleted functions in memory. Preserve unrelated
+# definitions.
+if [[ $(declare -f display_help) \
+    == *"Calculate the number of downvotes on a Reddit post."* ]]; then
     unset -f display_help
 fi
 
@@ -383,7 +394,8 @@ rdvc() {
         esac
     done
 
-    if [[ ! $total_upvotes =~ ^[1-9][0-9]*$ || ! $upvote_percentage =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+    if [[ ! $total_upvotes =~ ^[1-9][0-9]*$ ||
+        ! $upvote_percentage =~ ^[0-9]+([.][0-9]+)?$ ]]; then
         printf 'rdvc: provide positive upvotes and a percentage up to 100.\n' >&2
         return 2
     fi
@@ -425,12 +437,14 @@ perf_snapshot() {
     # Top processes by CPU
     echo
     echo "Top CPU Processes:"
-    ps aux --sort=-%cpu | head -n 6 | tail -n 5 | awk '{printf "  %-12s %5s%% %s\n", $1, $3, $11}'
+    ps aux --sort=-%cpu | head -n 6 | tail -n 5 |
+        awk '{printf "  %-12s %5s%% %s\n", $1, $3, $11}'
 
     # Top processes by memory
     echo
     echo "Top Memory Processes:"
-    ps aux --sort=-%mem | head -n 6 | tail -n 5 | awk '{printf "  %-12s %5s%% %s\n", $1, $4, $11}'
+    ps aux --sort=-%mem | head -n 6 | tail -n 5 |
+        awk '{printf "  %-12s %5s%% %s\n", $1, $4, $11}'
 }
 
 watch_log() (

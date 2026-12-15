@@ -9,11 +9,12 @@
 # NAVIGATION
 # ==============================================================================
 
-# cd wrapper: every successful directory change is also recorded on the directory stack, so
-# `dirs -v` lists where you have been and `popd` returns to the previous folder. Options such
-# as -P, -L and -- reach the builtin unchanged.
-# Lists the new folder only when typed at the prompt, so functions that call cd, or
-# capture its output, get a plain directory change.
+# cd wrapper: every successful directory change is also recorded on the
+# directory stack, so `dirs -v` lists where you have been and `popd` returns to
+# the previous folder. Options such as -P, -L and -- reach the builtin
+# unchanged.
+# Lists the new folder only when typed at the prompt, so functions that call cd,
+# or capture its output, get a plain directory change.
 cd() {
     builtin cd "$@" || return
     builtin pushd -n "$OLDPWD" > /dev/null
@@ -160,7 +161,8 @@ ffind() {
     if (($# == 0)); then
         read -r -p "Enter the name to search for: " fname
         read -r -p "Enter a type of FILE (d|f|blank for any): " ftype
-        read -r -p "Enter the starting path (blank for current directory): " fpath
+        read -r -p "Enter the starting path (blank for current directory): " \
+            fpath
     fi
     if [[ -z "$fname" ]]; then
         echo "A name to search for is required."
@@ -238,7 +240,8 @@ ffind_enhanced() {
 
         if [[ -f "$result" ]]; then
             size=$(du -h "$result" 2>/dev/null | cut -f1)
-            modified=$(stat -c '%Y' "$result" 2>/dev/null | xargs -I {} date -d '@{}' '+%Y-%m-%d %H:%M')
+            modified=$(stat -c '%Y' "$result" 2>/dev/null |
+                xargs -I {} date -d '@{}' '+%Y-%m-%d %H:%M')
             echo "$result ($size, modified: $modified)"
         elif [[ -d "$result" ]]; then
             items=$(find "$result" -maxdepth 1 2>/dev/null | wc -l)
@@ -283,10 +286,12 @@ search_files() {
 
         if [[ "$show_content" == "y" ]]; then
             echo "   Preview:"
-            grep -n "$search_term" "$file" 2>/dev/null | head -n 3 | sed 's/^/   /'
+            grep -n "$search_term" "$file" 2>/dev/null | head -n 3 |
+                sed 's/^/   /'
             echo
         fi
-    done < <(find "$search_path" -name "$file_pattern" -type f -exec grep -l "$search_term" {} \; 2>/dev/null)
+    done < <(find "$search_path" -name "$file_pattern" -type f \
+        -exec grep -l "$search_term" {} \; 2>/dev/null)
 
     if [[ $results -eq 0 ]]; then
         echo "No files found containing '$search_term'"
@@ -394,7 +399,8 @@ count_chars() {
 
 # Get system space specs
 fs_info() {
-    local show_inode specific_dir threshold show_summary OPTIND opt OPTARG source size used avail pcent mount usage color inodes iused ifree
+    local show_inode specific_dir threshold show_summary OPTIND opt OPTARG \
+        source size used avail pcent mount usage color inodes iused ifree
     show_inode=0
     specific_dir=""
     threshold=80
@@ -434,7 +440,8 @@ fs_info() {
          else
              color="\033[0;32m"  # Green if below threshold
          fi
-         echo -e "$source\t$size\t$used\t$avail\t${color}${pcent}\033[0m\t$mount"
+         echo -e \
+             "$source\t$size\t$used\t$avail\t${color}${pcent}\033[0m\t$mount"
     done < <(df -h --output=source,size,used,avail,pcent,target | tail -n +2)
 
     if [[ "$show_inode" -eq 1 ]]; then
@@ -448,7 +455,8 @@ fs_info() {
                   color="\033[0;32m"
               fi
               echo -e "$source\t$inodes\t$iused\t$ifree\t${color}${pcent}\033[0m\t$mount"
-         done < <(df -ih --output=source,inodes,iused,ifree,pcent,target | tail -n +2)
+         done < <(df -ih --output=source,inodes,iused,ifree,pcent,target |
+             tail -n +2)
     fi
 
     if [[ "$show_summary" -eq 1 ]]; then
@@ -462,7 +470,8 @@ fs_info() {
 # COPY AND MOVE
 # ==============================================================================
 
-# Copy or move a file or folder into ~/tmp, keeping its name, ownership and permissions.
+# Copy or move a file or folder into ~/tmp, keeping its name, ownership and
+# permissions.
 cpf() {
     (($# > 0)) || { printf 'Usage: cpf PATH...\n' >&2; return 1; }
     mkdir -p -- "$HOME/tmp" && cp -a -- "$@" "$HOME/tmp/" || return
@@ -579,12 +588,14 @@ EOF
 # DELETE
 # ==============================================================================
 
-# Succeeds when PATH is /, $HOME, an ancestor of $HOME, or a top-level system directory.
+# Succeeds when PATH is /, $HOME, an ancestor of $HOME, or a top-level system
+# directory.
 _is_protected_path() {
     local path
     path=$(realpath -m -- "$1") || return 0
     case "$path" in
-        /|/bin|/boot|/dev|/etc|/home|/lib|/lib32|/lib64|/media|/mnt|/opt|/proc|/root|/run|/sbin|/snap|/srv|/sys|/tmp|/usr|/usr/*|/var)
+        /|/bin|/boot|/dev|/etc|/home|/lib|/lib32|/lib64|/media|/mnt|/opt| \
+            /proc|/root|/run|/sbin|/snap|/srv|/sys|/tmp|/usr|/usr/*|/var)
             return 0 ;;
     esac
     [[ "$HOME/" == "$path/"* ]]
@@ -649,17 +660,20 @@ rmd() {
 # OWNERSHIP AND PERMISSIONS
 # ==============================================================================
 
-# Take ownership of the current directory tree. Directories and files that are already
-# executable stay traversable or runnable; plain files do not become executable.
+# Take ownership of the current directory tree. Directories and files that are
+# already executable stay traversable or runnable; plain files do not become
+# executable.
 toa() {
     local answer
     if _is_protected_path "$PWD"; then
         printf 'Refusing to change ownership of %s.\n' "$PWD" >&2
         return 1
     fi
-    read -r -p "Take ownership of everything under $PWD? [y/N] " answer || return 1
+    read -r -p "Take ownership of everything under $PWD? [y/N] " answer ||
+        return 1
     [[ $answer == [yY] || $answer == [yY][eE][sS] ]] || return 1
-    sudo chown -R -- "$USER:$USER" "$PWD" && sudo chmod -R u+rwX -- "$PWD" || return
+    sudo chown -R -- "$USER:$USER" "$PWD" &&
+        sudo chmod -R u+rwX -- "$PWD" || return
     clear; ls -1AvhF --color --group-directories-first
 }
 
@@ -672,7 +686,8 @@ town() {
             echo "File does not exist: $file"
             return 1
         fi
-        if [[ -L $file ]] || _is_protected_path "$file" || ! sudo chown -- "$USER:$USER" "$file"; then
+        if [[ -L $file ]] || _is_protected_path "$file" ||
+            ! sudo chown -- "$USER:$USER" "$file"; then
             echo "Cannot take ownership of: $file"
             return 1
         fi
@@ -682,9 +697,10 @@ town() {
     ls -1AvhF --color --group-directories-first
 }
 
-# Defaults come from the umask, as if the item had just been created. Scripts and programs
-# keep execute so they still run. Only items you own are changed, because a system file's
-# correct mode (such as 600 on a secret) cannot be inferred from the umask.
+# Defaults come from the umask, as if the item had just been created. Scripts
+# and programs keep execute so they still run. Only items you own are changed,
+# because a system file's correct mode (such as 600 on a secret) cannot be
+# inferred from the umask.
 resetperms() {
     local recursive dry_run arg target item mask file_mode exec_mode dir_mode
     local want current magic b status changed same skipped
@@ -712,7 +728,8 @@ resetperms() {
         printf '%sOPTIONS%s\n' "$b" "$n"
         printf '  %s-r%s, %s--recursive%s   Also reset everything inside each folder\n' "$c" "$n" "$c" "$n"
         printf '  %s-n%s, %s--dry-run%s     Show what would change without changing it\n' "$c" "$n" "$c" "$n"
-        printf '  %s-h%s, %s--help%s        Show this help\n\n' "$c" "$n" "$c" "$n"
+        printf '  %s-h%s, %s--help%s        Show this help\n\n' \
+            "$c" "$n" "$c" "$n"
         printf '%sDEFAULTS%s (umask %s)\n' "$b" "$n" "$(umask)"
         printf '  Files                    %03o\n' "$(( 0666 & ~8#$(umask) ))"
         printf '  Scripts (#!) and ELF     %03o\n' "$(( 0777 & ~8#$(umask) ))"
@@ -743,7 +760,8 @@ resetperms() {
             want=$dir_mode
         else
             want=$file_mode
-            # Only regular files are read: opening a FIFO or device would block forever.
+            # Only regular files are read: opening a FIFO or device would block
+            # forever.
             if [[ -f $item ]]; then
                 magic=''
                 LC_ALL=C IFS= read -r -n 4 -d '' magic < "$item" 2>/dev/null
@@ -777,7 +795,9 @@ resetperms() {
                 return 2 ;;
             --) shift; targets+=("$@"); break ;;
             -?*)
-                printf 'resetperms: unknown option %s (see resetperms --help)\n' "$arg" >&2
+                printf \
+                    'resetperms: unknown option %s (see resetperms --help)\n' \
+                    "$arg" >&2
                 return 2 ;;
             *) targets+=("$arg") ;;
         esac
@@ -815,7 +835,8 @@ resetperms() {
 
     b='Would change'
     (( dry_run == 1 )) || b='Changed'
-    printf '%s %d, already default %d, skipped %d\n' "$b" "$changed" "$same" "$skipped"
+    printf '%s %d, already default %d, skipped %d\n' \
+        "$b" "$changed" "$same" "$skipped"
     unset -f _resetperms_help _resetperms_one
     return "$status"
 }
@@ -825,8 +846,9 @@ resetperms() {
 # RSYNC
 # ==============================================================================
 
-# rsync -R copies the path after "/./", so inserting it before the last component recreates
-# only the source folder itself inside the destination, not its full absolute path.
+# rsync -R copies the path after "/./", so inserting it before the last
+# component recreates only the source folder itself inside the destination, not
+# its full absolute path.
 _rsync_relative_source() {
     local source
     source=$(realpath -e -- "$1") || return
@@ -844,7 +866,8 @@ rsr() {
     modified_source=$(_rsync_relative_source "$source") || return
     echo
 
-    rsync -aR --acls --mkpath --info=progress2 -- "$modified_source" "$destination"
+    rsync -aR --acls --mkpath --info=progress2 -- \
+        "$modified_source" "$destination"
 }
 
 rsrd() {
@@ -865,7 +888,8 @@ rsrd() {
     [[ $answer == [yY] || $answer == [yY][eE][sS] ]] || return 1
     echo
 
-    rsync -aR --acls --mkpath --info=progress2 --remove-source-files -- "$modified_source" "$destination" || return
+    rsync -aR --acls --mkpath --info=progress2 --remove-source-files -- \
+        "$modified_source" "$destination" || return
     # --remove-source-files leaves the emptied folder tree behind.
     find "$source" -depth -type d -empty -delete
 }
@@ -901,7 +925,8 @@ quick_backup() {
     echo "Destination: $backup_dir/$backup_name.tar.gz"
     echo
 
-    if tar -czf "$backup_dir/$backup_name.tar.gz" -C "$(dirname "$source_path")" "$(basename "$source_path")"; then
+    if tar -czf "$backup_dir/$backup_name.tar.gz" \
+        -C "$(dirname "$source_path")" "$(basename "$source_path")"; then
         backup_size=$(du -h "$backup_dir/$backup_name.tar.gz" | cut -f1)
         echo "Backup created successfully!"
         echo "Size: $backup_size"
@@ -930,6 +955,7 @@ list_backups() {
         return 0
     fi
 
-    find "$backup_dir" -mindepth 1 -maxdepth 1 ! -name '.*' -printf '%T@ %s %TY-%Tm-%Td %TH:%TM %f\0' |
+    find "$backup_dir" -mindepth 1 -maxdepth 1 ! -name '.*' \
+        -printf '%T@ %s %TY-%Tm-%Td %TH:%TM %f\0' |
         sort -zrn | cut -z -d ' ' -f2- | numfmt -z --to=iec | tr '\0' '\n'
 }

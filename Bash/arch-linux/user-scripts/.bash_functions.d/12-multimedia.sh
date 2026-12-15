@@ -57,13 +57,17 @@ _run_media_builder() {
     fi
 
     if [[ -e "$repo_dir" ]]; then
-        if [[ ! -d "$repo_dir/.git" ]] || [[ $(git -C "$repo_dir" remote get-url origin) != "$repo_url" ]]; then
-            printf 'Refusing to replace an unrelated directory: %s\n' "$repo_dir" >&2
+        if [[ ! -d "$repo_dir/.git" ]] ||
+            [[ $(git -C "$repo_dir" remote get-url origin) \
+                != "$repo_url" ]]; then
+            printf 'Refusing to replace an unrelated directory: %s\n' \
+                "$repo_dir" >&2
             return 1
         fi
         repo_status=$(git -C "$repo_dir" status --porcelain) || return
         if [[ -n "$repo_status" ]]; then
-            printf 'Local changes exist in %s; leaving them untouched.\n' "$repo_dir" >&2
+            printf 'Local changes exist in %s; leaving them untouched.\n' \
+                "$repo_dir" >&2
             return 1
         fi
         git "${git_ua[@]}" -C "$repo_dir" pull --ff-only || return
@@ -104,12 +108,17 @@ mi() {
 }
 
 ffp() {
-    find "$PWD" -type f -iname '*.jpg' -exec sh -c 'for image do identify -format "%wx%h" "$image"; printf " %s\n" "$image"; done' sh {} + > 00-pic-sizes.txt
+    find "$PWD" -type f -iname '*.jpg' -exec sh -c \
+        'for image do identify -format "%wx%h" "$image"; printf " %s\n" "$image"; done' \
+        sh {} + > 00-pic-sizes.txt
 }
 
-# Prints WIDTHxHEIGHT and the full path of every JPG below the current folder, narrowest first.
+# Prints WIDTHxHEIGHT and the full path of every JPG below the current folder,
+# narrowest first.
 jpgs() {
-    find "$PWD" -type f -iname '*.jpg' -exec identify -format '%w\t%wx%h\t%d/%f\n' {} + | sort -t $'\t' -k1,1n | cut -f2-
+    find "$PWD" -type f -iname '*.jpg' \
+        -exec identify -format '%w\t%wx%h\t%d/%f\n' {} + |
+        sort -t $'\t' -k1,1n | cut -f2-
 }
 
 
@@ -124,6 +133,7 @@ magick50() (
     shopt -s nullglob
     for pic in *.jpg; do
         [[ "$pic" == *-50.jpg ]] && continue
-        magick "$pic" -colorspace sRGB -filter LanczosRadius -distort Resize 50% -colorspace sRGB "${pic%.jpg}-50.jpg" || return
+        magick "$pic" -colorspace sRGB -filter LanczosRadius \
+            -distort Resize 50% -colorspace sRGB "${pic%.jpg}-50.jpg" || return
     done
 )

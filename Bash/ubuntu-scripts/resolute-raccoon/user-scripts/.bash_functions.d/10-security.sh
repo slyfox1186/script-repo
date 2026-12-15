@@ -9,8 +9,8 @@
 # SSH KEYS
 # ==============================================================================
 
-# Create a new SSH key pair in ~/.ssh. ssh-keygen asks for the passphrase itself, so it is
-# never echoed to the screen or visible in the process list.
+# Create a new SSH key pair in ~/.ssh. ssh-keygen asks for the passphrase
+# itself, so it is never echoed to the screen or visible in the process list.
 new_key() {
     local bits comment key_path name type
     local -a keygen_args=()
@@ -38,7 +38,8 @@ new_key() {
 
     read -r -p "Comment (default: $USER@$HOSTNAME): " comment || return 1
     comment=${comment:-$USER@$HOSTNAME}
-    read -r -p "Key file name inside ~/.ssh (default: id_$type): " name || return 1
+    read -r -p "Key file name inside ~/.ssh (default: id_$type): " name ||
+        return 1
     name=${name:-id_$type}
     if [[ ! "$name" =~ ^[A-Za-z0-9._-]+$ ]]; then
         printf 'The key name may contain only letters, digits, ".", "_" and "-": %s\n' "$name" >&2
@@ -46,7 +47,8 @@ new_key() {
     fi
     key_path="$HOME/.ssh/$name"
     if [[ -e "$key_path" || -e "$key_path.pub" ]]; then
-        printf 'A key named %s already exists; choose another name.\n' "$key_path" >&2
+        printf 'A key named %s already exists; choose another name.\n' \
+            "$key_path" >&2
         return 1
     fi
 
@@ -57,8 +59,9 @@ new_key() {
 }
 
 # Usage: keytopub [PRIVATE_KEY [PUBLIC_KEY]]
-# Writes the public half of PRIVATE_KEY to PUBLIC_KEY (default: PRIVATE_KEY.pub), then offers to
-# add it to ~/.ssh/authorized_keys. Existing authorized keys are always kept.
+# Writes the public half of PRIVATE_KEY to PUBLIC_KEY (default:
+# PRIVATE_KEY.pub), then offers to add it to ~/.ssh/authorized_keys. Existing
+# authorized keys are always kept.
 keytopub() {
     local answer authorized okey opub pub_line
     authorized="$HOME/.ssh/authorized_keys"
@@ -79,7 +82,9 @@ keytopub() {
     # ssh-keygen refuses to read a private key that other users can access.
     chmod 600 -- "$okey" || return
     pub_line=$(ssh-keygen -y -f "$okey") || return
-    if [[ -f "$opub" ]] && [[ $(cut -d' ' -f1,2 < "$opub") != "$(cut -d' ' -f1,2 <<< "$pub_line")" ]]; then
+    if [[ -f "$opub" ]] &&
+        [[ $(cut -d' ' -f1,2 < "$opub") \
+            != "$(cut -d' ' -f1,2 <<< "$pub_line")" ]]; then
         printf '%s holds a different key; leaving it unchanged.\n' "$opub" >&2
         return 1
     fi
@@ -88,21 +93,26 @@ keytopub() {
         printf 'Wrote %s\n' "$opub"
     fi
 
-    read -r -p "Allow this key to log in to $USER on this machine? [y/N] " answer || return 1
+    read -r -p \
+        "Allow this key to log in to $USER on this machine? [y/N] " answer ||
+        return 1
     [[ $answer == [yY] || $answer == [yY][eE][sS] ]] || return 0
     command install -d -m 700 -- "$HOME/.ssh" || return
-    if [[ -f "$authorized" ]] && grep -qF -- "$(cut -d' ' -f1,2 <<< "$pub_line")" "$authorized"; then
+    if [[ -f "$authorized" ]] &&
+        grep -qF -- "$(cut -d' ' -f1,2 <<< "$pub_line")" "$authorized"; then
         printf 'The key is already in %s\n' "$authorized"
         return 0
     fi
     if [[ -s "$authorized" && -n $(tail -c 1 -- "$authorized") ]]; then
         printf '\n' >> "$authorized" || return
     fi
-    printf '%s\n' "$pub_line" >> "$authorized" && chmod 600 -- "$authorized" || return
+    printf '%s\n' "$pub_line" >> "$authorized" &&
+        chmod 600 -- "$authorized" || return
     printf 'Added the key to %s\n' "$authorized"
 }
 
-# Public keys stay readable; every other file in ~/.ssh and ~/.gnupg becomes private to you.
+# Public keys stay readable; every other file in ~/.ssh and ~/.gnupg becomes
+# private to you.
 fix_up() {
     local file status
     status=0
@@ -129,7 +139,8 @@ fix_up() {
 # FIREWALL
 # ==============================================================================
 
-# Show whether ufw is running and what it has blocked today. Uses the loader's shared colors.
+# Show whether ufw is running and what it has blocked today. Uses the loader's
+# shared colors.
 fwa() (
     local bold log count fw_ok
     bold='\033[1m'
@@ -147,9 +158,11 @@ fwa() (
         echo -e "  Firewall:  ${RED}OFF${NC}   turn it on with: sudo systemctl enable --now ufw"
     fi
 
-    # journalctl -g also returns failure for no matches. Filter a successful read instead.
+    # journalctl -g also returns failure for no matches. Filter a successful
+    # read instead.
     # -q hides journald's warnings about old corrupted journal files.
-    if ! log=$(set -o pipefail; journalctl -k --since today -o short-iso --no-pager -q |
+    if ! log=$(set -o pipefail; journalctl -k --since today \
+            -o short-iso --no-pager -q |
             awk '/UFW BLOCK/'); then
         printf 'Cannot read the kernel journal. Block count unknown.\n' >&2
         return 1

@@ -13,7 +13,8 @@ gedit() {
     command gedit "$@" &>/dev/null
 }
 
-# Edit root-owned files through sudoedit so the editor itself never runs as root.
+# Edit root-owned files through sudoedit so the editor itself never runs as
+# root.
 geds() {
     SUDO_EDITOR='gedit -w' sudoedit -- "$@"
 }
@@ -124,7 +125,8 @@ else
         local pkg
         local -a missing=()
         for pkg in gtk-update-icon-cache hicolor-icon-theme; do
-            [[ $(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null) == "install ok installed" ]] || missing+=("$pkg")
+            [[ $(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null) \
+                == "install ok installed" ]] || missing+=("$pkg")
         done
         if ((${#missing[@]})); then
             sudo apt -y install "${missing[@]}" || return

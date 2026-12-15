@@ -2,7 +2,8 @@
 #
 # 06-system-admin.sh
 #
-# Reports system information, maintains the system, and manages systemd services and Docker.
+# Reports system information, maintains the system, and manages systemd services
+# and Docker.
 #
 
 # ==============================================================================
@@ -10,7 +11,8 @@
 # ==============================================================================
 
 this_pc() {
-    # A subshell keeps os-release variables such as NAME and ID out of the calling shell.
+    # A subshell keeps os-release variables such as NAME and ID out of the
+    # calling shell.
     (
         # shellcheck source=/etc/os-release
         source /etc/os-release
@@ -37,7 +39,8 @@ sys_info() {
     echo
 
     echo "HARDWARE:"
-    cpu_model=$(grep "model name" /proc/cpuinfo | head -n 1 | cut -d: -f2 | xargs)
+    cpu_model=$(grep "model name" /proc/cpuinfo | head -n 1 | cut -d: -f2 |
+        xargs)
     cpu_cores=$(nproc)
     total_mem=$(free -h | awk 'NR==2{print $2}')
     echo "  CPU: $cpu_model ($cpu_cores cores)"
@@ -100,26 +103,32 @@ sys_monitor() {
         echo
 
         echo "TOP PROCESSES (CPU):"
-        ps aux --sort=-%cpu | head -n 6 | tail -n 5 | awk '{printf "  %-12s %5s%% %s\n", $1, $3, $11}'
+        ps aux --sort=-%cpu | head -n 6 | tail -n 5 |
+            awk '{printf "  %-12s %5s%% %s\n", $1, $3, $11}'
         echo
 
         echo "NETWORK CONNECTIONS:"
-        ss -tunH state established 2>/dev/null | wc -l | awk '{printf "  Active connections: %s\n", $1}'
+        ss -tunH state established 2>/dev/null | wc -l |
+            awk '{printf "  Active connections: %s\n", $1}'
 
         sleep "$refresh_rate" || return
     done
 }
 
-# Live temperature dashboard. The body is a subshell so its traps, helpers and terminal
-# state never reach the calling shell.
+# Live temperature dashboard. The body is a subshell so its traps, helpers and
+# terminal state never reach the calling shell.
 wtemp() (
-    local interval live key frame now hwmon chip input value label model block path line
-    local cpu gpu board board_other drives seen dimm index name fan power load whole tenth extra
+    local interval live key frame now hwmon chip input value label model block \
+        path line
+    local cpu gpu board board_other drives seen dimm index name fan power load \
+        whole tenth extra
     local bold dim red yellow green cyan reset eol rule cell
     local cpu_whole cpu_id threads shared core group speed tty_state
-    local logfile log_interval interval_us log_us micro stamp next_draw next_log pause
+    local logfile log_interval interval_us log_us micro stamp next_draw \
+        next_log pause
     local body entry day code fault banner logged
-    local -a filled=() hollow=() cpu_core=() core_group=() group_first=() group_span=()
+    local -a filled=() hollow=() cpu_core=() core_group=() group_first=() \
+        group_span=()
     local -a core_khz=() speeds=() placed=()
     local -A peak=() core_of=() group_of=()
 
@@ -134,8 +143,8 @@ wtemp() (
         fi
     fi
 
-    # micros SECONDS leaves that many microseconds in $micro, and fails unless SECONDS is
-    # a whole or decimal number above zero.
+    # micros SECONDS leaves that many microseconds in $micro, and fails unless
+    # SECONDS is a whole or decimal number above zero.
     micros() {
         local whole part
         [[ $1 =~ ^([0-9]+\.?[0-9]*|\.[0-9]+)$ ]] || return 1
@@ -148,8 +157,9 @@ wtemp() (
         (( micro > 0 ))
     }
 
-    # logfile and log_interval stay unset until their option is given, so -l with no path,
-    # which means the default file, is told apart from no -l at all.
+    # logfile and log_interval stay unset until their option is given, so -l
+    # with no path, which means the default file, is told apart from no -l at
+    # all.
     interval=2
     while (( $# )); do
         case $1 in
@@ -260,7 +270,8 @@ HELP
             --log-interval=*)
                 log_interval=${1#*=} ;;
             *)
-                printf 'wtemp: unknown argument: %s. Try wtemp --help\n' "$1" >&2
+                printf 'wtemp: unknown argument: %s. Try wtemp --help\n' \
+                    "$1" >&2
                 return 2 ;;
         esac
         shift
@@ -282,7 +293,8 @@ HELP
         fi
         log_us=$micro
         if [[ -z $logfile ]]; then
-            printf 'wtemp: --log-interval needs --logfile. Try wtemp --help\n' >&2
+            printf \
+                'wtemp: --log-interval needs --logfile. Try wtemp --help\n' >&2
             return 2
         fi
     else
@@ -298,8 +310,8 @@ HELP
         fi
     fi
 
-    # Built by appending so the bars stay correct in a non-UTF-8 locale, where slicing a
-    # string of block characters would cut them mid-character.
+    # Built by appending so the bars stay correct in a non-UTF-8 locale, where
+    # slicing a string of block characters would cut them mid-character.
     filled[0]='' hollow[0]='' rule=''
     for (( cell = 1; cell <= 16; cell++ )); do
         filled[cell]=${filled[cell - 1]}█
@@ -338,16 +350,19 @@ HELP
         fi
         printf -v line '   %-36.36s %s%3d.%d°C%s  %s%s%s%s%s  %speak %3d.%d%s%s\n' \
             "$label" "$tone" "$degrees" "$(( milli % 1000 / 100 ))" "$reset" \
-            "$tone" "${filled[cells]}" "$reset$dim" "${hollow[16 - cells]}" "$reset" \
-            "$dim" "$(( top / 1000 ))" "$(( top % 1000 / 100 ))" "$reset" "$eol"
+            "$tone" "${filled[cells]}" "$reset$dim" "${hollow[16 - cells]}" \
+            "$reset" "$dim" "$(( top / 1000 ))" "$(( top % 1000 / 100 ))" \
+            "$reset" "$eol"
     }
 
-    # The threads of a core share one clock, and on a Ryzen each L3 cache group is a chiplet
-    # with a single Tccd sensor, so CPUs are mapped to cores and cores to groups once here.
+    # The threads of a core share one clock, and on a Ryzen each L3 cache group
+    # is a chiplet with a single Tccd sensor, so CPUs are mapped to cores and
+    # cores to groups once here.
     for (( cpu_id = 0; ; cpu_id++ )); do
         path=/sys/devices/system/cpu/cpu$cpu_id
         [[ -d $path ]] || break
-        { read -r threads < "$path/topology/thread_siblings_list"; } 2>/dev/null || continue
+        { read -r threads < "$path/topology/thread_siblings_list"; } \
+            2>/dev/null || continue
         shared=all
         { read -r shared < "$path/cache/index3/shared_cpu_list"; } 2>/dev/null
         if [[ -z ${core_of[$threads]:-} ]]; then
@@ -365,7 +380,8 @@ HELP
         cpu_core[cpu_id]=${core_of[$threads]}
     done
 
-    # A failed log write is reported from here, after the dashboard screen has been left.
+    # A failed log write is reported from here, after the dashboard screen has
+    # been left.
     fault='' tty_state=''
     trap '
         if (( live )); then printf "\e[?25h\e[?1049l"; fi
@@ -373,8 +389,9 @@ HELP
         if [[ -n $fault ]]; then printf "wtemp: %s\n" "$fault" >&2; fi
     ' EXIT
     if (( live )); then
-        # Ctrl+C ends the key read below before it can turn echo and line editing back on,
-        # so the EXIT trap puts back the terminal settings saved here.
+        # Ctrl+C ends the key read below before it can turn echo and line
+        # editing back on, so the EXIT trap puts back the terminal settings
+        # saved here.
         tty_state=$(stty -g 2>/dev/null)
         trap 'exit 130' INT TERM
         printf '\e[?1049h\e[?25l'
@@ -382,9 +399,11 @@ HELP
     next_draw=0 next_log=0
 
     while true; do
-        cpu='' cpu_whole='' gpu='' board='' board_other='' drives='' seen=' ' dimm=0
+        cpu='' cpu_whole='' gpu='' board='' board_other='' drives='' \
+            seen=' ' dimm=0
 
-        # An idle thread reports a stale speed, so a core shows the faster of its threads.
+        # An idle thread reports a stale speed, so a core shows the faster of
+        # its threads.
         core_khz=() speeds=() placed=()
         for cpu_id in "${!cpu_core[@]}"; do
             path=/sys/devices/system/cpu/cpu$cpu_id/cpufreq/scaling_cur_freq
@@ -397,7 +416,8 @@ HELP
         done
         for core in "${!core_khz[@]}"; do
             group=${core_group[core]}
-            printf -v speed 'core %2d  %4d MHz' "$core" "$(( core_khz[core] / 1000 ))"
+            printf -v speed 'core %2d  %4d MHz' "$core" \
+                "$(( core_khz[core] / 1000 ))"
             if (( ${placed[group]:-0} % 3 == 0 )); then
                 speeds[group]+=${speeds[group]:+$eol$'\n'}"     $speed"
             else
@@ -417,21 +437,24 @@ HELP
                     tenth=${tenth:0:1}
                 fi
                 name=${name# }
-                row "nvidia$index" "${name#NVIDIA }" "$(( 10#$whole * 1000 + tenth * 100 ))" 70 84
+                row "nvidia$index" "${name#NVIDIA }" \
+                    "$(( 10#$whole * 1000 + tenth * 100 ))" 70 84
                 gpu+=$line
                 extra=''
                 [[ ${fan# } =~ ^[0-9.]+$ ]] && extra+="fan ${fan# }%   "
                 [[ ${power# } =~ ^[0-9.]+$ ]] && extra+="${power# } W   "
                 [[ ${load# } =~ ^[0-9.]+$ ]] && extra+="${load# }% load"
                 if [[ -n $extra ]]; then
-                    printf -v line '     %s%s%s%s\n' "$dim" "$extra" "$reset" "$eol"
+                    printf -v line '     %s%s%s%s\n' \
+                        "$dim" "$extra" "$reset" "$eol"
                     gpu+=$line
                 fi
             done < <(nvidia-smi --format=csv,noheader,nounits \
                 --query-gpu=index,name,temperature.gpu,fan.speed,power.draw,utilization.gpu 2>/dev/null)
         fi
 
-        # hwmon numbers change between boots, so every chip is identified by its driver name.
+        # hwmon numbers change between boots, so every chip is identified by its
+        # driver name.
         for hwmon in /sys/class/hwmon/hwmon*; do
             { read -r chip < "$hwmon/name"; } 2>/dev/null || continue
             for input in "$hwmon"/temp*_input; do
@@ -463,7 +486,8 @@ HELP
                         [[ $input == */temp1_input ]] || continue
                         model='' block=''
                         { read -r model < "$hwmon/device/model"; } 2>/dev/null
-                        for path in "$hwmon"/device/nvme*n* "$hwmon"/device/block/*; do
+                        for path in "$hwmon"/device/nvme*n* \
+                            "$hwmon"/device/block/*; do
                             if [[ -e $path ]]; then
                                 block=${path##*/}
                                 break
@@ -511,7 +535,8 @@ HELP
             [[ $seen == *" $block "* ]] && continue
             model=''
             { read -r model < "$path/device/model"; } 2>/dev/null
-            printf -v line '   %-36.36s %s%9s%s%s\n' "$block $model" "$dim" 'no sensor' "$reset" "$eol"
+            printf -v line '   %-36.36s %s%9s%s%s\n' "$block $model" \
+                "$dim" 'no sensor' "$reset" "$eol"
             drives+=$line
         done
         if [[ ! -d /sys/module/drivetemp ]]; then
@@ -528,7 +553,8 @@ HELP
                 DRIVES) line=$drives ;;
             esac
             if [[ -z $line ]]; then
-                printf -v line '   %sno sensor found%s%s\n' "$dim" "$reset" "$eol"
+                printf -v line '   %sno sensor found%s%s\n' \
+                    "$dim" "$reset" "$eol"
             fi
             body+="$eol"$'\n'" $bold$name$reset$eol"$'\n'"$line"
         done
@@ -538,20 +564,23 @@ HELP
         if [[ -n $logfile ]] && (( stamp >= next_log )); then
             printf -v day '%(%Y-%m-%d %H:%M:%S)T' -1
             entry=$body
-            for code in "$bold" "$dim" "$red" "$yellow" "$green" "$cyan" "$reset" "$eol"; do
+            for code in "$bold" "$dim" "$red" "$yellow" "$green" "$cyan" \
+                "$reset" "$eol"; do
                 if [[ -n $code ]]; then
                     entry=${entry//"$code"/}
                 fi
             done
-            # Three more spaces put every line at least four deep, which Markdown reads as a
-            # code block, so the columns stay lined up there as well as in a terminal.
+            # Three more spaces put every line at least four deep, which
+            # Markdown reads as a code block, so the columns stay lined up there
+            # as well as in a terminal.
             entry=${entry#$'\n'}
             entry="   ${entry//$'\n'/$'\n'   }"
             entry=${entry//$'\n'   $'\n'/$'\n\n'}
             entry=${entry%   }
             logged=$(( logged + 1 ))
             printf -v entry '%s\n  %-19s    %-14s%41s\n%s\n\n%s\n\n' \
-                "$banner" "$day" "entry $logged" "${HOSTNAME:-}" "$banner" "$entry"
+                "$banner" "$day" "entry $logged" "${HOSTNAME:-}" "$banner" \
+                "$entry"
             if ! { printf '%s' "$entry" >> "$logfile"; } 2>/dev/null; then
                 fault="cannot write to the log file $logfile"
                 exit 1
@@ -564,7 +593,8 @@ HELP
 
         printf -v now '%(%H:%M:%S)T' -1
         printf -v frame ' %s%-38s%s %s%37s%s%s\n %s%s%s%s\n%s' \
-            "$bold$cyan" "TEMPERATURES  ${HOSTNAME:-}" "$reset" "$dim" "$now   every ${interval}s" "$reset" "$eol" \
+            "$bold$cyan" "TEMPERATURES  ${HOSTNAME:-}" "$reset" "$dim" \
+            "$now   every ${interval}s" "$reset" "$eol" \
             "$dim" "$rule" "$reset" "$eol" "$body"
         if (( ! live )); then
             printf '%s' "$frame"
@@ -592,14 +622,15 @@ HELP
         if (( pause < 10000 )); then
             pause=10000
         fi
-        printf -v pause '%d.%06d' "$(( pause / 1000000 ))" "$(( pause % 1000000 ))"
+        printf -v pause '%d.%06d' "$(( pause / 1000000 ))" \
+            "$(( pause % 1000000 ))"
 
         if [[ -t 0 ]]; then
             key=''
             IFS= read -rsn1 -t "$pause" key
             if [[ $key == $'\e' ]]; then
-                # Arrow keys and the scroll wheel send Esc with more bytes behind it, and
-                # only an Esc on its own may quit.
+                # Arrow keys and the scroll wheel send Esc with more bytes
+                # behind it, and only an Esc on its own may quit.
                 extra=''
                 IFS= read -rsn64 -t 0.05 extra
                 if [[ -n $extra ]]; then
@@ -649,7 +680,8 @@ wcache() {
         printf 'Not a block device: /dev/%s\n' "$choice" >&2
         return 1
     fi
-    read -r -p "Disable write caching on /dev/$choice? [y/N] " answer || return 1
+    read -r -p "Disable write caching on /dev/$choice? [y/N] " answer ||
+        return 1
     [[ $answer == [yY] || $answer == [yY][eE][sS] ]] || return 1
     sudo hdparm -W 0 "/dev/$choice"
 }
@@ -694,12 +726,22 @@ sys_cleanup() {
     printf 'Review orphan removal and package cache cleanup, vacuum journals older than 7 days,\nand clear your thumbnail, Chrome and Firefox caches.\n'
     read -r -p 'Continue? [y/N] ' answer || return 1
     [[ ${answer,,} == y || ${answer,,} == yes ]] || return 1
-    _clean_packages || { printf 'Package cleanup stopped. Journals and caches were left alone.\n' >&2; return 1; }
+    _clean_packages || {
+        printf \
+            'Package cleanup stopped. Journals and caches were left alone.\n' \
+            >&2
+        return 1
+    }
     sudo journalctl --vacuum-time=7d || return
-    for cache in "${HOME:?}"/.cache/thumbnails "$HOME"/.cache/google-chrome/Default/Cache "$HOME"/.cache/mozilla/firefox/*/cache2; do
+    for cache in "${HOME:?}"/.cache/thumbnails \
+        "$HOME"/.cache/google-chrome/Default/Cache \
+        "$HOME"/.cache/mozilla/firefox/*/cache2; do
         [[ -d $cache ]] || continue
         resolved=$(realpath -e -- "$cache") || return
-        [[ $resolved == "$cache" ]] || { printf 'Refusing redirected cache: %s\n' "$cache" >&2; return 1; }
+        [[ $resolved == "$cache" ]] || {
+            printf 'Refusing redirected cache: %s\n' "$cache" >&2
+            return 1
+        }
         rm -rf -- "${cache:?}"/* || return
     done
     df -h / | awk 'NR==2{print "Available on /: " $4}'
@@ -711,14 +753,21 @@ analyze_logs() (
     local -a reader=()
     log_file=${1-}
     lines=${2-100}
-    [[ $lines =~ ^[1-9][0-9]*$ ]] || { printf 'Expected a positive line count.\n' >&2; return 2; }
+    [[ $lines =~ ^[1-9][0-9]*$ ]] || {
+        printf 'Expected a positive line count.\n' >&2
+        return 2
+    }
     if [[ -n $log_file ]]; then
-        [[ -f $log_file && -r $log_file ]] || { printf 'Cannot read %s\n' "$log_file" >&2; return 1; }
+        [[ -f $log_file && -r $log_file ]] || {
+            printf 'Cannot read %s\n' "$log_file" >&2
+            return 1
+        }
         reader=(tail -n "$lines" -- "$log_file")
     else
         reader=(journalctl -q --no-pager -n "$lines")
     fi
-    printf 'Log analysis of %s (last %s lines)\n' "${log_file:-system journal}" "$lines"
+    printf 'Log analysis of %s (last %s lines)\n' \
+        "${log_file:-system journal}" "$lines"
     set -o pipefail
     "${reader[@]}" | awk '
         tolower($0) ~ /error/ { if (++errors <= 5) e[errors]=$0 }
@@ -736,7 +785,8 @@ analyze_logs() (
 # SYSTEMD SERVICES
 # ==============================================================================
 
-# Succeeds when UNIT names an installed unit file; a bare name means NAME.service.
+# Succeeds when UNIT names an installed unit file; a bare name means
+# NAME.service.
 _unit_exists() {
     local unit state
     unit="$1"
@@ -759,7 +809,8 @@ find_service() {
     color=auto
     [[ -v NO_COLOR ]] && color=never
     for term in "$@"; do terms+=(-e "$term"); done
-    systemctl list-units --type=service --all --no-pager | grep -F --color="$color" "${terms[@]}"
+    systemctl list-units --type=service --all --no-pager |
+        grep -F --color="$color" "${terms[@]}"
 }
 
 # Helper function to display usage and best practices for start_service.
@@ -794,7 +845,8 @@ _start_service_usage() {
 # Starts and optionally enables one or more systemd services.
 # Usage: start_service [-s] [-e] [-h] service1.service [service2.service ...]
 start_service() {
-    local start opt service enable show_help error_occurred OPTIND OPTARG started_count enabled_count services_processed
+    local start opt service enable show_help error_occurred OPTIND OPTARG \
+        started_count enabled_count services_processed
     start=false
     enable=false
     show_help=false
@@ -897,7 +949,8 @@ start_service() {
 # Stops and optionally disables one or more systemd services.
 # Usage: kill_service [-d] service1.service [service2.service ...]
 kill_service() {
-    local disable opt service error_occurred OPTIND OPTARG stopped_count disabled_count services_processed
+    local disable opt service error_occurred OPTIND OPTARG stopped_count \
+        disabled_count services_processed
     disable=false
     error_occurred=false
     OPTIND=1
@@ -1026,7 +1079,8 @@ docker_manager() {
     echo "============================"
     echo
 
-    containers=$(docker ps -a --format "table {{.Names}}\t{{.Status}}\t{{.Image}}") || return
+    containers=$(docker ps -a \
+        --format "table {{.Names}}\t{{.Status}}\t{{.Image}}") || return
 
     if [[ $containers != *$'\n'* ]]; then
         echo "No Docker containers found"
@@ -1038,7 +1092,8 @@ docker_manager() {
 
     read -rp "Enter container name to manage (or 'q' to quit): " container_name
 
-    if [[ -z $container_name || $container_name == -* || $container_name == q ]]; then
+    if [[ -z $container_name || $container_name == -* ||
+        $container_name == q ]]; then
         return 0
     fi
 
@@ -1052,8 +1107,11 @@ docker_manager() {
         st) docker stop "$container_name" ;;
         r) docker restart "$container_name" ;;
         l) docker logs -f "$container_name" ;;
-        e) docker exec -it "$container_name" sh -c 'if command -v bash >/dev/null; then exec bash; else exec sh; fi' ;;
-        d) read -r -p "Remove $container_name? [y/N] " action && [[ $action == [yY] ]] && docker rm -- "$container_name" ;;
+        e) docker exec -it "$container_name" sh -c \
+            'if command -v bash >/dev/null; then exec bash; else exec sh; fi'
+            ;;
+        d) read -r -p "Remove $container_name? [y/N] " action &&
+            [[ $action == [yY] ]] && docker rm -- "$container_name" ;;
         *) echo "Invalid action" ;;
     esac
 }
