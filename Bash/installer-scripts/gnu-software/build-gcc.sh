@@ -4,8 +4,8 @@
 # Purpose: Build GNU GCC from signed release tarballs
 # GCC versions available: 10-16
 # Features: Automatically sources the latest release of each major version.
-# Updated: 12.13.2026
-# Script version: 2.1
+# Updated: 12.14.2026
+# Script version: 2.2
 
 # TMPDIR is the variable Linux tools read (mktemp, gcc, sort, Python's tempfile).
 TMPDIR=/tmp
@@ -81,7 +81,7 @@ set -euo pipefail
 # Keep the original console streams on fd 3 (stdout) and fd 4 (stderr).
 exec 3>&1 4>&2
 
-SCRIPT_VERSION="2.1"
+SCRIPT_VERSION="2.2"
 saved_binary_root="$PWD"
 default_prefix_root="/usr/local/programs"
 default_target_arch="x86_64-linux-gnu" # Used only when the host triplet cannot be detected
@@ -182,9 +182,6 @@ ${heading}GNU COMPILER COLLECTION INSTALLER${reset} (GCC ${versions[0]}-${versio
 
 ${heading}OPTIONS${reset}
   ${command}    --dry-run${reset}          Show what would be installed. Changes nothing.
-  ${command}-i, --install${reset}          Install all GCC files and link the tools in
-                         /usr/local/bin (e.g. gcc-15 and gcc). This is
-                         the default for both normal and --static builds.
   ${command}-p, --prefix${reset} ${value}DIR${reset}       Install to DIR/gcc-VERSION.
   ${command}-O${reset} ${value}LEVEL${reset}               Build optimization (0-3, fast, g, s). Default: 3.
   ${command}-g, --generic${reset}          Build GCC to run on any CPU, not only this one.
@@ -232,6 +229,7 @@ remove_installs() {
                 base=$(realpath -m -- "$2")
                 [[ $base != / ]] || { printf 'The prefix %s resolves to /, which cannot be used.\n' "$2" >&2; return 2; }
                 shift 2 ;;
+            --prefix=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
             --dry-run) preview=1; shift ;;
             *) printf 'Cannot combine --remove with %s.\n' "$1" >&2; return 2 ;;
         esac
@@ -356,6 +354,9 @@ parse_args() {
     local log_dir
     while (( $# )); do
         case $1 in
+            --log-file=*|--prefix=*)
+                set -- "${1%%=*}" "${1#*=}" "${@:2}"
+                ;;
             --debug)
                 debug_mode=1
                 set -x
@@ -460,8 +461,11 @@ run_cmd() {
         "$@" || rc=$?
         return "$rc"
     fi
-    if (( verbose )) && [[ -z $log_file ]]; then
+    if (( verbose )); then
         printf '+ %s\n' "$*" >&3
+        if [[ -n $log_file ]]; then
+            printf '+ %s\n' "$*" >> "$log_file"
+        fi
     fi
     if ! out_file=$(mktemp "${build_dir:-$TMPDIR}/cmd-output.XXXXXX" 2>/dev/null); then
         log WARNING "Could not create a temp file to capture command output (is the disk full?). Showing the output directly."
@@ -583,7 +587,8 @@ check_system_resources() {
     log INFO "Checking system resources..."
 
     required_ram_mb=2000
-    available_ram_mb=$(free -m 2>/dev/null | awk '/^Mem:/ {print $7}' || true)
+    # free translates its row labels (German prints Speicher:), so parse it in the C locale.
+    available_ram_mb=$(LC_ALL=C free -m 2>/dev/null | awk '/^Mem:/ {print $7}' || true)
     [[ $available_ram_mb =~ ^[0-9]+$ ]] || fail "Could not read available RAM from 'free -m' (got '${available_ram_mb}'). Is the procps package installed?"
     if (( available_ram_mb < required_ram_mb )); then
         resource_problem "Not enough free RAM: ${available_ram_mb}MB available, ${required_ram_mb}MB needed. Close other programs and re-run."
@@ -596,7 +601,7 @@ check_system_resources() {
     else
         required_disk_gb=$(( 25 + 5 + count - 1 ))
     fi
-    available_disk_gb=$(df -P -BG -- "$build_dir" 2>/dev/null | awk 'NR==2 {sub(/G$/, "", $4); print $4}' || true)
+    available_disk_gb=$(LC_ALL=C df -P -BG -- "$build_dir" 2>/dev/null | awk 'NR==2 {sub(/G$/, "", $4); print $4}' || true)
     [[ $available_disk_gb =~ ^[0-9]+$ ]] || fail "Could not read free disk space for $build_dir from 'df' (got '${available_disk_gb}')."
     if (( available_disk_gb < required_disk_gb )); then
         if (( keep_build_dir )); then
@@ -640,8 +645,7 @@ trim_binaries() {
 }
 
 save_static_binaries() {
-    local version short_version install_dir save_dir copied_count not_found_count source_file
-    local program
+    local version short_version install_dir save_dir copied_count not_found_count source_file program
     local -a programs_to_save=()
     (( static_build && save_binaries )) || return 0
     version=$1
@@ -740,8 +744,7 @@ gcc_link_matches() {
 }
 
 create_symlinks() {
-    local version short_version install_dir symlink_target_dir symlink_count skipped_symlinks
-    local base_symlink_name symlink_path executable symlink_name unchanged_symlinks
+    local version short_version install_dir symlink_target_dir symlink_count skipped_symlinks base_symlink_name symlink_path executable symlink_name unchanged_symlinks
     local -a symlinks_to_try=()
     version=$1
     short_version=${version%%.*}
@@ -938,7 +941,7 @@ configure_runtime_rpath() {
 
     test_bin="$build_dir/rpath-test-$major"
     if printf 'int main(void) { return 0; }\n' | "$gcc_bin" -x c - -o "$test_bin" 2>/dev/null &&
-       readelf -d "$test_bin" 2>/dev/null | grep -qF "${dirs[0]}"; then
+       grep -qF -- "${dirs[0]}" < <(readelf -d "$test_bin" 2>/dev/null); then
         log INFO "Programs built with gcc-$major will load runtime libraries from $rpath"
     else
         log WARNING "The runtime library path check for gcc-$major did not pass, so $specs_dir/specs was removed. $hint"
@@ -961,8 +964,7 @@ remove_legacy_ld_config() {
 }
 
 create_additional_pkgconfig_links() {
-    local install_prefix pkgconfig_source_dir pkgconfig_target_dir linked_count base_name
-    local target_link pc_file
+    local install_prefix pkgconfig_source_dir pkgconfig_target_dir linked_count base_name target_link pc_file
     install_prefix=$1
     pkgconfig_source_dir="$install_prefix/lib/pkgconfig"
     pkgconfig_target_dir="/usr/local/lib/pkgconfig"
@@ -1097,8 +1099,7 @@ detect_target_arch() {
 }
 
 build_gcc_version() {
-    local version major install_prefix gcc_source_dir gcc_build_dir gcc_tarball gcc_download_url
-    local threads start_time opt
+    local version major install_prefix gcc_source_dir gcc_build_dir gcc_tarball gcc_download_url threads start_time opt
     local -a configure_options=()
     version=$1
     major=${version%%.*}

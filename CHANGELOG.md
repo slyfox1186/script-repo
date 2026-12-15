@@ -2,6 +2,14 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-14 `build-gcc.sh` 2.2
+
+- The RAM check read `free -m` in the user's language, so under a German locale (`Speicher:` instead of `Mem:`) it stopped with "Is the procps package installed?". `free` and `df` are now read in the C locale.
+- The rpath check piped `readelf` into `grep -q` under `pipefail`, so an early `grep` exit could fail the check and delete a working specs file. `grep` now reads from process substitution.
+- `-v` with `-l FILE` showed the commands nowhere. They now go to the console and the log.
+- `--prefix=DIR` and `--log-file=FILE` are accepted alongside the space-separated forms, including `--remove --prefix=DIR`. `-i, --install` is no longer listed in `--help`, since it only repeats the default; it is still accepted.
+- Rejected from an outside review, after checking: GCC installs `gcc-N` and `<triplet>-gcc-N` as hard links, so trimming cannot remove the real driver; `gcc -dumpspecs` prints the built-in specs and ignores an installed specs file, so the rpath step does not stack entries; `--https-only` affects only recursive wget downloads; with `--disable-bootstrap` the compiler's own programs do not load the prefix's `libstdc++`, so dropping the old `/etc/ld.so.conf.d` entry cannot break them.
+
 ## 2026-12-14 Scripts that needed a User-Agent now use `user-agent-lookup.sh`
 
 - `build-openssl.sh` 2.0 and `build-python3.sh` 3.17 stopped with "Set USER_AGENT in ~/.bashrc" for anyone without it. They now use `$USER_AGENT`, else a value exported by `~/.bashrc` (read between markers, so text `.bashrc` prints is never taken for it), else the lookup. An invalid `USER_AGENT` stops them with an explanation, and a lookup that prints nothing has its own message. This commit also publishes both rewrites.
