@@ -55,8 +55,8 @@ mdir() {
 
 # Enhanced file creation with templates
 mf_enhanced() {
-    local file template
-    local -A templates
+    local file template confirm
+    local -A templates=()
     file="$1"
     template="$2"
 
@@ -65,7 +65,7 @@ mf_enhanced() {
         ["bash"]="#!/usr/bin/env bash\n\n# Description: \n# Author: $(whoami)\n# Date: $(date +%Y-%m-%d)\n\n"
         ["python"]="#!/usr/bin/env python3\n\n\"\"\"\nDescription: \nAuthor: $(whoami)\nDate: $(date +%Y-%m-%d)\n\"\"\"\n\n"
         ["html"]="<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"UTF-8\">\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n    <title>Document</title>\n</head>\n<body>\n    \n</body>\n</html>"
-        ["js"]="/**\n * Description: \n * Author: $(whoami)\n * Date: $(date +%Y-%m-%d)\n */\n\n"
+        ["ts"]="/**\n * Description: \n * Author: $(whoami)\n * Date: $(date +%Y-%m-%d)\n */\n\n"
     )
 
     if [[ -z "$file" ]]; then
@@ -95,7 +95,7 @@ mf_enhanced() {
 
 # Smart directory creation with git init option
 mdir_enhanced() {
-    local dir init_git
+    local dir init_git confirm
     dir="$1"
     init_git="$2"
 
@@ -155,7 +155,7 @@ EOF
 
 ffind() {
     local fname ftype fpath
-    local -a find_args
+    local -a find_args=()
     fname="${1-}"
     ftype="${2-}"
     fpath="${3-}"
@@ -188,7 +188,7 @@ ffind() {
 # Improved find with better error handling and features
 ffind_enhanced() {
     local fname ftype fpath max_depth case_sensitive
-    local -a find_args
+    local -a find_args=()
     fname="$1"
     ftype="$2"
     fpath="${3:-.}"
@@ -317,52 +317,7 @@ search_files() {
 # ==============================================================================
 
 # Display files in a directory with various sort options
-ls_interactive() {
-  local choice
-  if [[ -z "$1" ]]; then
-    echo "Please provide the full path of a folder as an argument."
-    return 1
-  fi
-
-  if [[ ! -d "$1" ]]; then
-    echo "The provided path is not a valid directory."
-    return 1
-  fi
-
-  echo "How do you want to display the files?"
-  echo "1. By name"
-  echo "2. By date installed"
-  echo "3. By date modified"
-  echo "4. By date accessed"
-  echo "5. By date created"
-  echo "6. By size"
-
-  read -rp "Enter your choice (1-6): " choice
-
-  case $choice in
-    1)
-      ls -1 "$1"
-      ;;
-    2)
-      ls -1tr "$1"
-      ;;
-    3)
-      ls -1t "$1"
-      ;;
-    4)
-      ls -1u "$1"
-      ;;
-    5)
-      ls -1U "$1"
-      ;;
-    6)
-      ls -1S "$1"
-      ;;
-    *)
-      echo "Invalid choice. Please enter a number between 1 and 6."
-      ;;
-  esac
-}
+ls_interactive() { dfl "$@"; }
 
 dfl() {
     local choice
@@ -456,14 +411,14 @@ count_chars() {
 # Get system space specs
 fs_info() {
     # Default values
-    local show_inode specific_dir threshold show_summary
+    local show_inode specific_dir threshold show_summary OPTIND opt OPTARG
     show_inode=0
     specific_dir=""
     threshold=80
     show_summary=0
 
     # Parse options
-    local OPTIND
+    OPTIND=1
     while getopts "id:t:s" opt; do
         case $opt in
             i) show_inode=1 ;;
@@ -547,9 +502,10 @@ mvf() {
 }
 
 # Define this function in your ~/.bashrc (or source it from a script file)
-copy_this() {
-  local src dest DRY_RUN QUIET script_dir
-  local -a INCLUDE=() EXCLUDE=()
+copy_this() (
+  local src dest DRY_RUN QUIET script_dir p
+  local -a INCLUDE=() EXCLUDE=() cmd=()
+  dest=
   DRY_RUN=false
   QUIET=false
 
@@ -563,7 +519,7 @@ copy_this() {
 Usage: copy_this -d <dest> [options]
 
 Defaults to copying from the directory where this function lives:
-  Source → $src
+  Source  $src
 
 Required:
   -d <dir>        Destination directory
@@ -589,6 +545,17 @@ EOF
 
   # Parse args
   while [[ $# -gt 0 ]]; do
+    case $1 in
+      --include=*|--exclude=*|--dest=*|--destination=*)
+        set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
+    esac
+    case $1 in
+      -i|--include|-e|--exclude|-d|--dest|--destination)
+        if [[ -z ${2-} || $2 == -* ]]; then
+          printf 'copy_this: %s needs a value\n' "$1" >&2
+          return 2
+        fi ;;
+    esac
     case $1 in
       -i|--include)
         INCLUDE+=("$2"); shift 2 ;;
@@ -621,7 +588,6 @@ EOF
   fi
 
   # Build rsync command
-  local -a cmd=()
   cmd=(rsync -a)
   $QUIET || cmd+=(-v)
   $DRY_RUN && cmd+=(--dry-run)
@@ -635,11 +601,11 @@ EOF
     for p in "${EXCLUDE[@]}"; do cmd+=(--exclude="$p"); done
   fi
 
-  cmd+=("$src"/ "$dest"/)
+  cmd+=(-- "$src"/ "$dest"/)
 
   echo "Running: ${cmd[*]}"
   "${cmd[@]}"
-}
+)
 
 
 # ==============================================================================
@@ -667,7 +633,7 @@ _confirm_delete() {
 }
 
 rmf() {
-    local -a files
+    local -a files=()
 
     if (($# == 0)); then
         clear
@@ -687,7 +653,7 @@ rmf() {
 
 rmd() {
     local path
-    local -a dirs
+    local -a dirs=()
 
     if (($# == 0)); then
         clear
@@ -726,7 +692,7 @@ toa() {
     fi
     read -r -p "Take ownership of everything under $PWD? [y/N] " answer || return 1
     [[ $answer == [yY] || $answer == [yY][eE][sS] ]] || return 1
-    sudo chown -R -- "$USER:$USER" "$PWD" && sudo chmod -R u+rwX,go+rX -- "$PWD" || return
+    sudo chown -R -- "$USER:$USER" "$PWD" && sudo chmod -R u+rwX -- "$PWD" || return
     clear; ls -1AvhF --color --group-directories-first
 }
 
@@ -739,8 +705,8 @@ town() {
             echo "File does not exist: $file"
             return 1
         fi
-        if ! sudo chown -- "$USER:$USER" "$file" || ! sudo chmod 755 -- "$file"; then
-            echo "Failed to change ownership and permissions of: $file"
+        if [[ -L $file ]] || _is_protected_path "$file" || ! sudo chown -- "$USER:$USER" "$file"; then
+            echo "Cannot take ownership of: $file"
             return 1
         fi
     done
@@ -887,7 +853,6 @@ resetperms() {
 }
 
 
-
 # ==============================================================================
 # RSYNC
 # ==============================================================================
@@ -1000,10 +965,6 @@ list_backups() {
         return 0
     fi
 
-    ls -lht "$backup_dir" | awk 'NR>1 {
-        size = $5
-        date = $6 " " $7 " " $8
-        name = $9
-        printf "%-15s %-20s %s\n", size, date, name
-    }'
+    find "$backup_dir" -mindepth 1 -maxdepth 1 ! -name '.*' -printf '%T@ %s %TY-%Tm-%Td %TH:%TM %f\0' |
+        sort -zrn | cut -z -d ' ' -f2- | numfmt -z --to=iec | tr '\0' '\n'
 }

@@ -55,8 +55,8 @@ mdir() {
 
 # Enhanced file creation with templates
 mf_enhanced() {
-    local file template
-    local -A templates
+    local file template confirm
+    local -A templates=()
     file="$1"
     template="$2"
 
@@ -65,7 +65,7 @@ mf_enhanced() {
         ["bash"]="#!/usr/bin/env bash\n\n# Description: \n# Author: $(whoami)\n# Date: $(date +%Y-%m-%d)\n\n"
         ["python"]="#!/usr/bin/env python3\n\n\"\"\"\nDescription: \nAuthor: $(whoami)\nDate: $(date +%Y-%m-%d)\n\"\"\"\n\n"
         ["html"]="<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"UTF-8\">\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n    <title>Document</title>\n</head>\n<body>\n    \n</body>\n</html>"
-        ["js"]="/**\n * Description: \n * Author: $(whoami)\n * Date: $(date +%Y-%m-%d)\n */\n\n"
+        ["ts"]="/**\n * Description: \n * Author: $(whoami)\n * Date: $(date +%Y-%m-%d)\n */\n\n"
     )
 
     if [[ -z "$file" ]]; then
@@ -95,7 +95,7 @@ mf_enhanced() {
 
 # Smart directory creation with git init option
 mdir_enhanced() {
-    local dir init_git
+    local dir init_git confirm
     dir="$1"
     init_git="$2"
 
@@ -155,7 +155,7 @@ EOF
 
 ffind() {
     local fname ftype fpath
-    local -a find_args
+    local -a find_args=()
     fname="${1-}"
     ftype="${2-}"
     fpath="${3-}"
@@ -188,7 +188,7 @@ ffind() {
 # Improved find with better error handling and features
 ffind_enhanced() {
     local fname ftype fpath max_depth case_sensitive
-    local -a find_args
+    local -a find_args=()
     fname="$1"
     ftype="$2"
     fpath="${3:-.}"
@@ -317,52 +317,7 @@ search_files() {
 # ==============================================================================
 
 # Display files in a directory with various sort options
-ls_interactive() {
-  local choice
-  if [[ -z "$1" ]]; then
-    echo "Please provide the full path of a folder as an argument."
-    return 1
-  fi
-
-  if [[ ! -d "$1" ]]; then
-    echo "The provided path is not a valid directory."
-    return 1
-  fi
-
-  echo "How do you want to display the files?"
-  echo "1. By name"
-  echo "2. By date installed"
-  echo "3. By date modified"
-  echo "4. By date accessed"
-  echo "5. By date created"
-  echo "6. By size"
-
-  read -rp "Enter your choice (1-6): " choice
-
-  case $choice in
-    1)
-      ls -1 "$1"
-      ;;
-    2)
-      ls -1tr "$1"
-      ;;
-    3)
-      ls -1t "$1"
-      ;;
-    4)
-      ls -1u "$1"
-      ;;
-    5)
-      ls -1U "$1"
-      ;;
-    6)
-      ls -1S "$1"
-      ;;
-    *)
-      echo "Invalid choice. Please enter a number between 1 and 6."
-      ;;
-  esac
-}
+ls_interactive() { dfl "$@"; }
 
 dfl() {
     local choice
@@ -456,14 +411,14 @@ count_chars() {
 # Get system space specs
 fs_info() {
     # Default values
-    local show_inode specific_dir threshold show_summary
+    local show_inode specific_dir threshold show_summary OPTIND opt OPTARG
     show_inode=0
     specific_dir=""
     threshold=80
     show_summary=0
 
     # Parse options
-    local OPTIND
+    OPTIND=1
     while getopts "id:t:s" opt; do
         case $opt in
             i) show_inode=1 ;;
@@ -547,9 +502,10 @@ mvf() {
 }
 
 # Define this function in your ~/.bashrc (or source it from a script file)
-copy_this() {
-  local src dest DRY_RUN QUIET script_dir
-  local -a INCLUDE=() EXCLUDE=()
+copy_this() (
+  local src dest DRY_RUN QUIET script_dir p
+  local -a INCLUDE=() EXCLUDE=() cmd=()
+  dest=
   DRY_RUN=false
   QUIET=false
 
@@ -563,7 +519,7 @@ copy_this() {
 Usage: copy_this -d <dest> [options]
 
 Defaults to copying from the directory where this function lives:
-  Source → $src
+  Source  $src
 
 Required:
   -d <dir>        Destination directory
@@ -589,6 +545,17 @@ EOF
 
   # Parse args
   while [[ $# -gt 0 ]]; do
+    case $1 in
+      --include=*|--exclude=*|--dest=*|--destination=*)
+        set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
+    esac
+    case $1 in
+      -i|--include|-e|--exclude|-d|--dest|--destination)
+        if [[ -z ${2-} || $2 == -* ]]; then
+          printf 'copy_this: %s needs a value\n' "$1" >&2
+          return 2
+        fi ;;
+    esac
     case $1 in
       -i|--include)
         INCLUDE+=("$2"); shift 2 ;;
@@ -621,7 +588,6 @@ EOF
   fi
 
   # Build rsync command
-  local -a cmd=()
   cmd=(rsync -a)
   $QUIET || cmd+=(-v)
   $DRY_RUN && cmd+=(--dry-run)
@@ -635,11 +601,11 @@ EOF
     for p in "${EXCLUDE[@]}"; do cmd+=(--exclude="$p"); done
   fi
 
-  cmd+=("$src"/ "$dest"/)
+  cmd+=(-- "$src"/ "$dest"/)
 
   echo "Running: ${cmd[*]}"
   "${cmd[@]}"
-}
+)
 
 
 # ==============================================================================
@@ -667,7 +633,7 @@ _confirm_delete() {
 }
 
 rmf() {
-    local -a files
+    local -a files=()
 
     if (($# == 0)); then
         clear
@@ -687,7 +653,7 @@ rmf() {
 
 rmd() {
     local path
-    local -a dirs
+    local -a dirs=()
 
     if (($# == 0)); then
         clear
@@ -726,7 +692,7 @@ toa() {
     fi
     read -r -p "Take ownership of everything under $PWD? [y/N] " answer || return 1
     [[ $answer == [yY] || $answer == [yY][eE][sS] ]] || return 1
-    sudo chown -R -- "$USER:$USER" "$PWD" && sudo chmod -R u+rwX,go+rX -- "$PWD" || return
+    sudo chown -R -- "$USER:$USER" "$PWD" && sudo chmod -R u+rwX -- "$PWD" || return
     clear; ls -1AvhF --color --group-directories-first
 }
 
@@ -739,13 +705,151 @@ town() {
             echo "File does not exist: $file"
             return 1
         fi
-        if ! sudo chown -- "$USER:$USER" "$file" || ! sudo chmod 755 -- "$file"; then
-            echo "Failed to change ownership and permissions of: $file"
+        if [[ -L $file ]] || _is_protected_path "$file" || ! sudo chown -- "$USER:$USER" "$file"; then
+            echo "Cannot take ownership of: $file"
             return 1
         fi
     done
     clear
     ls -1AvhF --color --group-directories-first
+}
+
+# Defaults come from the umask, as if the item had just been created. Scripts and programs
+# keep execute so they still run. Only items you own are changed, because a system file's
+# correct mode (such as 600 on a secret) cannot be inferred from the umask.
+resetperms() {
+    local recursive dry_run arg target item mask file_mode exec_mode dir_mode
+    local want current magic b status changed same skipped
+    local -a targets=()
+    recursive=0
+    dry_run=0
+    status=0
+    changed=0
+    same=0
+    skipped=0
+
+    _resetperms_help() {
+        local b c n
+        b=''
+        c=''
+        n=''
+        if [[ -t 1 && ! -v NO_COLOR ]]; then
+            b=$'\033[1m'
+            c=$'\033[36m'
+            n=$'\033[0m'
+        fi
+        printf '%sresetperms%s  Reset files and folders to their default permissions\n\n' "$b" "$n"
+        printf '%sUSAGE%s\n' "$b" "$n"
+        printf '  resetperms [OPTIONS] PATH...\n\n'
+        printf '%sOPTIONS%s\n' "$b" "$n"
+        printf '  %s-r%s, %s--recursive%s   Also reset everything inside each folder\n' "$c" "$n" "$c" "$n"
+        printf '  %s-n%s, %s--dry-run%s     Show what would change without changing it\n' "$c" "$n" "$c" "$n"
+        printf '  %s-h%s, %s--help%s        Show this help\n\n' "$c" "$n" "$c" "$n"
+        printf '%sDEFAULTS%s (umask %s)\n' "$b" "$n" "$(umask)"
+        printf '  Files                    %03o\n' "$(( 0666 & ~8#$(umask) ))"
+        printf '  Scripts (#!) and ELF     %03o\n' "$(( 0777 & ~8#$(umask) ))"
+        printf '  Folders                  %03o\n\n' "$(( 0777 & ~8#$(umask) ))"
+        printf '%sSKIPPED%s\n' "$b" "$n"
+        printf '  Symlinks, items owned by someone else (run town first), your home folder\n'
+        printf '  and top-level system folders.\n\n'
+        printf '%sEXAMPLES%s\n' "$b" "$n"
+        printf '  resetperms notes.txt ~/tmp/report.pdf   Named files, relative or full paths\n'
+        printf '  resetperms *.jpg                         Every .jpg in this folder\n'
+        printf '  resetperms -r ~/tmp/project              A folder and everything in it\n'
+        printf '  resetperms -n -r .                       Preview this folder tree\n'
+    }
+
+    # One item: work out its default mode, then change it or report it.
+    _resetperms_one() {
+        item=$1
+        if [[ -L $item ]]; then
+            skipped=$((skipped + 1))
+            return 0
+        fi
+        if [[ ! -O $item ]]; then
+            printf 'Not yours, skipped: %s\n' "$item" >&2
+            skipped=$((skipped + 1))
+            return 0
+        fi
+        if [[ -d $item ]]; then
+            want=$dir_mode
+        else
+            want=$file_mode
+            # Only regular files are read: opening a FIFO or device would block forever.
+            if [[ -f $item ]]; then
+                magic=''
+                LC_ALL=C IFS= read -r -n 4 -d '' magic < "$item" 2>/dev/null
+                if [[ $magic == '#!'* || $magic == $'\x7fELF' ]]; then
+                    want=$exec_mode
+                fi
+            fi
+        fi
+        current=$(stat -c %a -- "$item") || { status=1; return 0; }
+        if (( 8#$current == 8#$want )); then
+            same=$((same + 1))
+            return 0
+        fi
+        # Five digits make GNU chmod also clear setuid and setgid on folders.
+        if (( dry_run == 0 )) && ! chmod "00$want" -- "$item"; then
+            status=1
+            return 0
+        fi
+        printf '  %s -> %s  %s\n' "$current" "$want" "$item"
+        changed=$((changed + 1))
+    }
+
+    while (($# > 0)); do
+        arg=$1
+        case "$arg" in
+            -r|--recursive) recursive=1 ;;
+            -n|--dry-run) dry_run=1 ;;
+            -h|--help) _resetperms_help; return 0 ;;
+            --recursive=*|--dry-run=*|--help=*)
+                printf 'resetperms: %s takes no value\n' "${arg%%=*}" >&2
+                return 2 ;;
+            --) shift; targets+=("$@"); break ;;
+            -?*)
+                printf 'resetperms: unknown option %s (see resetperms --help)\n' "$arg" >&2
+                return 2 ;;
+            *) targets+=("$arg") ;;
+        esac
+        shift
+    done
+    if ((${#targets[@]} == 0)); then
+        printf 'Usage: resetperms [-r] [-n] PATH...  (resetperms --help for more)\n' >&2
+        return 2
+    fi
+
+    mask=$(umask)
+    printf -v file_mode '%03o' "$(( 0666 & ~8#$mask ))"
+    printf -v exec_mode '%03o' "$(( 0777 & ~8#$mask ))"
+    dir_mode=$exec_mode
+
+    for target in "${targets[@]}"; do
+        if [[ ! -e $target && ! -L $target ]]; then
+            printf 'Not found: %s\n' "$target" >&2
+            status=1
+            continue
+        fi
+        if _is_protected_path "$target"; then
+            printf 'Refusing to change %s\n' "$target" >&2
+            status=1
+            continue
+        fi
+        if (( recursive == 1 )) && [[ -d $target && ! -L $target ]]; then
+            while IFS= read -r -d '' item; do
+                _resetperms_one "$item"
+            done < <(find -P "$target" -print0)
+        else
+            _resetperms_one "$target"
+        fi
+    done
+
+    b='Would change'
+    (( dry_run == 1 )) || b='Changed'
+    printf '%s %d, already default %d, skipped %d\n' "$b" "$changed" "$same" "$skipped"
+    unset -f _resetperms_help _resetperms_one
+    return "$status"
 }
 
 
@@ -861,10 +965,6 @@ list_backups() {
         return 0
     fi
 
-    ls -lht "$backup_dir" | awk 'NR>1 {
-        size = $5
-        date = $6 " " $7 " " $8
-        name = $9
-        printf "%-15s %-20s %s\n", size, date, name
-    }'
+    find "$backup_dir" -mindepth 1 -maxdepth 1 ! -name '.*' -printf '%T@ %s %TY-%Tm-%Td %TH:%TM %f\0' |
+        sort -zrn | cut -z -d ' ' -f2- | numfmt -z --to=iec | tr '\0' '\n'
 }
