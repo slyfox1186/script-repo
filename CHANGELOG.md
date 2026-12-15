@@ -2,6 +2,18 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-14 Removed low-value files
+
+Each file below was checked for references inside the repository and against every `optimizethis.net` short link the repository mentions; nothing uses them.
+
+- Exact duplicates: `Bash/misc/add-colors-to-nano.sh` (kept `Bash/misc/system/`), `Bash/installer-scripts/ffmpeg/batch-downloader.py` (kept `Python/aria2/batch_downloader.py`), and `take-ownership-powershell-add.reg`, `-add-hidden.reg` and `-remove.reg` (identical to the `take-ownership-*` files).
+- Unused data: `languages.yml` (a copy of GitHub Linguist's list), `pytest.ini` (its `tests/` folder never existed), `Bash/arch-linux/mirror_generator_output_example.txt` and `download-tools/build-dl-tools.txt` (never read by `build-dl-tools.sh`).
+- Unsafe: `optimize_jpg_tuned_for_fast_drives.py` and `optimize_jpg_tuned_for_slow_drives.py` deleted each original even when `convert` failed; `optimize_jpg.py` replaces them. `Bash/misc/file-editing/add-brackets-to-variables.sh` only worked on `a.txt` and turned `$(cmd)` into `${}(cmd)`.
+- Orphaned: `imagemagick/multi-pc/` (its driver `run.sh` was deleted on 2026-11-14) and `Bash/misc/conda/client.py`, `token_manager.py` and `redis_memory.py` (parts of an LLM project whose `server.py` was never committed).
+- Superseded: the five AutoHotkey v1 scripts in `AHK/` (each has an `AHK-v2/` replacement; `pass-clipboard-to-google-v4.1.ahk` is replaced by `OpenChromeHere.ahk`), `Python/have_chatgpt_api_work_on_your_script.py` (`helper_llms.py` and `kimi_cli.py`), and `Bash/misc/file-editing/find-blank-lines.sh` (`Perl/find-blank-lines.pl` has long options, treats whitespace-only lines as blank and writes no color codes to `-o` files).
+- One-offs: `Bash/ubuntu-scripts/noble/postinstall.sh`, `Batch/test-cmd-terminal-colors.bat`, `Python/browsers/online_chrome_cookie_extractor.py` (hardcoded to one site), `Python/search_prices_on_google.py` (stale Google markup), `Python/drug_elimination_timeline.py`, `Python/word_counter.py`, `Python/cvs_to_json_converter.py` and `Bash/misc/file-editing/variables-that-need-double-quotes.sh` (ShellCheck SC2086 does this).
+- Kept after review: both `.bash_functions.d/CLEANUP.md` files (linked and installed), `Python/system/find_files.py` (a different fuzzy-match tool), `Perl/file_renamer.pl`, and the jammy and noble folders (live short links point into them).
+
 ## 2026-12-14 Moved the Python installers
 
 - `install_clang.py`, `install_cuda.py`, `install_gcc.py` and `install_llama_cpp.py` moved from `Python/` to `Python/installer-scripts/`. `gcc.optimizethis.net` redirects to the new `install_gcc.py` path.
