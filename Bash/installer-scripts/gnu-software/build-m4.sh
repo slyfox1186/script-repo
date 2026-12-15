@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-script_ver="2.2"
+script_ver="2.3"
 
 TMPDIR=/tmp
 TMP=/tmp
@@ -79,6 +79,7 @@ ${heading}EXAMPLES${reset}
   ${command}./build-m4.sh${reset}            Install the latest M4 release.
   ${command}./build-m4.sh --verbose${reset}  Show build details.
 
+The installer asks before removing older releases.
 Run as a normal user. The installer uses sudo when needed.
 Install path   ${value}/usr/local/programs/m4-latest${reset}
 EOF
@@ -86,8 +87,12 @@ EOF
 
 # Only dedicated release directories may be removed as a unit.
 remove_installs() {
-    local base pkg dir entry answer folder link dest name orphan
+    local base pkg dir entry answer folder link dest name orphan current older
     local -a roots=() admin=() links=() destinations=()
+    # An upgrade keeps the installed version and newer releases. Explicit removal has no cutoff.
+    current=$1
+    shift
+    [[ -n $current || $# -gt 0 ]] || return 0
     base=/usr/local/programs
     while (( $# )); do
         case $1 in
@@ -102,11 +107,19 @@ remove_installs() {
         [[ -d $dir && ! -L $dir ]] || continue
         entry="$dir/.gnu-installer"
         [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
+        if [[ -n $current ]]; then
+            older=${dir##*-}
+            [[ $older != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+            printf '%s\n' "$older" "$current" | sort -VCu || continue
+        fi
         if [[ -e $entry || -L $entry ]]; then
             [[ -f $entry && ! -L $entry && $(head -n 1 -- "$entry") == build-m4.sh ]] || continue
+        elif [[ -n $current && ! -f "$dir/bin/$pkg" ]]; then
+            continue
         fi
         roots+=("$dir")
     done
+    if [[ -n $current && ${#roots[@]} -eq 0 ]]; then return 0; fi
     folder=/usr/local/bin
     if [[ -d $folder ]]; then
         while IFS= read -r -d '' link && IFS= read -r -d '' dest; do
@@ -116,7 +129,7 @@ remove_installs() {
             name=${name%%/*}
             orphan="$base/$name"
             [[ $dest == "$orphan/${link#/usr/local/}" ]] || continue
-            if [[ ! -e $orphan && ! -L $orphan ]]; then
+            if [[ -z $current && ! -e $orphan && ! -L $orphan ]]; then
                 if [[ $name == "$pkg-"* && ${name#"$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]]; then
                     links+=("$link")
                     destinations+=("$dest")
@@ -135,7 +148,11 @@ remove_installs() {
         printf 'No matching installation found.\n'
         return 0
     fi
-    printf 'Remove the following release directories and matching links?\n'
+    if [[ -n $current ]]; then
+        printf 'Remove these older release directories and any listed links?\n'
+    else
+        printf 'Remove the following release directories and matching links?\n'
+    fi
     if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
     if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
     printf 'Type yes to remove, or press Enter to cancel. '
@@ -158,7 +175,7 @@ remove_installs() {
 
 for option in "$@"; do
     case $option in
-        --remove) trap - ERR; remove_installs "$@"; exit 0 ;;
+        --remove) trap - ERR; remove_installs "" "$@"; exit 0 ;;
     esac
 done
 
@@ -171,8 +188,8 @@ gnu_jobs="${JOBS:-$(nproc)}"
 
 ##  Github Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-m4.sh
 ##  Purpose: build gnu m4
-##  Updated: 12.13.26
-##  Script version: 2.2
+##  Updated: 12.15.26
+##  Script version: 2.3
 
 # Colors
 RED='\033[0;31m'
@@ -359,6 +376,9 @@ for file in "${updates[@]}"; do
     sudo ln -sfnT -- "$file" "$target" || fail "Could not link $target."
 done
 
+if release=$("$install_dir/bin/m4" --version | head -n 1); then
+    remove_installs "${release##* }"
+fi
 # Cleanup if requested
 cleanup
 

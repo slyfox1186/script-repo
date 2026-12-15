@@ -44,22 +44,23 @@ gnu_curl() {
 # Purpose: build the latest stable release of the Ninja build system from source
 # Target:  Ubuntu 24.04 (works on other Debian/Ubuntu releases as well)
 # Source:  https://github.com/ninja-build/ninja
-# Script version: 1.1
+# Script version: 1.2
 #
 # Ninja's upstream install rule only copies the binary, so this script also
 # installs the files from misc/ and doc/ (shell completions, vim syntax file,
 # manual, license) under the chosen prefix and records every installed path in
-# a manifest so that --remove removes exactly what was installed.
+# a manifest for removal from an explicit prefix.
 
 set -Eeuo pipefail
 
-script_ver="1.1"
+script_ver="1.2"
 prog_name="ninja"
 repo_url="https://github.com/ninja-build/ninja"
 version_regex='^[0-9]+\.[0-9]+\.[0-9]+$'
 
 # Defaults (all can be changed with command line options)
-install_dir="/usr/local"
+default_dir="/usr/local/programs/ninja-VERSION"
+install_dir="$default_dir"
 version=""
 compiler="gcc"
 build_method="cmake"
@@ -193,7 +194,7 @@ print_usage() {
         "Rebuild even if that version is already" \
         "installed in DIR."
     help_opt "-y" "--yes" "" \
-        "Do not prompt (passes -y to apt)."
+        "Approve APT packages only (passes -y to apt)."
     help_opt "" "--no-deps" "" \
         "Do not check for or install APT packages."
     help_opt "" "--no-extras" "" \
@@ -202,20 +203,25 @@ print_usage() {
     help_opt "" "--dry-run" "" \
         "Show what would be done and change nothing."
     help_opt "-u" "--remove" "" \
-        "Remove a previous install from DIR, using" \
-        "the manifest it left behind."
+        "Confirm removal of versioned directories." \
+        "With -i DIR, remove files in its manifest."
     help_opt "-h" "--help" "" \
         "Show this help."
 
     help_section "EXAMPLES"
-    help_example "Latest release into /usr/local" ""
+    help_example "Latest release into /usr/local/programs/ninja-VERSION" ""
     # shellcheck disable=SC2016
-    help_example "Per-user install, no sudo needed" '-i "$HOME/.local"'
+    help_example "Per-user install with dependencies already installed" '-i "$HOME/.local"'
     help_example "Build with clang and run the tests first" "-c clang -t"
     help_example "A specific release into a relative path" "-v 1.12.1 -i ./ninja-1.12.1"
     help_example "See whether an update is available" "--check"
     help_example "Remove the installed files" "--remove"
 
+    printf '%s\n' 'The default install links the command in /usr/local/bin.' \
+        'Use --remove -i /usr/local for a previous shared-prefix install.' \
+        'Use --remove -v VERSION to select one release.' \
+        'The installer asks before removing older releases.'
+    printf '%s\n' 'Run as a normal user. Only missing packages and protected paths need sudo.'
     printf '%s--linux%s uses Linux Chrome. %s--refresh-ua%s forces a fresh lookup.\n' \
         "$YELLOW" "$NC" "$YELLOW" "$NC"
     printf '%sUse NO_COLOR to turn off terminal colors.%s\n' "$DIM" "$NC"
@@ -305,7 +311,7 @@ set_sudo() {
     elif [[ "$EUID" -eq 0 ]]; then
         fail "$probe is not writable, even as root."
     else
-        command -v sudo >/dev/null || fail "$install_dir is not writable and sudo is not available."
+        [[ $dry_run == true ]] || command -v sudo >/dev/null || fail "$install_dir is not writable and sudo is not available."
         SUDO="sudo"
     fi
 }
@@ -356,8 +362,7 @@ installed_version() {
 }
 
 required_packages() {
-    local -a pkgs=() missing_pkgs=() apt_cmd=() apt_opts=()
-    apt_cmd=(apt-get)
+    local -a pkgs=() missing_pkgs=() apt_opts=()
     local pkg cxx_pkg
     cxx_pkg=""
 
@@ -390,10 +395,9 @@ required_packages() {
         log "[dry run] Would install: ${missing_pkgs[*]}"
         return 0
     fi
-    [[ "$EUID" -eq 0 ]] || apt_cmd=(sudo apt-get)
     [[ "$assume_yes" == true ]] && apt_opts+=(-y)
-    "${apt_cmd[@]}" update
-    "${apt_cmd[@]}" install "${apt_opts[@]}" "${missing_pkgs[@]}"
+    sudo apt update
+    sudo apt install "${apt_opts[@]}" "${missing_pkgs[@]}"
 }
 
 # Fail early with a clear message instead of halfway through the build
@@ -526,6 +530,11 @@ install_ninja() {
         install_file 0644 "$work_dir/README.md"            "$share/doc/$prog_name/README.md"
         install_file 0644 "$work_dir/COPYING"              "$share/doc/$prog_name/COPYING"
     fi
+    if [[ $install_dir == "/usr/local/programs/$prog_name-$version" ]]; then
+        printf '%s\n' 'build-ninja.sh' > "$build_root/installer-record"
+        as_root install -m 0644 "$build_root/installer-record" "$install_dir/.gnu-installer"
+        manifest+=("$install_dir/.gnu-installer")
+    fi
     manifest+=("$manifest_file")
 
     # Remove files from the earlier install that this one no longer provides,
@@ -553,6 +562,10 @@ uninstall_ninja() {
         return 0
     fi
     set_sudo
+    if [[ $dry_run != true && $install_dir =~ ^/usr/local/programs/$prog_name-[0-9]+(\.[0-9]+)*$ &&
+          -L /usr/local/bin/$prog_name && $(readlink -- "/usr/local/bin/$prog_name") == "$install_dir/bin/$prog_name" ]]; then
+        sudo unlink -- "/usr/local/bin/$prog_name"
+    fi
     mapfile -t files <"$manifest_file"
 
     for file in "${files[@]}"; do
@@ -577,6 +590,7 @@ uninstall_ninja() {
 
 check_version() {
     local latest current
+    if [[ $install_dir == "$default_dir" ]]; then install_dir=/usr/local; fi
     latest="$(latest_version)" || fail "Could not get the release list from $repo_url"
     if current="$(installed_version)"; then
         log "Installed in $install_dir: $current"
@@ -589,7 +603,7 @@ check_version() {
         log "Up to date."
         return 0
     fi
-    log "Run ${0##*/} -i $install_dir to install $latest"
+    log "Update available: $latest"
     return 10
 }
 
@@ -597,6 +611,7 @@ check_version() {
 path_report() {
     local first path ver target
     target="$install_dir/bin/$prog_name"
+    if [[ /usr/local/bin/$prog_name -ef $target ]]; then target="/usr/local/bin/$prog_name"; fi
 
     first="$(type -P "$prog_name" || true)"
     echo
@@ -623,6 +638,64 @@ path_report() {
     fi
 }
 
+activate_release() {
+    local link target answer old
+    old=""
+    link="/usr/local/bin/$prog_name"
+    target="$install_dir/bin/$prog_name"
+    [[ $(installed_version) == "$version" ]] || fail "Installed $prog_name failed its version check."
+    if [[ -L $link ]]; then
+        old=$(readlink -- "$link")
+        [[ $old =~ ^/usr/local/programs/$prog_name-([0-9]+(\.[0-9]+)*|latest)/bin/$prog_name$ ]] || fail "Unrelated link: $link"
+    elif [[ -e $link ]]; then
+        [[ -f $link ]] || fail "Refusing to replace $link."
+        printf 'Replace %s with a link to %s? Type yes to replace it. ' "$link" "$target"
+        if ! read -r answer || [[ $answer != yes ]]; then
+            warn "Kept $link and all previous releases."
+            return 0
+        fi
+    fi
+    if [[ $old != "$target" ]]; then
+        sudo mkdir -p -- /usr/local/bin
+        sudo ln -sfnT -- "$target" "$link"
+    fi
+    [[ $link -ef $target ]] || fail "Could not activate $target."
+    remove_releases "$version"
+}
+
+remove_releases() {
+    local current dir older link answer
+    local -a roots=()
+    current=${1:-}
+    link=/usr/local/bin/ninja
+    for dir in /usr/local/programs/ninja-*; do
+        [[ -d $dir && ! -L $dir && -f $dir/bin/ninja ]] || continue
+        older=${dir##*-}
+        [[ ${dir#/usr/local/programs/ninja-} =~ $version_regex ]] || continue
+        [[ -n $current || -z $version || $dir == "/usr/local/programs/$prog_name-$version" ]] || continue
+        if [[ -n $current ]]; then
+            printf '%s\n' "$older" "$current" | sort -VCu || continue
+        fi
+        if [[ -e $dir/.gnu-installer || -L $dir/.gnu-installer ]]; then
+            [[ -f $dir/.gnu-installer && ! -L $dir/.gnu-installer && $(<"$dir/.gnu-installer") == build-ninja.sh ]] || continue
+        fi
+        roots+=("$dir")
+    done
+    (( ${#roots[@]} )) || return 0
+    printf 'Remove these release directories and matching command links?\n'
+    printf '  %s\n' "${roots[@]}"
+    [[ $dry_run != true ]] || return 0
+    printf 'Type yes to remove, or press Enter to cancel. '
+    if ! read -r answer || [[ $answer != yes && $answer != y ]]; then return 0; fi
+    for dir in "${roots[@]}"; do
+        if [[ -L $link && $(readlink -- "$link") == "$dir/bin/ninja" ]]; then
+            sudo unlink -- "$link"
+        fi
+        sudo rm -rf -- "$dir"
+        log "Removed $dir"
+    done
+}
+
 cleanup() {
     [[ -n "$tmp_manifest" ]] && rm -f -- "$tmp_manifest"
     [[ $keep_build == true || -z $build_root ]] && return 0
@@ -631,9 +704,15 @@ cleanup() {
 }
 
 main() {
-    local current rc
+    local current rc managed
 
     parse_args "$@"
+    managed=false
+    if [[ $install_dir == "$default_dir" ]]; then managed=true; fi
+    if [[ $managed == true && $action == uninstall ]]; then
+        remove_releases
+        exit 0
+    fi
     if [[ $action == uninstall ]]; then
         trap - ERR
         uninstall_ninja
@@ -653,9 +732,7 @@ main() {
         *)         ;;
     esac
 
-    if [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
-        warn "No need to start this script with sudo. It asks for sudo itself, and only for the install step."
-    fi
+    (( EUID != 0 )) || fail "You must run this script without root or sudo."
 
     set_compiler
 
@@ -669,9 +746,20 @@ main() {
         log "Latest stable release: $version"
     fi
 
+    if [[ $managed == true ]]; then
+        [[ $version =~ $version_regex ]] || fail "Invalid release number: $version"
+        install_dir="/usr/local/programs/$prog_name-$version"
+        [[ ! -L $install_dir && $(realpath -m -- "$install_dir") == "$install_dir" ]] || fail "Refusing redirected prefix: $install_dir"
+        if [[ -e $install_dir/.gnu-installer || -L $install_dir/.gnu-installer ]]; then
+            [[ -f $install_dir/.gnu-installer && ! -L $install_dir/.gnu-installer &&
+               $(head -n 1 -- "$install_dir/.gnu-installer") == build-ninja.sh ]] || fail "Unrelated installation: $install_dir"
+        fi
+        manifest_file="$install_dir/share/$prog_name/install_manifest.txt"
+    fi
     # Check this before touching APT so that repeat runs are fast and change nothing
     if current="$(installed_version)" && [[ "$current" == "$version" && "$force" == false ]]; then
         log "ninja $version is already installed in $install_dir. Use --force to rebuild."
+        if [[ $managed == true && $dry_run != true ]]; then activate_release; fi
         path_report
         exit 0
     fi
@@ -712,6 +800,7 @@ main() {
     build_ninja
     smoke_test
     install_ninja
+    if [[ $managed == true ]]; then activate_release; fi
 
     log "Installed ninja $version${current:+ (replaced $current)}:"
     printf '    %s\n' "${manifest[@]}"

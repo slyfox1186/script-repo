@@ -53,7 +53,7 @@ usage() {
     fi
 
     cat <<EOF
-${heading}GNU DIFFUTILS INSTALLER${reset}
+${heading}GNU DIFFUTILS INSTALLER${reset} v1.3
   ${heading}Usage${reset}  ${command}./build-diffutils.sh${reset} [--remove]
 
 ${heading}OPTIONS${reset}
@@ -69,6 +69,7 @@ ${heading}EXAMPLES${reset}
   ${command}./build-diffutils.sh${reset}         Install diffutils-3.10.
   ${value}JOBS=4${reset} ${command}./build-diffutils.sh${reset}  Limit the build to four jobs.
 
+The installer asks before removing older releases.
 Run as a normal user. The installer uses sudo when needed.
 Install path   ${value}/usr/local/programs/diffutils-3.10${reset}
 EOF
@@ -76,8 +77,12 @@ EOF
 
 # Only dedicated release directories may be removed as a unit.
 remove_installs() {
-    local base pkg dir entry answer
+    local base pkg dir entry answer current older
     local -a roots=() admin=()
+    # An upgrade keeps the installed version and newer releases. Explicit removal has no cutoff.
+    current=$1
+    shift
+    [[ -n $current || $# -gt 0 ]] || return 0
     base=/usr/local/programs
     while (( $# )); do
         case $1 in
@@ -92,16 +97,28 @@ remove_installs() {
         [[ -d $dir && ! -L $dir ]] || continue
         entry="$dir/.gnu-installer"
         [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
+        if [[ -n $current ]]; then
+            older=${dir##*-}
+            [[ $older != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+            printf '%s\n' "$older" "$current" | sort -VCu || continue
+        fi
         if [[ -e $entry || -L $entry ]]; then
             [[ -f $entry && ! -L $entry && $(head -n 1 -- "$entry") == build-diffutils.sh ]] || continue
+        elif [[ -n $current && ! -f "$dir/bin/diff" ]]; then
+            continue
         fi
         roots+=("$dir")
     done
     if (( ! ${#roots[@]} )); then
+        [[ -z $current ]] || return 0
         printf 'No matching installation found.\n'
         return 0
     fi
-    printf 'Remove these installations and their links?\n'
+    if [[ -n $current ]]; then
+        printf 'Remove these older release directories and any listed links?\n'
+    else
+        printf 'Remove these installations and their links?\n'
+    fi
     printf '  %s\n' "${roots[@]}"
     printf 'Type yes to remove, or press Enter to cancel. '
     if ! read -r answer || [[ $answer != yes && $answer != y ]]; then
@@ -117,7 +134,7 @@ remove_installs() {
 
 for option in "$@"; do
     case $option in
-        --remove) trap - ERR; remove_installs "$@"; exit 0 ;;
+        --remove) trap - ERR; remove_installs "" "$@"; exit 0 ;;
     esac
 done
 
@@ -133,8 +150,8 @@ gnu_jobs="${JOBS:-$(nproc)}"
 
 ##  GitHub Script: https://github.com/slyfox1186/script-repo/edit/main/Bash/installer-scripts/gnu-software/build-diffutils
 ##  Purpose: build gnu diffutils
-##  Updated: 08.01.23
-##  Script version: 1.2
+##  Updated: 12.15.26
+##  Script version: 1.3
 
 if [[ "$EUID" -eq 0 ]]; then
     echo "You must run this script WITHOUT root/sudo."
@@ -142,7 +159,7 @@ if [[ "$EUID" -eq 0 ]]; then
 fi
 
 # Set the variables
-script_ver=1.2
+script_ver=1.3
 archive_dir=diffutils-3.10
 archive_url=https://ftp.gnu.org/gnu/diffutils/diffutils-3.10.tar.xz
 archive_ext="${archive_url##*.}"
@@ -252,6 +269,8 @@ sudo install -m 0644 "$cwd/installer-record" "$install_dir/.gnu-installer"
 sudo ldconfig
 
 # Prompt user to clean up files
+"$install_dir/bin/diff" --version >/dev/null || fail "Installed diff failed its version check. Keeping older releases."
+remove_installs "${install_dir##*-}"
 cleanup
 
 # Show exit message

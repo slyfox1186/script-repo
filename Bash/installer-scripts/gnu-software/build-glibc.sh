@@ -53,7 +53,7 @@ show_usage() {
     fi
 
     cat <<EOF
-${heading}GNU C LIBRARY INSTALLER${reset}
+${heading}GNU C LIBRARY INSTALLER${reset} v3.2
   ${heading}Usage${reset}  ${command}./build-glibc.sh${reset} [OPTIONS]
 
 ${heading}OPTIONS${reset}
@@ -72,7 +72,8 @@ ${heading}EXAMPLES${reset}
   ${command}./build-glibc.sh${reset}            Install glibc-2.39.
   ${command}./build-glibc.sh --verbose${reset}  Show build details.
 
-Run as root or with sudo.
+The installer asks before removing older releases.
+Run as a normal user. The installer uses sudo when needed.
 Install path   ${value}/usr/local/programs/glibc-2.39${reset}
 Installation requires a passing make check. Use the new loader explicitly.
 EOF
@@ -80,8 +81,12 @@ EOF
 
 # Only dedicated release directories may be removed as a unit.
 remove_installs() {
-    local base pkg dir entry answer
+    local base pkg dir entry answer current older
     local -a roots=() admin=()
+    # An upgrade keeps the installed version and newer releases. Explicit removal has no cutoff.
+    current=$1
+    shift
+    [[ -n $current || $# -gt 0 ]] || return 0
     base=/usr/local/programs
     while (( $# )); do
         case $1 in
@@ -96,16 +101,28 @@ remove_installs() {
         [[ -d $dir && ! -L $dir ]] || continue
         entry="$dir/.gnu-installer"
         [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
+        if [[ -n $current ]]; then
+            older=${dir##*-}
+            [[ $older != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+            printf '%s\n' "$older" "$current" | sort -VCu || continue
+        fi
         if [[ -e $entry || -L $entry ]]; then
             [[ -f $entry && ! -L $entry && $(head -n 1 -- "$entry") == build-glibc.sh ]] || continue
+        elif [[ -n $current && ! -f "$dir/include/stdio.h" ]]; then
+            continue
         fi
         roots+=("$dir")
     done
     if (( ! ${#roots[@]} )); then
+        [[ -z $current ]] || return 0
         printf 'No matching installation found.\n'
         return 0
     fi
-    printf 'Remove these installations and their links?\n'
+    if [[ -n $current ]]; then
+        printf 'Remove these older release directories and any listed links?\n'
+    else
+        printf 'Remove these installations and their links?\n'
+    fi
     printf '  %s\n' "${roots[@]}"
     printf 'Type yes to remove, or press Enter to cancel. '
     if ! read -r answer || [[ $answer != yes && $answer != y ]]; then
@@ -121,7 +138,7 @@ remove_installs() {
 
 for option in "$@"; do
     case $option in
-        --remove) trap - ERR; remove_installs "$@"; exit 0 ;;
+        --remove) trap - ERR; remove_installs "" "$@"; exit 0 ;;
     esac
 done
 
@@ -134,8 +151,8 @@ gnu_jobs="${JOBS:-$(nproc)}"
 
 # Github script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-glibc.sh
 # Purpose: Build GNU glibc
-# Updated: 03.16.24
-# Script version: 3.1
+# Updated: 12.14.26
+# Script version: 3.2
 
 # ANSI color codes
 RED='\033[0;31m'
@@ -198,7 +215,7 @@ install_dependencies() {
 
     if [[ ${#missing_deps[@]} -gt 0 ]]; then
         log "Installing missing dependencies: ${missing_deps[*]}"
-        if ! apt-get install -y "${missing_deps[@]}"; then
+        if ! sudo apt install -y "${missing_deps[@]}"; then
             fail "Failed to install dependencies."
         fi
     fi
@@ -251,11 +268,11 @@ build_glibc() {
 
 install_glibc() {
     log "Installing glibc..."
-    if ! make "-j$CPU_CORES" install; then
+    if ! sudo make "-j$CPU_CORES" install; then
         fail "Failed to install glibc."
     fi
 
-    if ! make "-j$CPU_CORES" localedata/install-locales; then
+    if ! sudo make "-j$CPU_CORES" localedata/install-locales; then
         fail "Failed to install locale files."
     fi
 }
@@ -285,10 +302,7 @@ main() {
         shift
     done
 
-    # Check if running with root or sudo access
-    if [[ "$EUID" -ne 0 ]]; then
-        fail "This script must be run with root or sudo access."
-    fi
+    (( EUID != 0 )) || fail "You must run this script without root or sudo."
 
     # Create output directory
     working=$(mktemp -d -- "/tmp/${0##*/}.XXXXXX")
@@ -300,6 +314,8 @@ main() {
         log "Build directory: $working; jobs: $CPU_CORES; prefix: $install_dir"
     fi
 
+    install_dependencies
+
     # Download archive file
     if [[ ! -f "$working/$archive_name" ]]; then
         download_archive
@@ -310,17 +326,15 @@ main() {
     # Extract archive files
     extract_archive
 
-    # Install dependencies
-    install_dependencies
-
     # Build glibc
     build_glibc
 
     # Install glibc
     install_glibc
     printf '%s\n' 'build-glibc.sh' > "$working/installer-record"
-    install -m 0644 "$working/installer-record" "$install_dir/.gnu-installer"
+    sudo install -m 0644 "$working/installer-record" "$install_dir/.gnu-installer"
 
+    remove_installs "${install_dir##*-}"
     # Clean up if requested
     if [[ "$cleanup_files" == true ]]; then
         cleanup

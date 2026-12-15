@@ -38,7 +38,7 @@ gnu_curl() {
 # Purpose: build the latest stable release of GNU Wget from source
 # Target:  Ubuntu 24.04 (works on other Debian/Ubuntu releases as well)
 # Source:  https://ftp.gnu.org/gnu/wget/
-# Script version: 2.2
+# Script version: 2.3
 #
 # What this script does, in order:
 #   1. Finds the newest release on the GNU servers (or uses --version).
@@ -54,11 +54,11 @@ gnu_curl() {
 #      is tried again with the next newest compiler.
 #   6. Checks the new binary (version, features, hardening) before installing.
 #   7. Installs through a staging directory and records every installed path
-#      in a manifest, so --remove removes exactly what was installed.
+#      in a manifest for removal from an explicit prefix.
 
 set -Eeuo pipefail
 
-script_ver="2.2"
+script_ver="2.3"
 prog_name="wget"
 version_regex='^[0-9]+(\.[0-9]+)+$'
 
@@ -76,7 +76,8 @@ metalink_url="https://github.com/metalink-dev/libmetalink/releases/download/rele
 metalink_sha256="86312620c5b64c694b91f9cc355eabbd358fa92195b3e99517504076bf9fe33a"
 
 # Defaults (all can be changed with command line options)
-install_dir="/usr/local" compiler="gcc" ssl_backend="openssl" opt_level="2" action="install"
+default_dir="/usr/local/programs/wget-VERSION"
+install_dir="$default_dir" compiler="gcc" ssl_backend="openssl" opt_level="2" action="install"
 jobs="$(nproc 2>/dev/null || echo 2)"
 version="" build_base=/tmp mirror="" keyring_file=""
 portable=false use_nls=false run_tests=false keep_build=false force=false dry_run=false assume_yes=false
@@ -89,11 +90,11 @@ compiler_dirs=(/usr/bin /usr/local/bin)
 # Working state
 manifest_file="" work_dir="" src_dir="" deps_dir="" stage_dir="" probe_dir="" tmp_manifest=""
 built_binary="" last_url="" user_path="$PATH" log_dir=""
-deps_checked=false needs_root=false
+deps_checked=false
 packages_installed=false packages_missing=false
 pkg_config="" pkg_config_path=""
 cppflags="" cflags="" ldflags="" opt_cflags="" hard_cflags="" sys_cppflags="" fortify_flags=""
-orig_args=() manifest=() skipped_flags=() make_verbose=()
+admin=() manifest=() skipped_flags=() make_verbose=()
 
 # The compiler candidates, newest first, and the one in use. cc_canon is the
 # real file behind the name that was found, and the archive tools and linker
@@ -244,11 +245,11 @@ opt_table="$(cat <<EOF
 |--skip-verify||verify_sig=false|Do not check the GPG signature of the wget|tarball. Not recommended.
 #BEHAVIOR
 -f|--force||force=true|Rebuild even if that version is already|installed in DIR.
--y|--yes||assume_yes=true|Do not prompt (passes -y to apt).
+-y|--yes||assume_yes=true|Approve APT packages only (passes -y to apt).
 |--no-deps||install_deps=false|Do not check for or install APT packages.
 |--dry-run||dry_run=true|Show what would be done and change nothing.
 |--verbose||verbose=true|Show the full configure and make output|and how the compiler and flags were chosen.
--u|--remove||action=uninstall|Remove a previous install from DIR, using|the manifest it left behind.
+-u|--remove||action=uninstall|Confirm removal of versioned directories.|With -i DIR, remove files in its manifest.
 -h|--help||action=help|Show this help.
 EOF
 )"
@@ -281,13 +282,18 @@ print_usage() {
     while IFS='|' read -r desc args; do
         printf '  %s%s%s\n  %s%s%s%s\n\n' "$CYAN" "$desc" "$NC" "$GREEN" "./${0##*/}" "${args:+ $args}" "$NC"
     done <<'EOF'
-Latest release into /usr/local|
-Per-user install, no sudo needed|-i "$HOME/.local"
+Latest release into /usr/local/programs/wget-VERSION|
+Per-user install with dependencies already installed|-i "$HOME/.local"
 Build with clang and GnuTLS, then run the tests|-c clang -S gnutls -t
 A binary you can copy to other PCs|-p -i ./wget-portable
 See whether an update is available|--check
 Remove the installed files|--remove
 EOF
+    printf '%s\n' 'The default install links the command in /usr/local/bin.' \
+        'Use --remove -i /usr/local for a previous shared-prefix install.' \
+        'Use --remove -v VERSION to select one release.' \
+        'The installer asks before removing older releases.'
+    printf '%s\n' 'Run as a normal user. Only missing packages and protected paths need sudo.'
     printf '%s--linux%s uses Linux Chrome. %s--refresh-ua%s forces a fresh lookup.\n' \
         "$YELLOW" "$NC" "$YELLOW" "$NC"
     printf '%sUse NO_COLOR to turn off terminal colors.%s\n' "$DIM" "$NC"
@@ -508,21 +514,7 @@ multiarch() {
     "$CC" -print-multiarch 2>/dev/null || dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || true
 }
 
-# Stop with an explanation and the exact command to run again with sudo.
-# The script never calls sudo itself.
-require_root() {
-    local cmd
-    [[ "$EUID" -eq 0 ]] && return 0
-    printf -v cmd '%q ' "$0" "${orig_args[@]}"
-    printf '%s[ERROR]%s %s\n' "$RED" "$NC" "$1" >&2
-    printf '        Run the script again with sudo:\n\n            %ssudo %s%s\n\n' "$BOLD" "${cmd% }" "$NC" >&2
-    # shellcheck disable=SC2016
-    printf '        Or pick a prefix you own, which needs no sudo: -i "$HOME/.local"\n' >&2
-    exit 1
-}
-
-# check_prefix_access MESSAGE: root is only needed when the prefix is not
-# writable by the current user. A dry run notes it and carries on.
+# Select sudo only for writes to a protected prefix.
 check_prefix_access() {
     local probe
     probe="$install_dir"
@@ -531,8 +523,8 @@ check_prefix_access() {
     done
     [[ -w "$probe" ]] && return 0
     [[ "$EUID" -ne 0 ]] || fail "$probe is not writable, even as root."
-    needs_root=true
-    [[ "$dry_run" == true ]] || require_root "$1"
+    [[ $dry_run == true ]] || command -v sudo >/dev/null || fail "$install_dir is not writable and sudo is not available."
+    admin=(sudo)
 }
 
 # The URL is always the last argument
@@ -626,10 +618,9 @@ required_packages() {
         packages_missing=true
         return 0
     fi
-    require_root "Installing the missing APT packages needs root: ${missing[*]}"
     [[ "$assume_yes" == true ]] && apt_opts+=(-y)
-    apt-get update
-    apt-get install "${apt_opts[@]}" "${missing[@]}"
+    sudo apt update
+    sudo apt install "${apt_opts[@]}" "${missing[@]}"
     packages_installed=true
 }
 
@@ -1075,7 +1066,7 @@ info_index() {
     local info
     info="$install_dir/share/info/$prog_name.info"
     if [[ -f "$info" ]] && command -v install-info >/dev/null; then
-        install-info "$@" --info-dir="${info%/*}" "$info" 2>/dev/null || true
+        "${admin[@]}" install-info "$@" --info-dir="${info%/*}" "$info" || warn "Could not update the Info index."
     fi
 }
 
@@ -1110,9 +1101,9 @@ install_wget() {
                 if [[ -e "$dest" || -L "$dest" ]]; then
                     config_note="kept your existing $dest"
                 else
-                    install -D -m 0644 "$src" "$dest"
+                    "${admin[@]}" install -D -m 0644 "$src" "$dest"
                     sha256sum -- "$dest" > "$work_dir/wgetrc.sha256"
-                    install -D -m 0644 "$work_dir/wgetrc.sha256" "$install_dir/share/wget/wgetrc.sha256"
+                    "${admin[@]}" install -D -m 0644 "$work_dir/wgetrc.sha256" "$install_dir/share/wget/wgetrc.sha256"
                     config_note="installed the sample $dest"
                 fi
                 continue
@@ -1120,10 +1111,16 @@ install_wget() {
             *)  ;;
         esac
         if [[ -x "$src" ]]; then mode=0755; else mode=0644; fi
-        install -D -m "$mode" "$src" "$dest"
+        "${admin[@]}" install -D -m "$mode" "$src" "$dest"
         manifest+=("$dest")
         new_set["$dest"]=1
     done < <(find "$root" \( -type f -o -type l \) -print0 | sort -z)
+    if [[ $install_dir == "/usr/local/programs/$prog_name-$version" ]]; then
+        printf '%s\n' 'build-wget.sh' > "$work_dir/installer-record"
+        "${admin[@]}" install -m 0644 "$work_dir/installer-record" "$install_dir/.gnu-installer"
+        manifest+=("$install_dir/.gnu-installer")
+        new_set["$install_dir/.gnu-installer"]=1
+    fi
     manifest+=("$manifest_file")
     new_set["$manifest_file"]=1
     info_index
@@ -1132,7 +1129,7 @@ install_wget() {
     # so an upgrade or a change of options leaves nothing orphaned
     for file in "${old_files[@]}"; do
         if safe_entry "$file" && [[ -z "${new_set["$file"]:-}" && ( -f "$file" || -L "$file" ) ]]; then
-            rm -f -- "$file"
+            "${admin[@]}" rm -f -- "$file"
             stale=$(( stale + 1 ))
         fi
     done
@@ -1148,7 +1145,7 @@ install_wget() {
 
     tmp_manifest=$(mktemp -- "$work_dir/manifest.XXXXXX")
     printf '%s\n' "${manifest[@]}" >"$tmp_manifest"
-    install -D -m 0644 "$tmp_manifest" "$manifest_file"
+    "${admin[@]}" install -D -m 0644 "$tmp_manifest" "$manifest_file"
 }
 
 uninstall_wget() {
@@ -1157,14 +1154,15 @@ uninstall_wget() {
     local -a files=()
 
     safe_entry "$manifest_file" || fail "Refusing redirected manifest: $manifest_file"
-    if [[ $install_dir == /usr/local ]]; then
-        remove_legacy_wget
-    fi
     if [[ ! -f $manifest_file ]]; then
         log "No Wget manifest at $manifest_file."
         return 0
     fi
-    check_prefix_access "Removing files from $install_dir needs root."
+    check_prefix_access
+    if [[ $dry_run != true && $install_dir =~ ^/usr/local/programs/$prog_name-[0-9]+(\.[0-9]+)*$ &&
+          -L /usr/local/bin/$prog_name && $(readlink -- "/usr/local/bin/$prog_name") == "$install_dir/bin/$prog_name" ]]; then
+        sudo unlink -- "/usr/local/bin/$prog_name"
+    fi
     mapfile -t files <"$manifest_file"
     step "Uninstall from $install_dir"
 
@@ -1174,9 +1172,9 @@ uninstall_wget() {
         digest="$install_dir/share/wget/wgetrc.sha256"
         if [[ -f $digest ]] && safe_entry "$digest"; then
             if [[ -f $sample ]] && safe_entry "$sample" && [[ $(sha256sum -- "$sample") == "$(<"$digest")" ]]; then
-                rm -f -- "$sample"
+                "${admin[@]}" rm -f -- "$sample"
             fi
-            rm -f -- "$digest"
+            "${admin[@]}" rm -f -- "$digest"
         fi
     fi
     for file in "${files[@]}"; do
@@ -1184,7 +1182,7 @@ uninstall_wget() {
         if [[ "$dry_run" == true ]]; then
             mark "$YELLOW" "-" "$file $DIM(dry run, not removed)$NC"
         elif [[ -e "$file" || -L "$file" ]]; then
-            rm -f -- "$file"
+            "${admin[@]}" rm -f -- "$file"
             mark "$RED" "-" "$file"
         fi
     done
@@ -1192,7 +1190,7 @@ uninstall_wget() {
 
     # Remove the directory this script owns, but only if it is now empty
     if [[ -d "$dir" ]]; then
-        rmdir --ignore-fail-on-non-empty -- "$dir"
+        "${admin[@]}" rmdir --ignore-fail-on-non-empty -- "$dir"
     fi
     if [[ -f "$install_dir/etc/wgetrc" ]]; then
         item "Config" "kept $install_dir/etc/wgetrc, delete it yourself if you no longer want it"
@@ -1202,6 +1200,7 @@ uninstall_wget() {
 
 check_version() {
     local latest current
+    if [[ $install_dir == "$default_dir" ]]; then install_dir=/usr/local; fi
     latest="$(latest_version)" || fail "Could not get the release list from the GNU servers."
     current="$(installed_version)" || current=""
     step "Version check"
@@ -1211,7 +1210,7 @@ check_version() {
         item "Result" "${GREEN}up to date${NC}"
         return 0
     fi
-    item "Result" "${YELLOW}update available${NC}, run: ${0##*/} -i $install_dir"
+    item "Result" "${YELLOW}update available${NC} for $install_dir"
     return 10
 }
 
@@ -1220,6 +1219,7 @@ check_version() {
 path_report() {
     local first path ver target
     target="$install_dir/bin/$prog_name"
+    if [[ /usr/local/bin/$prog_name -ef $target ]]; then target="/usr/local/bin/$prog_name"; fi
 
     first="$(PATH="$user_path"; type -P "$prog_name" || true)"
     step "wget in your PATH, in lookup order"
@@ -1246,20 +1246,70 @@ path_report() {
     fi
 }
 
-# Versions 1.x of this script installed into /usr/local/programs/wget-VERSION
-# with symlinks and an ld.so.conf.d entry.
-remove_legacy_wget() {
-    local base pkg dir entry answer folder link dest name orphan config line changed refresh
+activate_release() {
+    local link target answer old
+    old=""
+    link="/usr/local/bin/$prog_name"
+    target="$install_dir/bin/$prog_name"
+    [[ $(installed_version) == "$version" ]] || fail "Installed $prog_name failed its version check."
+    if [[ -L $link ]]; then
+        old=$(readlink -- "$link")
+        [[ $old =~ ^/usr/local/programs/$prog_name-([0-9]+(\.[0-9]+)*|latest)/bin/$prog_name$ ]] || fail "Unrelated link: $link"
+    elif [[ -e $link ]]; then
+        [[ -f $link ]] || fail "Refusing to replace $link."
+        printf 'Replace %s with a link to %s? Type yes to replace it. ' "$link" "$target"
+        if ! read -r answer || [[ $answer != yes ]]; then
+            warn "Kept $link and all previous releases."
+            return 0
+        fi
+    fi
+    if [[ $old != "$target" ]]; then
+        sudo mkdir -p -- /usr/local/bin
+        sudo ln -sfnT -- "$target" "$link"
+    fi
+    [[ $link -ef $target ]] || fail "Could not activate $target."
+    remove_releases "$version"
+}
+
+# Legacy installs without a digest can be compared to a verified new sample.
+wgetrc_unchanged() {
+    local sample digest reference
+    sample="$1/etc/wgetrc"
+    digest="$1/share/wget/wgetrc.sha256"
+    [[ -e $sample || -L $sample ]] || return 0
+    [[ -f $sample && ! -L $sample ]] || return 1
+    if [[ ! -e $digest && ! -L $digest && -n $2 ]]; then
+        reference="/usr/local/programs/wget-$2"
+        cmp -s -- "$sample" "$reference/etc/wgetrc" || return 1
+        sample="$reference/etc/wgetrc"
+        digest="$reference/share/wget/wgetrc.sha256"
+    fi
+    [[ -f $digest && ! -L $digest && -s $digest && $(sha256sum -- "$sample") == "$(<"$digest")" ]]
+}
+
+remove_releases() {
+    local base pkg dir entry answer folder link dest name orphan config line changed refresh current older
     local -a roots=() links=() destinations=() lines=()
+    current=${1:-}
     base=/usr/local/programs
 
     pkg="wget"
     for dir in "$base/$pkg-"*; do
-        [[ -d $dir && ! -L $dir ]] || continue
+        [[ -d $dir && ! -L $dir && -f $dir/bin/wget ]] || continue
         entry="$dir/.gnu-installer"
         [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
+        [[ -n $current || -z $version || $dir == "/usr/local/programs/$prog_name-$version" ]] || continue
+        if [[ -n $current ]]; then
+            older=${dir##*-}
+            [[ $older != latest ]] || continue
+            printf '%s\n' "$older" "$current" | sort -VCu || continue
+        fi
+        if ! wgetrc_unchanged "$dir" "$current"; then
+            warn "Keeping $dir because its wgetrc is modified or unverified."
+            continue
+        fi
         if [[ -e $entry || -L $entry ]]; then
-            [[ -f $entry && ! -L $entry && $(head -n 1 -- "$entry") == build-wget.sh ]] || continue
+            [[ -f $entry && ! -L $entry && $(head -n 1 -- "$entry") == @(build-wget.sh|build-all-gnu.sh) ]] || continue
         fi
         roots+=("$dir")
     done
@@ -1272,7 +1322,8 @@ remove_legacy_wget() {
             name=${name%%/*}
             orphan="$base/$name"
             [[ $dest == "$orphan/${link#/usr/local/}" ]] || continue
-            if [[ ! -e $orphan && ! -L $orphan ]]; then
+            if [[ -z $current && ! -e $orphan && ! -L $orphan ]]; then
+                [[ -z $version || $name == "$pkg-$version" ]] || continue
                 if [[ $name == "$pkg-"* && ${name#"$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]]; then
                     links+=("$link")
                     destinations+=("$dest")
@@ -1297,41 +1348,42 @@ remove_legacy_wget() {
     printf 'Type yes to remove, or press Enter to cancel. '
     if ! read -r answer || [[ $answer != yes && $answer != y ]]; then
         printf 'Cancelled.\n'
-        exit 0
+        return 0
     fi
-    check_prefix_access "Removing files from $install_dir needs root."
+    if (( EUID != 0 )); then admin=(sudo); fi
     for entry in "${!links[@]}"; do
         link=${links[entry]}
         if [[ -L $link && $(readlink -- "$link") == "${destinations[entry]}" ]]; then
-            unlink -- "$link"
+            "${admin[@]}" unlink -- "$link"
         fi
     done
     refresh=false
     for dir in "${roots[@]}"; do
-        config="/etc/ld.so.conf.d/custom_wget.conf"
-        if [[ -f $config && ! -L $config ]]; then
-            changed=false
-            lines=()
-            while IFS= read -r line || [[ -n $line ]]; do
-                if [[ $line == "$dir/lib" || $line == "$dir/lib64" || $line == "$dir/lib/"* ]]; then
-                    changed=true
-                else
-                    lines+=("$line")
+        for config in /etc/ld.so.conf.d/custom_{libs,wget}.conf; do
+            if [[ -f $config && ! -L $config ]]; then
+                changed=false
+                lines=()
+                while IFS= read -r line || [[ -n $line ]]; do
+                    if [[ $line == "$dir/lib" || $line == "$dir/lib64" || $line == "$dir/lib/"* ]]; then
+                        changed=true
+                    else
+                        lines+=("$line")
+                    fi
+                done < "$config"
+                if [[ $changed == true ]]; then
+                    if (( ${#lines[@]} )); then
+                        printf '%s\n' "${lines[@]}" | sudo tee "$config" >/dev/null
+                    else
+                        sudo unlink -- "$config"
+                    fi
+                    refresh=true
                 fi
-            done < "$config"
-            if [[ $changed == true ]]; then
-                if (( ${#lines[@]} )); then
-                    printf '%s\n' "${lines[@]}" | tee "$config" >/dev/null
-                else
-                    unlink -- "$config"
-                fi
-                refresh=true
             fi
-        fi
-        rm -rf -- "$dir"
+        done
+        "${admin[@]}" rm -rf -- "$dir"
         printf 'Removed %s\n' "$dir"
     done
-    if [[ $refresh == true ]]; then ldconfig; fi
+    if [[ $refresh == true ]]; then sudo ldconfig; fi
 }
 
 cleanup() {
@@ -1389,11 +1441,16 @@ build_with_compilers() {
 }
 
 main() {
-    local current versions i first_ok
+    local current versions i first_ok managed
     first_ok=false
 
-    orig_args=("$@")
     parse_args "$@"
+    managed=false
+    if [[ $install_dir == "$default_dir" ]]; then managed=true; fi
+    if [[ $managed == true && $action == uninstall ]]; then
+        remove_releases
+        exit 0
+    fi
     if [[ $action == uninstall ]]; then
         trap - ERR
         uninstall_wget
@@ -1410,6 +1467,7 @@ main() {
         *)         ;;
     esac
 
+    (( EUID != 0 )) || fail "You must run this script without root or sudo."
     trap cleanup EXIT
     setup_toolchain
 
@@ -1426,18 +1484,29 @@ main() {
     else
         item "Version" "$version"
     fi
+    if [[ $managed == true ]]; then
+        [[ $version =~ $version_regex ]] || fail "Invalid release number: $version"
+        install_dir="/usr/local/programs/$prog_name-$version"
+        [[ ! -L $install_dir && $(realpath -m -- "$install_dir") == "$install_dir" ]] || fail "Refusing redirected prefix: $install_dir"
+        if [[ -e $install_dir/.gnu-installer || -L $install_dir/.gnu-installer ]]; then
+            [[ -f $install_dir/.gnu-installer && ! -L $install_dir/.gnu-installer &&
+               $(head -n 1 -- "$install_dir/.gnu-installer") == @(build-wget.sh|build-all-gnu.sh) ]] || fail "Unrelated installation: $install_dir"
+        fi
+        manifest_file="$install_dir/share/$prog_name/install_manifest.txt"
+    fi
     current="$(installed_version)" || current=""
     item "Installed" "${current:-none} in $install_dir"
 
     # Check this before touching APT so that repeat runs are fast and change nothing
     if [[ "$current" == "$version" && "$force" == false ]]; then
         item "Result" "${GREEN}already up to date${NC}, use --force to rebuild"
+        if [[ $managed == true && $dry_run != true ]]; then activate_release; fi
         path_report
         exit 0
     fi
 
     # Fail now, before anything is downloaded or built
-    check_prefix_access "Writing to $install_dir needs root."
+    check_prefix_access
     [[ "$install_dir" == "/usr" ]] && warn "Installing into /usr overwrites the files of the APT wget package."
     discover_compilers
     required_packages
@@ -1463,7 +1532,7 @@ main() {
 
     if [[ "$dry_run" == true ]]; then
         item "Signature" "$([[ "$verify_sig" == true ]] && echo "will be checked with gpgv" || echo "will NOT be checked")"
-        [[ "$needs_root" == true ]] && item "Needs sudo" "yes, to write to $install_dir"
+        (( ${#admin[@]} )) && item "Needs sudo" "yes, to write to $install_dir"
         if [[ "${#cc_paths[@]}" -gt 0 ]]; then
             make_probe_dir
             for (( i = 0; i < ${#cc_paths[@]}; i++ )); do
@@ -1504,6 +1573,7 @@ main() {
     [[ "$use_hardening" == true ]] && hardening_report
     [[ "$run_tests" == true ]] && run_test_suite
     install_wget
+    if [[ $managed == true ]]; then activate_release; fi
     path_report
 
     step "Done"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-script_ver="1.3"
+script_ver="1.4"
 
 TMPDIR=/tmp
 TMP=/tmp
@@ -79,7 +79,7 @@ ${heading}EXAMPLES${reset}
   ${command}./build-automake.sh${reset}                Install Automake 1.16.5.
   ${command}./build-automake.sh --prefix /opt${reset}  Install under /opt/automake.
 
-Run as root or with sudo.
+Run as a normal user. The installer uses sudo when needed.
 Default install path   ${value}/usr/local/programs/automake${reset}
 EOF
 }
@@ -130,7 +130,7 @@ remove_installs() {
         printf 'Cancelled.\n'
         return 0
     fi
-    if (( EUID != 0 )); then admin=(sudo); fi
+    if (( EUID != 0 )) && [[ ! -w $base ]]; then admin=(sudo); fi
     for entry in "${!links[@]}"; do
         link=${links[entry]}
         if [[ -L $link && $(readlink -- "$link") == "${destinations[entry]}" ]]; then
@@ -156,7 +156,7 @@ esac
 gnu_jobs="${JOBS:-$(nproc)}"
 [[ "$gnu_jobs" =~ ^[1-9][0-9]*$ ]] || { printf 'JOBS must be a positive integer.\n' >&2; exit 1; }
 
-# Build GNU Automake - v1.3 - 12.13.26
+# Build GNU Automake - v1.4 - 12.14.26
 # GitHub: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-automake.sh
 
 set -Ee -o pipefail
@@ -204,13 +204,22 @@ fail() {
 
 install_deps() {
     log_msg "Installing dependencies..."
-    if command -v apt-get >/dev/null 2>&1; then
-        sudo apt-get update
-        sudo apt-get install -y --no-install-recommends autoconf autoconf-archive autogen automake autopoint autotools-dev binutils bison build-essential bzip2 ccache curl libc6-dev libtool libtool-bin lzip xz-utils m4 nasm texinfo zlib1g-dev yasm
+    local pkg
+    local -a packages=() missing=()
+    if command -v apt >/dev/null 2>&1; then
+        packages=(autoconf autoconf-archive autogen automake autopoint autotools-dev binutils bison build-essential bzip2 ccache curl libc6-dev libtool libtool-bin lzip xz-utils m4 nasm texinfo zlib1g-dev yasm)
+        for pkg in "${packages[@]}"; do
+            if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
+                missing+=("$pkg")
+            fi
+        done
+        (( ${#missing[@]} )) || return 0
+        sudo apt update
+        sudo apt install -y --no-install-recommends "${missing[@]}"
     elif command -v dnf >/dev/null 2>&1; then
-        dnf install -y autoconf autoconf-archive autogen automake autopoint autotools-dev binutils bison bzip2 ccache curl gcc gcc-c++ kernel-devel libpth-devel libtool libtool-ltdl-devel lzip lzma-devel m4 make nasm perl-Thread-Queue tar texinfo xz yasm zlib-devel
+        sudo dnf install -y autoconf autoconf-archive autogen automake autopoint autotools-dev binutils bison bzip2 ccache curl gcc gcc-c++ kernel-devel libpth-devel libtool libtool-ltdl-devel lzip lzma-devel m4 make nasm perl-Thread-Queue tar texinfo xz yasm zlib-devel
     elif command -v pacman >/dev/null 2>&1; then
-        pacman -S --noconfirm --needed autoconf autoconf-archive autogen automake gettext binutils bison bzip2 ccache curl gcc libtool m4 make nasm texinfo xz yasm zlib
+        sudo pacman -S --noconfirm --needed autoconf autoconf-archive autogen automake gettext binutils bison bzip2 ccache curl gcc libtool m4 make nasm texinfo xz yasm zlib
     else
         fail "Unsupported package manager. Please install the required dependencies manually."
     fi
@@ -263,16 +272,16 @@ compile_build() {
 
 install_build() {
     log_msg "Installing..."
-    make install
+    "${admin[@]}" make install
     printf '%s\n' 'build-automake.sh' > "$build_dir/installer-record"
-    install -m 0644 "$build_dir/installer-record" "$install_prefix/$program_name/.gnu-installer"
+    "${admin[@]}" install -m 0644 "$build_dir/installer-record" "$install_prefix/$program_name/.gnu-installer"
 }
 
 create_symlinks() {
     local file target
     local -a updates=()
     log_msg "Creating symlinks..."
-    mkdir -p "$install_prefix/bin"
+    "${admin[@]}" mkdir -p "$install_prefix/bin"
     for file in "$install_prefix/$program_name/bin/"*; do
         [[ -e "$file" || -L "$file" ]] || continue
         target="$install_prefix/bin/${file##*/}"
@@ -283,22 +292,27 @@ create_symlinks() {
         updates+=("$file")
     done
     for file in "${updates[@]}"; do
-        ln -sT -- "$file" "$install_prefix/bin/${file##*/}"
+        "${admin[@]}" ln -sT -- "$file" "$install_prefix/bin/${file##*/}"
     done
 }
 
 copy_m4_files() {
     log_msg "Copying M4 files..."
-    mkdir -p "$install_prefix/share/aclocal"
+    "${admin[@]}" mkdir -p "$install_prefix/share/aclocal"
     local file target
-    mkdir -p "$install_prefix/automake/share/aclocal"
+    local -a sources=() copies=()
+    "${admin[@]}" mkdir -p "$install_prefix/automake/share/aclocal"
     for file in /usr/share/aclocal/*.m4; do
         [[ -f $file ]] || continue
         target="$install_prefix/share/aclocal/${file##*/}"
         [[ ! -e $target && ! -L $target ]] || continue
-        cp -- "$file" "$install_prefix/automake/share/aclocal/"
-        ln -sT -- "$install_prefix/automake/share/aclocal/${file##*/}" "$target"
+        sources+=("$file")
+        copies+=("$install_prefix/automake/share/aclocal/${file##*/}")
     done
+    if (( ${#sources[@]} )); then
+        "${admin[@]}" cp -t "$install_prefix/automake/share/aclocal" -- "${sources[@]}"
+        "${admin[@]}" ln -s -t "$install_prefix/share/aclocal" -- "${copies[@]}"
+    fi
 }
 
 cleanup() {
@@ -317,14 +331,19 @@ cleanup() {
 }
 
 main() {
+    local probe
+    local -a admin=()
     parse_args "$@"
     [[ $install_prefix == /* ]] || fail "Prefix must be an absolute path."
     install_prefix=$(realpath -m -- "$install_prefix")
     [[ $install_prefix != / ]] || fail "Do not use / as the prefix."
 
-    if [[ "$EUID" -ne 0 ]]; then
-        fail "You must run this script with root or sudo."
-    fi
+    (( EUID != 0 )) || fail "You must run this script without root or sudo."
+    probe="$install_prefix"
+    while [[ ! -e $probe ]]; do
+        probe=$(dirname -- "$probe")
+    done
+    if [[ ! -w $probe ]]; then admin=(sudo); fi
 
     build_dir=$(mktemp -d -- "/tmp/${0##*/}.XXXXXX")
     CCACHE_TEMPDIR="$build_dir/ccache-tmp"

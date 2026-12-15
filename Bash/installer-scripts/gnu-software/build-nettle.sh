@@ -53,7 +53,7 @@ show_usage() {
     fi
 
     cat <<EOF
-${heading}NETTLE INSTALLER${reset}
+${heading}NETTLE INSTALLER${reset} v2.2
   ${heading}Usage${reset}  ${command}./build-nettle.sh${reset} [OPTIONS]
 
 ${heading}OPTIONS${reset}
@@ -72,6 +72,7 @@ ${heading}EXAMPLES${reset}
   ${command}./build-nettle.sh${reset}            Install nettle-3.9.1.
   ${command}./build-nettle.sh --verbose${reset}  Show build details.
 
+The installer asks before removing older releases.
 Run as a normal user. The installer uses sudo when needed.
 Install path   ${value}/usr/local/programs/nettle-3.9.1${reset}
 EOF
@@ -79,8 +80,12 @@ EOF
 
 # Only dedicated release directories may be removed as a unit.
 remove_installs() {
-    local base pkg dir entry answer folder link dest name orphan
+    local base pkg dir entry answer folder link dest name orphan current older
     local -a roots=() admin=() links=() destinations=()
+    # An upgrade keeps the installed version and newer releases. Explicit removal has no cutoff.
+    current=$1
+    shift
+    [[ -n $current || $# -gt 0 ]] || return 0
     base=/usr/local/programs
     while (( $# )); do
         case $1 in
@@ -95,11 +100,19 @@ remove_installs() {
         [[ -d $dir && ! -L $dir ]] || continue
         entry="$dir/.gnu-installer"
         [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
+        if [[ -n $current ]]; then
+            older=${dir##*-}
+            [[ $older != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+            printf '%s\n' "$older" "$current" | sort -VCu || continue
+        fi
         if [[ -e $entry || -L $entry ]]; then
             [[ -f $entry && ! -L $entry && $(head -n 1 -- "$entry") == build-nettle.sh ]] || continue
+        elif [[ -n $current && ! -f "$dir/include/nettle/nettle-meta.h" ]]; then
+            continue
         fi
         roots+=("$dir")
     done
+    if [[ -n $current && ${#roots[@]} -eq 0 ]]; then return 0; fi
     folder=/usr/local/bin
     if [[ -d $folder ]]; then
         while IFS= read -r -d '' link && IFS= read -r -d '' dest; do
@@ -109,7 +122,7 @@ remove_installs() {
             name=${name%%/*}
             orphan="$base/$name"
             [[ $dest == "$orphan/${link#/usr/local/}" ]] || continue
-            if [[ ! -e $orphan && ! -L $orphan ]]; then
+            if [[ -z $current && ! -e $orphan && ! -L $orphan ]]; then
                 if [[ $name == "$pkg-"* && ${name#"$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]]; then
                     links+=("$link")
                     destinations+=("$dest")
@@ -128,7 +141,11 @@ remove_installs() {
         printf 'No matching installation found.\n'
         return 0
     fi
-    printf 'Remove the following release directories and matching links?\n'
+    if [[ -n $current ]]; then
+        printf 'Remove these older release directories and any listed links?\n'
+    else
+        printf 'Remove the following release directories and matching links?\n'
+    fi
     if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
     if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
     printf 'Type yes to remove, or press Enter to cancel. '
@@ -151,7 +168,7 @@ remove_installs() {
 
 for option in "$@"; do
     case $option in
-        --remove) trap - ERR; remove_installs "$@"; exit 0 ;;
+        --remove) trap - ERR; remove_installs "" "$@"; exit 0 ;;
     esac
 done
 
@@ -164,8 +181,8 @@ gnu_jobs="${JOBS:-$(nproc)}"
 
 ##  Github Script: https://github.com/slyfox1186/script-repo/edit/main/Bash/installer-scripts/gnu-software/build-nettle
 ##  Purpose: build gnu nettle
-##  Updated: 08.01.23
-##  Script version: 2.1
+##  Updated: 12.15.26
+##  Script version: 2.2
 
 # Colors
 RED='\033[0;31m'
@@ -177,7 +194,7 @@ NC='\033[0m'
 verbose=false
 silent=false
 cleanup_files=false
-script_ver="2.1"
+script_ver="2.2"
 archive_dir="nettle-3.9.1"
 archive_url="https://ftp.gnu.org/gnu/nettle/nettle-3.9.1.tar.gz"
 archive_ext="${archive_url##*.}"
@@ -332,6 +349,7 @@ for file in "$install_dir"/bin/*; do
     sudo ln -sfnT -- "$file" "$target" || fail "Could not link $target."
 done
 
+remove_installs "${install_dir##*-}"
 # Cleanup if requested
 if [ "$cleanup_files" = true ]; then
     cleanup

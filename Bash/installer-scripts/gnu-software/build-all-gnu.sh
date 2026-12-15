@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-script_ver="1.6"
+script_ver="1.7"
 
 TMPDIR=/tmp
 TMP=/tmp
@@ -56,8 +56,8 @@ gnu_wget() {
 
 # GitHub: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-all-gnu.sh
 # Purpose: Build various GNU programs from source code
-# Updated: 12.13.26
-# Version: 1.6
+# Updated: 12.15.26
+# Version: 1.7
 
 if [[ -t 1 && -z "${NO_COLOR:-}" && ${TERM:-} != dumb ]]; then
     CYAN=$'\033[1;36m'
@@ -252,15 +252,36 @@ ${CYAN}${BOLD}EXAMPLES${NC}
   ${GREEN}./build-all-gnu.sh -p bash,make,grep${NC}  Install three programs.
   ${GREEN}./build-all-gnu.sh -p all${NC}             Install every listed program.
 
+The installer asks before removing older releases.
 Run as a normal user. The installer uses sudo when needed.
 Install path   ${YELLOW}/usr/local/programs/NAME-VERSION${NC}
 EOF
 }
 
+# Legacy installs without a digest can be compared to a verified new sample.
+wgetrc_unchanged() {
+    local sample digest reference
+    sample="$1/etc/wgetrc"
+    digest="$1/share/wget/wgetrc.sha256"
+    [[ -e $sample || -L $sample ]] || return 0
+    [[ -f $sample && ! -L $sample ]] || return 1
+    if [[ ! -e $digest && ! -L $digest && -n $2 ]]; then
+        reference="/usr/local/programs/wget-$2"
+        cmp -s -- "$sample" "$reference/etc/wgetrc" || return 1
+        sample="$reference/etc/wgetrc"
+        digest="$reference/share/wget/wgetrc.sha256"
+    fi
+    [[ -f $digest && ! -L $digest && -s $digest && $(sha256sum -- "$sample") == "$(<"$digest")" ]]
+}
+
 # Only dedicated release directories may be removed as a unit.
 remove_installs() {
-    local base pkg dir entry answer folder link dest name orphan config line changed refresh
+    local base pkg dir entry answer artifact folder link dest name orphan config line changed refresh current older owner
     local -a roots=() admin=() selected=() links=() destinations=() lines=()
+    # An upgrade keeps the installed version and newer releases. Explicit removal has no cutoff.
+    current=$1
+    shift
+    [[ -n $current || $# -gt 0 ]] || return 0
     base=/usr/local/programs
     selected=("${available_programs[@]}")
     while (( $# )); do
@@ -285,13 +306,32 @@ remove_installs() {
             [[ -d $dir && ! -L $dir ]] || continue
             entry="$dir/.gnu-installer"
             [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
+            if [[ -n $current ]]; then
+                case $pkg in
+                    autoconf-archive) artifact=share/info/autoconf-archive.info ;;
+                    texinfo) artifact=bin/texi2any ;;
+                    *) artifact=bin/$pkg ;;
+                esac
+                older=${dir##*-}
+                [[ $older != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+                printf '%s\n' "$older" "$current" | sort -VCu || continue
+            fi
             if [[ -e $entry || -L $entry ]]; then
-                [[ -f $entry && ! -L $entry && $(head -n 1 -- "$entry") == build-all-gnu.sh ]] || continue
+                [[ -f $entry && ! -L $entry ]] || continue
+                owner=$(head -n 1 -- "$entry") || continue
+                [[ $owner == build-all-gnu.sh || ( -n $current && $owner == "build-$pkg.sh" ) ]] || continue
+            elif [[ -n $current && ! -f "$dir/$artifact" ]]; then
+                continue
+            fi
+            if [[ $pkg == wget ]] && ! wgetrc_unchanged "$dir" "$current"; then
+                printf 'Keeping %s because its wgetrc is modified or unverified.\n' "$dir" >&2
+                continue
             fi
             roots+=("$dir")
         done
     done
-    for folder in "/usr/local/bin" "/usr/local/include" "/usr/local/lib/pkgconfig"; do
+    if [[ -n $current && ${#roots[@]} -eq 0 ]]; then return 0; fi
+    for folder in "/usr/local/bin" "/usr/local/include" "/usr/local/lib/pkgconfig" "/usr/local/share/man/man1"; do
         [[ -d $folder ]] || continue
         while IFS= read -r -d '' link && IFS= read -r -d '' dest; do
             [[ ${link##*/} == "${dest##*/}" ]] || continue
@@ -300,7 +340,7 @@ remove_installs() {
             name=${name%%/*}
             orphan="$base/$name"
             [[ $dest == "$orphan/${link#/usr/local/}" ]] || continue
-            if [[ ! -e $orphan && ! -L $orphan ]]; then
+            if [[ -z $current && ! -e $orphan && ! -L $orphan ]]; then
                 for pkg in "${selected[@]}"; do
                     if [[ $name == "$pkg-"* && ${name#"$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]]; then
                         links+=("$link")
@@ -322,7 +362,11 @@ remove_installs() {
         printf 'No matching installation found.\n'
         return 0
     fi
-    printf 'Remove the following release directories and matching links?\n'
+    if [[ -n $current ]]; then
+        printf 'Remove these older release directories and any listed links?\n'
+    else
+        printf 'Remove the following release directories and matching links?\n'
+    fi
     if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
     if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
     printf 'Type yes to remove, or press Enter to cancel. '
@@ -339,8 +383,8 @@ remove_installs() {
     done
     refresh=false
     for dir in "${roots[@]}"; do
-        for config in /etc/ld.so.conf.d/custom_{libs,make}.conf; do
-            [[ $config != */custom_make.conf || $dir == "$base/make-"* ]] || continue
+        pkg=${dir##*/}
+        for config in /etc/ld.so.conf.d/custom_libs.conf "/etc/ld.so.conf.d/custom_${pkg%-*}.conf"; do
             [[ -f $config && ! -L $config ]] || continue
             changed=false
             lines=()
@@ -368,7 +412,7 @@ remove_installs() {
 
 for option in "$@"; do
     case $option in
-        --remove) trap - ERR; remove_installs "$@"; exit 0 ;;
+        --remove) trap - ERR; remove_installs "" "$@"; exit 0 ;;
     esac
 done
 
@@ -602,8 +646,17 @@ configure_build() {
 }
 
 compile_and_install() {
+    local record_sample
+    record_sample=false
+    if [[ $prog_name == wget && ! -e $install_dir/etc/wgetrc && ! -L $install_dir/etc/wgetrc ]]; then
+        record_sample=true
+    fi
     make "-j$gnu_jobs" || fail "Failed to execute: make build. Line: $LINENO"
     sudo make install || fail "Failed to execute: make install. Line: $LINENO"
+    if [[ $record_sample == true && -f $install_dir/etc/wgetrc && ! -L $install_dir/etc/wgetrc ]]; then
+        sha256sum -- "$install_dir/etc/wgetrc" > "$cwd/wgetrc.sha256"
+        sudo install -D -m 0644 "$cwd/wgetrc.sha256" "$install_dir/share/wget/wgetrc.sha256"
+    fi
     printf '%s\n' 'build-all-gnu.sh' > "$cwd/installer-record"
     sudo install -m 0644 "$cwd/installer-record" "$install_dir/.gnu-installer"
 }
@@ -677,6 +730,12 @@ build_program() {
     create_soft_links "$install_dir"
     if [[ $prog_name != make ]]; then ld_linker_path; fi
     cd "$previous_dir" || fail "Failed to return to $previous_dir. Line: $LINENO"
+    case $prog_name in
+        autoconf-archive) [[ -f "$install_dir/share/info/autoconf-archive.info" ]] || fail "Missing Autoconf Archive installation." ;;
+        texinfo) "$install_dir/bin/texi2any" --version >/dev/null || fail "Installed texi2any failed its version check." ;;
+        *) "$install_dir/bin/$prog_name" --version >/dev/null || fail "Installed $prog_name failed its version check." ;;
+    esac
+    remove_installs "${version:?}" -p "$prog_name"
     cleanup
 }
 

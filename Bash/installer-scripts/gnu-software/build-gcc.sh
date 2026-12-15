@@ -4,8 +4,8 @@
 # Purpose: Build GNU GCC from signed release tarballs
 # GCC versions available: 10-16
 # Features: Automatically sources the latest release of each major version.
-# Updated: 12.14.2026
-# Script version: 2.2
+# Updated: 12.15.2026
+# Script version: 2.3
 
 # TMPDIR is the variable Linux tools read (mktemp, gcc, sort, Python's tempfile).
 TMPDIR=/tmp
@@ -81,7 +81,7 @@ set -euo pipefail
 # Keep the original console streams on fd 3 (stdout) and fd 4 (stderr).
 exec 3>&1 4>&2
 
-SCRIPT_VERSION="2.2"
+SCRIPT_VERSION="2.3"
 saved_binary_root="$PWD"
 default_prefix_root="/usr/local/programs"
 default_target_arch="x86_64-linux-gnu" # Used only when the host triplet cannot be detected
@@ -177,7 +177,7 @@ usage() {
     fi
 
     cat <<EOF
-${heading}GNU COMPILER COLLECTION INSTALLER${reset} (GCC ${versions[0]}-${versions[-1]})
+${heading}GNU COMPILER COLLECTION INSTALLER${reset} v${SCRIPT_VERSION} (GCC ${versions[0]}-${versions[-1]})
   ${heading}Usage${reset}  ${command}./build-gcc.sh${reset} [OPTIONS]
 
 ${heading}OPTIONS${reset}
@@ -208,6 +208,7 @@ ${heading}EXAMPLES${reset}
   ${command}./build-gcc.sh --generic -O 2${reset}  Use generic tuning and -O2.
   ${command}JOBS=8 ./build-gcc.sh -v${reset}       Use 8 build jobs and show progress.
 
+The installer asks before removing older releases.
 Run as a normal user. The installer uses sudo when needed.
 Default install path   ${value}${default_prefix_root}/gcc-VERSION${reset}
                        Missing directories are created automatically.
@@ -216,8 +217,12 @@ EOF
 
 # Only dedicated release directories may be removed as a unit.
 remove_installs() {
-    local base pkg dir entry answer preview folder link dest name orphan config line changed refresh
+    local base pkg dir entry answer preview folder link dest name orphan config line changed refresh current older
     local -a roots=() admin=() links=() destinations=() lines=()
+    # An upgrade keeps the installed version and newer releases. Explicit removal has no cutoff.
+    current=$1
+    shift
+    [[ -n $current || $# -gt 0 ]] || return 0
     base=$default_prefix_root
     preview=0
     while (( $# )); do
@@ -240,11 +245,20 @@ remove_installs() {
         [[ -d $dir && ! -L $dir ]] || continue
         entry="$dir/.gnu-installer"
         [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
+        if [[ -n $current ]]; then
+            older=${dir##*-}
+            [[ $older != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+            [[ ${older%%.*} == "${current%%.*}" ]] || continue
+            printf '%s\n' "$older" "$current" | sort -VCu || continue
+        fi
         if [[ -e $entry || -L $entry ]]; then
             [[ -f $entry && ! -L $entry && $(head -n 1 -- "$entry") == build-gcc.sh ]] || continue
+        elif [[ -n $current && ! -f "$dir/bin/gcc-${current%%.*}" ]]; then
+            continue
         fi
         roots+=("$dir")
     done
+    if [[ -n $current && ${#roots[@]} -eq 0 ]]; then return 0; fi
     for folder in "/usr/local/bin" "/usr/local/lib/pkgconfig"; do
         [[ -d $folder ]] || continue
         while IFS= read -r -d '' link && IFS= read -r -d '' dest; do
@@ -253,7 +267,7 @@ remove_installs() {
             name=${dest#"$base/"}
             name=${name%%/*}
             orphan="$base/$name"
-            if [[ ! -e $orphan && ! -L $orphan ]]; then
+            if [[ -z $current && ! -e $orphan && ! -L $orphan ]]; then
                 if [[ $name == "$pkg-"* && ${name#"$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]]; then
                     links+=("$link")
                     destinations+=("$dest")
@@ -272,7 +286,11 @@ remove_installs() {
         printf 'No matching installation found.\n'
         return 0
     fi
-    printf 'Remove the following release directories and matching links?\n'
+    if [[ -n $current ]]; then
+        printf 'Remove these older release directories and any listed links?\n'
+    else
+        printf 'Remove the following release directories and matching links?\n'
+    fi
     if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
     if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
     if (( preview )); then return 0; fi
@@ -320,7 +338,7 @@ remove_installs() {
 for option in "$@"; do
     if [[ $option == --remove ]]; then
         remove_status=0
-        remove_installs "$@" || remove_status=$?
+        remove_installs "" "$@" || remove_status=$?
         exit "$remove_status"
     fi
 done
@@ -1220,6 +1238,9 @@ build_gcc_version() {
     if (( ! keep_build_dir )); then
         # Free the space before the next version starts.
         rm -rf -- "$gcc_source_dir" "${build_dir:?}/$gcc_tarball"
+    fi
+    if [[ -z $user_prefix ]] && "$install_prefix/bin/gcc-${version%%.*}" --version >/dev/null; then
+        remove_installs "$version"
     fi
     log NOTICE "GCC $version: finished"
 }

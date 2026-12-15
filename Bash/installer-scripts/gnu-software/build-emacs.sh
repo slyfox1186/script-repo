@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-script_ver="2.2"
+script_ver="2.3"
 
 TMPDIR=/tmp
 TMP=/tmp
@@ -80,6 +80,7 @@ ${heading}EXAMPLES${reset}
   ${command}./build-emacs.sh${reset}                Install Emacs 29.1.
   ${command}./build-emacs.sh -p /opt/emacs${reset}  Use a custom prefix.
 
+The installer asks before removing older releases.
 Run as a normal user. The installer uses sudo when needed.
 Default install path   ${value}/usr/local/programs/emacs-VERSION${reset}
 EOF
@@ -87,8 +88,12 @@ EOF
 
 # Only dedicated release directories may be removed as a unit.
 remove_installs() {
-    local base pkg dir entry answer version custom folder link dest file parent orphan
+    local base pkg dir entry answer version custom folder link dest file parent orphan current older
     local -a files=() roots=() admin=() links=() destinations=()
+    # An upgrade keeps the installed version and newer releases. Explicit removal has no cutoff.
+    current=$1
+    shift
+    [[ -n $current || $# -gt 0 ]] || return 0
     base=/usr/local/programs
     version=""
     custom=""
@@ -120,11 +125,19 @@ remove_installs() {
             [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
             [[ -z $version || $dir == "$base/$pkg-$version" ]] || continue
         fi
+        if [[ -n $current ]]; then
+            older=${dir##*-}
+            [[ $older != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+            printf '%s\n' "$older" "$current" | sort -VCu || continue
+        fi
         if [[ -e $entry || -L $entry ]]; then
             [[ -f $entry && ! -L $entry && $(head -n 1 -- "$entry") == build-emacs.sh ]] || continue
+        elif [[ -n $current && ! -f "$dir/bin/emacs" ]]; then
+            continue
         fi
         roots+=("$dir")
     done
+    if [[ -n $current && ${#roots[@]} -eq 0 ]]; then return 0; fi
     if [[ -n $custom && ${#roots[@]} -eq 0 ]]; then
         printf 'No matching Emacs inventory in %s. Nothing removed.\n' "$custom"
         return 0
@@ -146,7 +159,7 @@ remove_installs() {
             [[ ${link##*/} == "${dest##*/}" ]] || continue
             if [[ -z $custom && $dest == "$base/emacs-"*"/bin/${link##*/}" ]]; then
                 orphan=${dest%/bin/*}
-                if [[ ! -e $orphan && ! -L $orphan && ${orphan#"$base/emacs-"} =~ ^[0-9]+(\.[0-9]+)+$ &&
+                if [[ -z $current && ! -e $orphan && ! -L $orphan && ${orphan#"$base/emacs-"} =~ ^[0-9]+(\.[0-9]+)+$ &&
                       ( -z $version || $orphan == "$base/emacs-$version" ) ]]; then
                     links+=("$link")
                     destinations+=("$dest")
@@ -167,7 +180,11 @@ remove_installs() {
         printf 'No matching installation found.\n'
         return 0
     fi
-    printf 'Remove these installations and their links?\n'
+    if [[ -n $current ]]; then
+        printf 'Remove these older release directories and any listed links?\n'
+    else
+        printf 'Remove these installations and their links?\n'
+    fi
     if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
     if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
     printf 'Type yes to remove, or press Enter to cancel. '
@@ -198,14 +215,14 @@ remove_installs() {
 
 for option in "$@"; do
     case $option in
-        --remove) trap - ERR; remove_installs "$@"; exit 0 ;;
+        --remove) trap - ERR; remove_installs "" "$@"; exit 0 ;;
     esac
 done
 
 ##  GitHub Script: https://github.com/slyfox1186/script-repo/edit/main/Bash/installer-scripts/gnu-software/build-emacs
 ##  Purpose: Build GNU Emacs from source
-##  Updated: 12.13.26
-##  Script version: 2.2
+##  Updated: 12.15.26
+##  Script version: 2.3
 
 # Color Codes
 RED='\033[0;31m'
@@ -436,6 +453,10 @@ gnu_jobs="${JOBS:-$(nproc)}"
 build_emacs
 link_binaries
 
+if [[ $INSTALL_DIR == "/usr/local/programs/emacs-$VERSION" ]]; then
+    "$INSTALL_DIR/bin/emacs" --version >/dev/null || fail "Installed emacs failed its version check. Keeping older releases."
+    remove_installs "$VERSION"
+fi
 log "Installation completed successfully."
 
 cleanup

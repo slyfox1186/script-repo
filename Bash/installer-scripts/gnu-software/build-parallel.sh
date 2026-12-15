@@ -74,6 +74,7 @@ ${heading}EXAMPLES${reset}
   ${command}./build-parallel.sh --version 20261122${reset}  Switch to a dated release.
   ${value}JOBS=4${reset} ${command}./build-parallel.sh --force${reset}      Rebuild with up to four jobs.
 
+The installer asks before removing older releases.
 Run as a normal user. The installer uses sudo to install releases in
 ${value}$INSTALL_ROOT/parallel-YYYYMMDD${reset} and update command and manual links.
 If a build or install fails, the installer prints the saved log path.
@@ -82,8 +83,12 @@ EOF
 
 # Only dedicated release directories may be removed as a unit.
 remove_installs() {
-    local base pkg dir entry answer version folder link dest name orphan
+    local base pkg dir entry answer version folder link dest name orphan config current older owner
     local -a roots=() admin=() links=() destinations=()
+    # An upgrade keeps the installed version and newer releases. Explicit removal has no cutoff.
+    current=$1
+    shift
+    [[ -n $current || $# -gt 0 ]] || return 0
     base=/usr/local/programs
     version=""
     while (( $# )); do
@@ -104,11 +109,21 @@ remove_installs() {
         entry="$dir/.gnu-installer"
         [[ ${dir#"$base/$pkg-"} =~ ^([0-9]{8}|latest)$ ]] || continue
         [[ -z $version || $dir == "$base/$pkg-$version" ]] || continue
+        if [[ -n $current ]]; then
+            older=${dir##*-}
+            [[ $older != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+            printf '%s\n' "$older" "$current" | sort -VCu || continue
+        fi
         if [[ -e $entry || -L $entry ]]; then
-            [[ -f $entry && ! -L $entry && $(head -n 1 -- "$entry") == build-parallel.sh ]] || continue
+            [[ -f $entry && ! -L $entry ]] || continue
+            owner=$(head -n 1 -- "$entry") || continue
+            [[ $owner == build-parallel.sh || ( -n $current && $owner == "build-all-gnu.sh" ) ]] || continue
+        elif [[ -n $current && ! -f "$dir/bin/$pkg" ]]; then
+            continue
         fi
         roots+=("$dir")
     done
+    if [[ -n $current && ${#roots[@]} -eq 0 ]]; then return 0; fi
     for folder in "/usr/local/bin" "/usr/local/share/man/man1"; do
         [[ -d $folder ]] || continue
         while IFS= read -r -d '' link && IFS= read -r -d '' dest; do
@@ -118,7 +133,7 @@ remove_installs() {
             name=${name%%/*}
             orphan="$base/$name"
             [[ $dest == "$orphan/${link#/usr/local/}" ]] || continue
-            if [[ ! -e $orphan && ! -L $orphan ]]; then
+            if [[ -z $current && ! -e $orphan && ! -L $orphan ]]; then
                 if [[ $name == "$pkg-"* && ${name#"$pkg-"} =~ ^([0-9]{8}|latest)$ ]]; then
                     [[ -z $version || $name == "$pkg-$version" ]] || continue
                     links+=("$link")
@@ -138,7 +153,11 @@ remove_installs() {
         printf 'No matching installation found.\n'
         return 0
     fi
-    printf 'Remove the following release directories and matching links?\n'
+    if [[ -n $current ]]; then
+        printf 'Remove these older release directories and any listed links?\n'
+    else
+        printf 'Remove the following release directories and matching links?\n'
+    fi
     if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
     if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
     printf 'Type yes to remove, or press Enter to cancel. '
@@ -154,6 +173,11 @@ remove_installs() {
         fi
     done
     for dir in "${roots[@]}"; do
+        config=/etc/ld.so.conf.d/custom_libs.conf
+        if [[ -f $config && ! -L $config ]] && grep -Fxq -- "$dir/lib" "$config"; then
+            "${admin[@]}" sed -i "\|^${dir//./\\.}/lib\$|d" "$config"
+            "${admin[@]}" ldconfig
+        fi
         "${admin[@]}" rm -rf -- "$dir"
         printf 'Removed %s\n' "$dir"
     done
@@ -161,7 +185,7 @@ remove_installs() {
 
 for option in "$@"; do
     case $option in
-        --remove) remove_installs "$@"; exit 0 ;;
+        --remove) remove_installs "" "$@"; exit 0 ;;
     esac
 done
 
@@ -193,11 +217,8 @@ done
 
 jobs=${JOBS:-$(nproc)}
 [[ $jobs =~ ^[1-9][0-9]*$ ]] || die "JOBS must be a positive integer."
-SUDO=()
-if (( EUID != 0 )); then
-    SUDO=(sudo)
-fi
-require_tools perl readlink ln "${SUDO[@]}"
+(( EUID != 0 )) || die "You must run this script without root or sudo."
+require_tools perl readlink ln sudo
 
 gnu_curl() {
     local agent
@@ -249,7 +270,7 @@ build_release() {
     fi
 
     log "Installing into $prefix ..."
-    if ! (cd "$src_dir" && "${SUDO[@]}" make install) 2>&1 | tee -a "$build_log"; then
+    if ! (cd "$src_dir" && sudo make install) 2>&1 | tee -a "$build_log"; then
         trap - EXIT
         die "Installation failed. See $build_log"
     fi
@@ -274,8 +295,8 @@ link_release() {
     done
     for relative in "${updates[@]}"; do
         dest="$LOCAL_DIR/$relative"
-        [[ -d ${dest%/*} ]] || "${SUDO[@]}" mkdir -p -- "${dest%/*}"
-        "${SUDO[@]}" ln -sfnT -- "$prefix/$relative" "$dest"
+        [[ -d ${dest%/*} ]] || sudo mkdir -p -- "${dest%/*}"
+        sudo ln -sfnT -- "$prefix/$relative" "$dest"
     done
 }
 
@@ -295,7 +316,7 @@ if [[ $FORCE == false && -f $prefix/share/man/man1/parallel.1 ]] && reports_vers
 else
     build_release
     printf '%s\n' 'build-parallel.sh' > "$TMP_DIR/installer-record"
-    "${SUDO[@]}" install -m 0644 "$TMP_DIR/installer-record" "$prefix/.gnu-installer"
+    sudo install -m 0644 "$TMP_DIR/installer-record" "$prefix/.gnu-installer"
     reports_version "$prefix/bin/parallel" || die "Expected GNU Parallel $version in $prefix/bin."
     [[ -f $prefix/share/man/man1/parallel.1 ]] || die "Missing parallel.1 in $prefix."
 fi
@@ -303,4 +324,5 @@ fi
 link_release
 hash -r
 reports_version parallel || die "Expected GNU Parallel $version on PATH. Check $LOCAL_DIR/bin/parallel."
+remove_installs "$version"
 log "Active: GNU parallel $version"

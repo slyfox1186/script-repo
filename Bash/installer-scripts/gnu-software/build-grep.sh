@@ -60,7 +60,7 @@ print_usage() {
     fi
 
     cat <<EOF
-${heading}GNU GREP INSTALLER${reset}
+${heading}GNU GREP INSTALLER${reset} v2.6
   ${heading}Usage${reset}  ${command}./build-grep.sh${reset} [OPTIONS]
 
 ${heading}OPTIONS${reset}
@@ -80,6 +80,7 @@ ${heading}EXAMPLES${reset}
   ${command}./build-grep.sh --list${reset}            Show available versions.
   ${command}./build-grep.sh --compiler clang${reset}  Build with Clang.
 
+The installer asks before removing older releases.
 Run as a normal user. The installer uses sudo when needed.
 Install path   ${value}/usr/local/programs/grep-VERSION${reset}
 Use --version with --remove to select just one release.
@@ -88,8 +89,12 @@ EOF
 
 # Only dedicated release directories may be removed as a unit.
 remove_installs() {
-    local base pkg dir entry answer version folder link dest name orphan
+    local base pkg dir entry answer version folder link dest name orphan config current older owner
     local -a roots=() admin=() links=() destinations=()
+    # An upgrade keeps the installed version and newer releases. Explicit removal has no cutoff.
+    current=$1
+    shift
+    [[ -n $current || $# -gt 0 ]] || return 0
     base=/usr/local/programs
     version=""
     while (( $# )); do
@@ -110,11 +115,21 @@ remove_installs() {
         entry="$dir/.gnu-installer"
         [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
         [[ -z $version || $dir == "$base/$pkg-$version" ]] || continue
+        if [[ -n $current ]]; then
+            older=${dir##*-}
+            [[ $older != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+            printf '%s\n' "$older" "$current" | sort -VCu || continue
+        fi
         if [[ -e $entry || -L $entry ]]; then
-            [[ -f $entry && ! -L $entry && $(head -n 1 -- "$entry") == build-grep.sh ]] || continue
+            [[ -f $entry && ! -L $entry ]] || continue
+            owner=$(head -n 1 -- "$entry") || continue
+            [[ $owner == build-grep.sh || ( -n $current && $owner == "build-all-gnu.sh" ) ]] || continue
+        elif [[ -n $current && ! -f "$dir/bin/grep" ]]; then
+            continue
         fi
         roots+=("$dir")
     done
+    if [[ -n $current && ${#roots[@]} -eq 0 ]]; then return 0; fi
     folder=/usr/local/bin
     if [[ -d $folder ]]; then
         while IFS= read -r -d '' link && IFS= read -r -d '' dest; do
@@ -124,7 +139,7 @@ remove_installs() {
             name=${name%%/*}
             orphan="$base/$name"
             [[ $dest == "$orphan/${link#/usr/local/}" ]] || continue
-            if [[ ! -e $orphan && ! -L $orphan ]]; then
+            if [[ -z $current && ! -e $orphan && ! -L $orphan ]]; then
                 if [[ $name == "$pkg-"* && ${name#"$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]]; then
                     [[ -z $version || $name == "$pkg-$version" ]] || continue
                     links+=("$link")
@@ -144,7 +159,11 @@ remove_installs() {
         printf 'No matching installation found.\n'
         return 0
     fi
-    printf 'Remove the following release directories and matching links?\n'
+    if [[ -n $current ]]; then
+        printf 'Remove these older release directories and any listed links?\n'
+    else
+        printf 'Remove the following release directories and matching links?\n'
+    fi
     if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
     if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
     printf 'Type yes to remove, or press Enter to cancel. '
@@ -160,6 +179,11 @@ remove_installs() {
         fi
     done
     for dir in "${roots[@]}"; do
+        config=/etc/ld.so.conf.d/custom_libs.conf
+        if [[ -f $config && ! -L $config ]] && grep -Fxq -- "$dir/lib" "$config"; then
+            "${admin[@]}" sed -i "\|^${dir//./\\.}/lib\$|d" "$config"
+            "${admin[@]}" ldconfig
+        fi
         "${admin[@]}" rm -rf -- "$dir"
         printf 'Removed %s\n' "$dir"
     done
@@ -167,7 +191,7 @@ remove_installs() {
 
 for option in "$@"; do
     case $option in
-        --remove|-u|--uninstall) trap - ERR; remove_installs "$@"; exit 0 ;;
+        --remove|-u|--uninstall) trap - ERR; remove_installs "" "$@"; exit 0 ;;
     esac
 done
 
@@ -180,8 +204,8 @@ gnu_jobs="${JOBS:-$(nproc)}"
 
 # GitHub: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-grep.sh
 # Purpose: Build GNU grep
-# Updated: 05.15.24
-# Script version: 2.5
+# Updated: 12.15.26
+# Script version: 2.6
 
 CYAN='\033[0;36m'
 GREEN='\033[0;32m'
@@ -381,6 +405,8 @@ main_menu() {
     compile_build
     install_build
     create_soft_links "$install_dir/$archive_name"
+    "$install_dir/$archive_name/bin/grep" --version >/dev/null || fail "Installed grep failed its version check. Keeping older releases."
+    remove_installs "$version"
     cleanup
     exit_function
 }

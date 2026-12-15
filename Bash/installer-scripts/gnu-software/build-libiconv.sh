@@ -60,7 +60,7 @@ usage() {
     fi
 
     cat <<EOF
-${heading}GNU LIBICONV INSTALLER${reset}
+${heading}GNU LIBICONV INSTALLER${reset} v1.2
   ${heading}Usage${reset}  ${command}./build-libiconv.sh${reset} [--remove]
 
 ${heading}OPTIONS${reset}
@@ -76,6 +76,7 @@ ${heading}EXAMPLES${reset}
   ${command}./build-libiconv.sh${reset}         Install the newest release.
   ${value}JOBS=4${reset} ${command}./build-libiconv.sh${reset}  Limit the build to four jobs.
 
+The installer asks before removing older releases.
 Run as a normal user. The installer uses sudo when needed.
 Install path   ${value}/usr/local/programs/libiconv-VERSION${reset}
 EOF
@@ -83,8 +84,12 @@ EOF
 
 # Only dedicated release directories may be removed as a unit.
 remove_installs() {
-    local base pkg dir entry answer folder link dest name orphan config line changed refresh
+    local base pkg dir entry answer folder link dest name orphan config line changed refresh current older owner
     local -a roots=() admin=() links=() destinations=() lines=()
+    # An upgrade keeps the installed version and newer releases. Explicit removal has no cutoff.
+    current=$1
+    shift
+    [[ -n $current || $# -gt 0 ]] || return 0
     base=/usr/local/programs
     while (( $# )); do
         case $1 in
@@ -99,11 +104,21 @@ remove_installs() {
         [[ -d $dir && ! -L $dir ]] || continue
         entry="$dir/.gnu-installer"
         [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
+        if [[ -n $current ]]; then
+            older=${dir##*-}
+            [[ $older != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+            printf '%s\n' "$older" "$current" | sort -VCu || continue
+        fi
         if [[ -e $entry || -L $entry ]]; then
-            [[ -f $entry && ! -L $entry && $(head -n 1 -- "$entry") == build-libiconv.sh ]] || continue
+            [[ -f $entry && ! -L $entry ]] || continue
+            owner=$(head -n 1 -- "$entry") || continue
+            [[ $owner == build-libiconv.sh || ( -n $current && $owner == "build-libiconv-gettext.sh" ) ]] || continue
+        elif [[ -n $current && ! -f "$dir/bin/iconv" ]]; then
+            continue
         fi
         roots+=("$dir")
     done
+    if [[ -n $current && ${#roots[@]} -eq 0 ]]; then return 0; fi
     for folder in "/usr/local/bin" "/usr/local/include" "/usr/local/lib/pkgconfig"; do
         [[ -d $folder ]] || continue
         while IFS= read -r -d '' link && IFS= read -r -d '' dest; do
@@ -113,7 +128,7 @@ remove_installs() {
             name=${name%%/*}
             orphan="$base/$name"
             [[ $dest == "$orphan/${link#/usr/local/}" ]] || continue
-            if [[ ! -e $orphan && ! -L $orphan ]]; then
+            if [[ -z $current && ! -e $orphan && ! -L $orphan ]]; then
                 if [[ $name == "$pkg-"* && ${name#"$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]]; then
                     links+=("$link")
                     destinations+=("$dest")
@@ -132,7 +147,11 @@ remove_installs() {
         printf 'No matching installation found.\n'
         return 0
     fi
-    printf 'Remove the following release directories and matching links?\n'
+    if [[ -n $current ]]; then
+        printf 'Remove these older release directories and any listed links?\n'
+    else
+        printf 'Remove the following release directories and matching links?\n'
+    fi
     if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
     if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
     printf 'Type yes to remove, or press Enter to cancel. '
@@ -177,7 +196,7 @@ remove_installs() {
 
 for option in "$@"; do
     case $option in
-        --remove) trap - ERR; remove_installs "$@"; exit 0 ;;
+        --remove) trap - ERR; remove_installs "" "$@"; exit 0 ;;
     esac
 done
 
@@ -193,8 +212,8 @@ gnu_jobs="${JOBS:-$(nproc)}"
 
 #  Purpose: Build libiconv
 #  Changed: Static build to libiconv
-#  Updated: 06.19.24
-#  Script version: 1.1
+#  Updated: 12.15.26
+#  Script version: 1.2
 
 if [[ "$EUID" -eq 0 ]]; then
     echo "You must run this script without root or sudo."
@@ -207,7 +226,7 @@ RED='\033[0;31m'
 YELLOW='\033[0;33m'
 NC='\033[0m'
 
-script_ver="1.1"
+script_ver="1.2"
 prog_name="libiconv"
 version=$(gnu_curl -fsS "https://ftp.gnu.org/gnu/libiconv/" | grep -oP 'libiconv-\K[0-9]+(\.[0-9]+)+(?=\.tar\.)' | sort -ruV | sed -n '1p')
 archive_name="$prog_name-$version"
@@ -391,6 +410,8 @@ main_menu() {
     # Create the softlinks
     ld_linker_path "$archive_name" "$install_dir" "$prog_name"
 
+    "$install_dir/$archive_name/bin/iconv" --version >/dev/null || fail "Installed iconv failed its version check. Keeping older releases."
+    remove_installs "$version"
     cleanup
     exit_fn
 }

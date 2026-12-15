@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-script_ver="2.3"
+script_ver="2.4"
 
 TMPDIR=/tmp
 TMP=/tmp
@@ -77,6 +77,7 @@ ${heading}EXAMPLES${reset}
   ${command}./build-binutils.sh${reset}         Install the newest release.
   ${value}JOBS=4${reset} ${command}./build-binutils.sh${reset}  Limit the build to four jobs.
 
+The installer asks before removing older releases.
 Run as a normal user. The installer uses sudo when needed.
 Install path   ${value}/usr/local/programs/binutils-VERSION${reset}
 EOF
@@ -84,8 +85,12 @@ EOF
 
 # Only dedicated release directories may be removed as a unit.
 remove_installs() {
-    local base pkg dir entry answer folder link dest name orphan config line changed refresh
+    local base pkg dir entry answer folder link dest name orphan config line changed refresh current older
     local -a roots=() admin=() links=() destinations=() lines=()
+    # An upgrade keeps the installed version and newer releases. Explicit removal has no cutoff.
+    current=$1
+    shift
+    [[ -n $current || $# -gt 0 ]] || return 0
     base=/usr/local/programs
     while (( $# )); do
         case $1 in
@@ -100,11 +105,19 @@ remove_installs() {
         [[ -d $dir && ! -L $dir ]] || continue
         entry="$dir/.gnu-installer"
         [[ ${dir#"$base/$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]] || continue
+        if [[ -n $current ]]; then
+            older=${dir##*-}
+            [[ $older != latest && $current =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+            printf '%s\n' "$older" "$current" | sort -VCu || continue
+        fi
         if [[ -e $entry || -L $entry ]]; then
             [[ -f $entry && ! -L $entry && $(head -n 1 -- "$entry") == build-binutils.sh ]] || continue
+        elif [[ -n $current && ! -f "$dir/bin/ld" ]]; then
+            continue
         fi
         roots+=("$dir")
     done
+    if [[ -n $current && ${#roots[@]} -eq 0 ]]; then return 0; fi
     for folder in "/usr/local/bin" "/usr/local/include" "/usr/local/lib/pkgconfig"; do
         [[ -d $folder ]] || continue
         while IFS= read -r -d '' link && IFS= read -r -d '' dest; do
@@ -114,7 +127,7 @@ remove_installs() {
             name=${name%%/*}
             orphan="$base/$name"
             [[ $dest == "$orphan/${link#/usr/local/}" ]] || continue
-            if [[ ! -e $orphan && ! -L $orphan ]]; then
+            if [[ -z $current && ! -e $orphan && ! -L $orphan ]]; then
                 if [[ $name == "$pkg-"* && ${name#"$pkg-"} =~ ^([0-9]+(\.[0-9]+)*|latest)$ ]]; then
                     links+=("$link")
                     destinations+=("$dest")
@@ -133,7 +146,11 @@ remove_installs() {
         printf 'No matching installation found.\n'
         return 0
     fi
-    printf 'Remove the following release directories and matching links?\n'
+    if [[ -n $current ]]; then
+        printf 'Remove these older release directories and any listed links?\n'
+    else
+        printf 'Remove the following release directories and matching links?\n'
+    fi
     if (( ${#roots[@]} )); then printf '  %s\n' "${roots[@]}"; fi
     if (( ${#links[@]} )); then printf '  %s\n' "${links[@]}"; fi
     printf 'Type yes to remove, or press Enter to cancel. '
@@ -178,7 +195,7 @@ remove_installs() {
 
 for option in "$@"; do
     case $option in
-        --remove) trap - ERR; remove_installs "$@"; exit 0 ;;
+        --remove) trap - ERR; remove_installs "" "$@"; exit 0 ;;
     esac
 done
 
@@ -194,8 +211,8 @@ gnu_jobs="${JOBS:-$(nproc)}"
 
 # GitHub Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/gnu-software/build-binutils.sh
 # Purpose: build gnu binutils with GOLD enabled
-# Updated: 12.13.26
-# Script version: 2.3
+# Updated: 12.15.26
+# Script version: 2.4
 
 if [[ "$EUID" -eq 0 ]]; then
     echo "You must run this script without root or sudo."
@@ -361,6 +378,8 @@ main_menu() {
     install_build
     create_soft_links "$install_dir"
     ld_linker_path
+    "$install_dir/bin/ld" --version >/dev/null || fail "Installed ld failed its version check. Keeping older releases."
+    remove_installs "${install_dir##*-}"
     cleanup
     exit_fn
 }
