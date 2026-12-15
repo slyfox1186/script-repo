@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# makearray v1.0.2
+# makearray v1.0.3
 
 makearray() {
     local opt value item min max recursive output title reset i root name
-    local -a paths=() kinds=() limits=() matches=()
+    local -a paths=() kinds=() limits=() matches=() clipboard=()
     min=0
     max=
     recursive=0
@@ -26,7 +26,7 @@ makearray() {
                     reset=$'\e[0m'
                 fi
                 cat <<HELP
-${title}makearray v1.0.2${reset}   Collect regular files in the Bash array MAKEARRAY
+${title}makearray v1.0.3${reset}   Collect regular files in the Bash array MAKEARRAY
 
 ${title}Usage${reset}
   makearray [options] -f FILE,... [-F DIR,...]
@@ -46,11 +46,14 @@ ${title}Select files${reset}
 
 ${title}Results${reset}
   Paths are absolute, sorted and unique. Default output is one path per line.
-  -q, --quiet           Fill MAKEARRAY silently in the current shell
+  Matches also go to the desktop clipboard, one path per line, even with -q
+  or -0. On JSERVERPC the clipboard is on JDESKTOP. No matches leave it alone.
+  -q, --quiet           Fill MAKEARRAY and copy without printing the paths
   -0, --null            Use NUL separators to preserve embedded newlines
   -h, --help            Show this guide
 
 ${title}Examples${reset}
+  makearray -f '*.py'
   makearray --file party-planning.txt,check_weather.py --folder=tmp/,~/.local
   makearray -r -f 'src/*.py' --min-depth 1 --max-depth=3
   ma -q -F . && ma
@@ -169,6 +172,16 @@ HELP
     wait "$!" || return 1
     MAKEARRAY=("${matches[@]}")
     (( ${#MAKEARRAY[@]} )) || return 0
+    if [[ $HOSTNAME == JSERVERPC ]]; then
+        # The clipboard owner stays alive. Release both SSH streams on the desktop.
+        clipboard=("$HOME/tmp/transfer_to_jdesktop.py" run --plain --timeout 5 --
+            'wl-copy --type text/plain --trim-newline >/dev/null 2>&1')
+    else
+        clipboard=(wl-copy --type text/plain --trim-newline)
+    fi
+    if ! printf '%s\n' "${MAKEARRAY[@]}" | "${clipboard[@]}" >/dev/null 2>&1; then
+        printf 'makearray: clipboard copy failed. Paths are still in MAKEARRAY.\n' >&2
+    fi
     case $output in
         lines) printf '%s\n' "${MAKEARRAY[@]}" ;;
         null) printf '%s\0' "${MAKEARRAY[@]}" ;;

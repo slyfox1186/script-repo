@@ -288,5 +288,5 @@ funcs Find Bash functions by name, purpose, file or code, best match first
 pip Use pip-aria2 for installs when available
 _reminders_show Show upcoming and overdue reminders at startup
 _deepseek_flash_model Select the newest eligible DeepSeek Flash model from OpenRouter
-makearray Collect file paths in a Bash array by folder, name pattern and recursive depth
+makearray Collect absolute file paths in MAKEARRAY and copy them to the desktop clipboard
 ma Print the last makearray result or pass options to makearray
