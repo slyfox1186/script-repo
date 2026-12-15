@@ -33,10 +33,11 @@ _confirm_delete Ask for confirmation before deleting a path
 rmf Delete files after confirmation
 rmd Delete directories after confirmation
 toa Take ownership of the entire current tree
-town Take ownership and set mode 755 on selected paths
+town Take ownership without adding permissions
 resetperms Reset files and folders to default permissions
 _resetperms_help Print the resetperms help
 _resetperms_one Reset one item for resetperms
+_check_copy_destination Reject recursive copy destinations
 _rsync_relative_source Prepare a relative source path for rsync
 rsr Copy a tree with rsync and keep the source
 rsrd Move a tree and delete copied source files
@@ -44,6 +45,7 @@ quick_backup Make a backup of a file or directory
 list_backups List available backups
 dedupe_consecutive_lines Print lines without adjacent duplicates
 dedupe_lines Print each distinct line once
+_dedupe_trimmed Trim and deduplicate lines while preserving line endings
 dedupe_trimmed_file Trim and deduplicate a file in place, then open it
 rmdc Print lines without adjacent duplicates
 rmd_lines Print unique lines in their original order
@@ -56,7 +58,7 @@ rm_curly Remove optional braces from shell variables
 bvar Add braces around shell variables
 ripgrep Search with rg and exclude selected file types
 ripgrep_search Search recursively for multiple patterns with rg
-findtext Find text by case or whole word
+findtext Search ts, tsx, js and py files by case or whole word
 sst Search files while excluding lines and paths
 find_any Find uses of any in TypeScript source
 greps Search with grep by file type or filename
@@ -199,11 +201,11 @@ check_port Find port listeners and offer to stop them
 kill_ports Confirm termination of local listeners on one or more ports
 port_manager List, check, open or close network ports
 display_help Explain port actions and number ranges
-check_dependencies Check for ss and iptables
 log_action Record a port management action
 expand_ports Expand port lists and ranges into numbers
 firewall_backend Identify the active firewall
-iptables_allows Check whether iptables permits a port
+managed_rule Check, append or delete a tagged iptables rule
+firewall_allows Look for explicit port rules in the selected firewall
 list_ports List listeners and firewall rules
 port_manager_check Check listeners and firewall access
 open_port Allow a port through the firewall

@@ -315,7 +315,8 @@ git_utils() {
             git_quick_commit "$2"
             ;;
         *)
-            echo "Invalid command"
+            echo "Invalid command" >&2
+            return 2
             ;;
     esac
 }
@@ -347,6 +348,10 @@ create_project() {
         read -rp "Project type: " project_type
     fi
 
+    if [[ ! $project_name =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
+        echo "Use a project name starting with a letter or digit, followed by letters, digits, dots, underscores or hyphens." >&2
+        return 2
+    fi
     if [[ -d "$project_name" ]]; then
         echo "Directory already exists: $project_name"
         return 1
@@ -359,7 +364,7 @@ create_project() {
         bash|python|node|html) ;;
         *) printf 'Unknown project type: %s\n' "$project_type" >&2; return 2 ;;
     esac
-    mkdir -p -- "$project_name" || return
+    mkdir -- "$project_name" || return
     CDPATH="" cd -- "$project_name" || return
     project_name=${PWD##*/}
     git init -b main || return

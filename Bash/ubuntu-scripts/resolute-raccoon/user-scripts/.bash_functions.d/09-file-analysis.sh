@@ -118,6 +118,10 @@ find_large() (
         return 2
     fi
     if [[ "$search_mode" == "dir" ]]; then
+        if [[ -n $min_size || -n $type_filter ]]; then
+            echo "find_large: --dir cannot be combined with --min-size or --type." >&2
+            return 2
+        fi
         echo "Searching for top ${count} largest directories..."
         # du is best for finding directory sizes. -d 1 limits to current level.
         du -h -d 1 --null . | sort -zhr | sed -zn "1,${count}p" | tr '\0' '\n'
@@ -246,6 +250,8 @@ EOF
             echo "file_size: skipping (not found): $f" >&2
         elif [[ -d "$f" ]]; then
             echo "file_size: skipping (is a directory): $f" >&2
+        elif [[ ! -f "$f" ]]; then
+            echo "file_size: skipping (not a regular file): $f" >&2
         elif [[ ! -r "$f" ]]; then
             echo "file_size: skipping (not readable): $f" >&2
         else

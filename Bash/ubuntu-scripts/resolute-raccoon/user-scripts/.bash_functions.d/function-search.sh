@@ -2,6 +2,10 @@
 
 # Browse definitions on disk without running shell startup code.
 funcs() (
+    if ! command -v gawk >/dev/null; then
+        echo "funcs requires GNU awk. Install the gawk package." >&2
+        return 1
+    fi
     local dir body names terminal heading example option dim reset summaries
     local -a files=()
     dir="$HOME/.bash_functions.d"
@@ -86,6 +90,7 @@ HELP
         ARGIND == count + 1 {
             defined[$1] = $2
             where[$1] = substr($0, length($1 " " $2 " ") + 1)
+            if (where[$1] !~ /^\//) where[$1] = "/" where[$1]
             next
         }
         ARGIND == count + 2 {

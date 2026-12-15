@@ -330,25 +330,23 @@ EOF
     [[ $name == */* ]] || name=./$name
     temp=$(mktemp -- "${name%/*}/.dlnow.XXXXXXXX") || return
     trap 'rm -f -- "$temp"' EXIT
-    curl --fail --location --globoff --user-agent \
+    curl -q --fail --location --globoff --proto '=http,https' --proto-redir '=https' --user-agent \
         "${USER_AGENT:?USER_AGENT is not set}" \
         --output "$temp" -- "$url" || return
+    [[ -s $temp ]] || { echo "dlnow: empty download." >&2; return 1; }
     mv -T --update=none-fail -- "$temp" "$name"
 )
 
 # WGET command
 mywget() {
     local outfile url
-    if [[ -z "$1" ]] || [[ -z "$2" ]]; then
-        read -r -p "Please enter the output file name: " outfile
-        read -r -p "Please enter the URL: " url
-        echo
-        wget --user-agent="${USER_AGENT:?USER_AGENT is not set}" \
-            --output-document="$outfile" -- "$url"
-    else
-        wget --user-agent="${USER_AGENT:?USER_AGENT is not set}" \
-            --output-document="$1" -- "$2"
-    fi
+    outfile=${1-}
+    url=${2-}
+    [[ -n $outfile ]] || IFS= read -r -p "Please enter the output file name: " outfile || return 1
+    [[ -n $url ]] || IFS= read -r -p "Please enter the URL: " url || return 1
+    [[ -n $outfile && -n $url ]] || return 2
+    wget --user-agent="${USER_AGENT:?USER_AGENT is not set}" \
+        --output-document="$outfile" -- "$url"
 }
 
 # Download completely before asking permission to run or install the reviewed
@@ -539,7 +537,7 @@ check_port() {
 kill_ports() { taskkill_pid "$@"; }
 
 port_manager() (
-    local action port_number verbose
+    local action port_number verbose backend
     action=""
     port_number=""
     verbose=false
@@ -557,7 +555,7 @@ port_manager() (
         echo "  list                List listening ports and firewall rules"
         echo "  check <ports>       Check whether ports are listening or allowed in the firewall"
         echo "  open <ports>        Allow ports in the active firewall"
-        echo "  close <ports>       Remove firewall rules and optionally stop listening processes"
+        echo "  close <ports>       Remove selected backend rules (tagged only for iptables) and optionally stop listeners"
         echo
         echo "Ports are comma-separated numbers or ranges, such as 80,443,8000-8010."
         echo
@@ -566,16 +564,6 @@ port_manager() (
         echo "  $function_name check 80"
         echo "  $function_name open 80,443"
         echo "  $function_name close 8000-8010"
-    }
-
-    check_dependencies() {
-        local cmd
-        for cmd in ss iptables; do
-            if ! command -v "$cmd" &>/dev/null; then
-                echo "Error: $cmd is not installed. Please install it and try again."
-                return 1
-            fi
-        done
     }
 
     log_action() {
@@ -610,38 +598,59 @@ port_manager() (
         done
     }
 
-    # Prints ufw, firewalld or iptables: the firewall that should own new rules.
     firewall_backend() {
-        if command -v ufw &>/dev/null &&
-            sudo ufw status 2>/dev/null |
-                grep '^Status: active' >/dev/null; then
-            echo ufw
-        elif command -v firewall-cmd &>/dev/null &&
-            sudo firewall-cmd --state &>/dev/null; then
-            echo firewalld
-        else
-            echo iptables
+        local state
+        if command -v ufw >/dev/null; then
+            state=$(sudo LC_ALL=C ufw status) || return
+            case ${state%%$'\n'*} in
+                'Status: active') echo ufw; return ;;
+                'Status: inactive') ;;
+                *) echo "Cannot determine UFW state." >&2; return 1 ;;
+            esac
         fi
+        if command -v firewall-cmd >/dev/null; then
+            if sudo firewall-cmd --state >/dev/null; then
+                echo firewalld
+                return
+            elif (( $? != 252 )); then
+                return 1
+            fi
+        fi
+        command -v iptables >/dev/null || { echo "No firewall backend available." >&2; return 1; }
+        echo iptables
     }
 
-    # Succeeds when an iptables INPUT rule accepts PORT, alone or within a
-    # --dports range.
-    iptables_allows() {
-        local port protocol
-        port="$1"
-        for protocol in tcp udp; do
-            sudo iptables -C INPUT -p "$protocol" --dport "$port" -j ACCEPT \
-                &>/dev/null && return 0
-        done
-        sudo iptables-save | awk -v port="$port" '
-            $1 ~ /^-[AI]$/ && $2 == "INPUT" && /-j ACCEPT/ && match($0, /--dports [0-9,:]+/) {
-                n = split(substr($0, RSTART + 9, RLENGTH - 9), entries, ",")
-                for (i=1; i<=n; i++) {
-                    split(entries[i], range, ":")
-                    if (port == range[1] || (port+0 >= range[1]+0 && port+0 <= range[2]+0)) found = 1
-                }
-            }
-            END { exit !found }'
+    managed_rule() {
+        sudo iptables "$1" INPUT -p "$2" --dport "$3" -m comment --comment port_manager -j ACCEPT
+    }
+
+    firewall_allows() {
+        local port rules
+        port=$1
+        case $backend in
+            ufw)
+                rules=$(sudo LC_ALL=C ufw status) || return 2
+                awk -v p="$port" '$1 ~ ("^" p "(/tcp|/udp)?$") && $2 == "ALLOW" { found=1 } END { exit !found }' <<< "$rules"
+                ;;
+            firewalld)
+                rules=$(sudo firewall-cmd --list-ports) || return 2
+                [[ " $rules " == *" $port/tcp "* || " $rules " == *" $port/udp "* ]]
+                ;;
+            iptables)
+                rules=$(sudo iptables -S INPUT) || return 2
+                awk -v port="$port" '
+                    /-j ACCEPT/ && match($0, /--dports? [0-9,:]+/) {
+                        spec = substr($0, RSTART, RLENGTH)
+                        sub(/^--dports? /, "", spec)
+                        n = split(spec, entries, ",")
+                        for (i=1; i<=n; i++) {
+                            split(entries[i], range, ":")
+                            if (port == range[1] || (port+0 >= range[1]+0 && port+0 <= range[2]+0)) found = 1
+                        }
+                    }
+                    END { exit !found }' <<< "$rules"
+                ;;
+        esac
     }
 
     list_ports() {
@@ -656,37 +665,17 @@ port_manager() (
         done
         echo
 
-        echo "Firewall rules (allowed incoming):"
+        echo "Firewall rules ($backend):"
         echo
-        echo "iptables rules:"
-        sudo iptables -S INPUT | awk '/-j ACCEPT/' |
-            grep -oP -- '--dports? \K[0-9:,]+' | sort -n -u |
-            while read -r port; do
-            echo "  $port (iptables)"
-        done
-        echo
-
-        if command -v ufw &>/dev/null; then
-            echo "UFW rules:"
-            sudo ufw status | awk '/ALLOW/ { print $1 }' | sort -n -u |
-                while read -r port; do
-                echo "  $port (UFW)"
-            done
-            echo
-        fi
-
-        if command -v firewall-cmd &>/dev/null; then
-            echo "firewalld rules:"
-            sudo firewall-cmd --list-ports | tr ' ' '\n' | sort -n -u |
-                while read -r port; do
-                echo "  $port (firewalld)"
-            done
-            echo
-        fi
+        case $backend in
+            iptables) sudo iptables -S INPUT ;;
+            ufw) sudo LC_ALL=C ufw status ;;
+            firewalld) sudo firewall-cmd --list-ports ;;
+        esac
     }
 
     port_manager_check() {
-        local port port_list
+        local port port_list listeners
         local -a ports=()
         if ! port_list=$(expand_ports "$port_number"); then
             display_help
@@ -694,25 +683,26 @@ port_manager() (
         fi
         mapfile -t ports <<< "$port_list"
         for port in "${ports[@]}"; do
-            if [[ -n $(ss -Htuln "sport = :$port") ]]; then
+            listeners=$(ss -Htuln "sport = :$port") || return
+            if [[ -n $listeners ]]; then
                 echo "Port $port is listening."
-            elif iptables_allows "$port"; then
-                echo "Port $port is allowed in the firewall but not currently listening."
+            elif firewall_allows "$port"; then
+                echo "Found a $backend allow rule for port $port. No listener detected."
             else
-                echo "Port $port is not open or allowed in the firewall."
+                (( $? == 1 )) || return 2
+                echo "No listener or explicit $backend allow rule found for port $port."
             fi
         done
     }
 
     open_port() {
-        local backend port port_list protocol
+        local port port_list protocol
         local -a ports=()
         if ! port_list=$(expand_ports "$port_number"); then
             display_help
             return 1
         fi
         mapfile -t ports <<< "$port_list"
-        backend=$(firewall_backend)
         for port in "${ports[@]}"; do
             if $verbose; then echo "Opening port $port with $backend..."; fi
             case "$backend" in
@@ -725,15 +715,18 @@ port_manager() (
                     ;;
                 iptables)
                     for protocol in tcp udp; do
-                        sudo iptables -C INPUT -p "$protocol" --dport "$port" \
-                            -j ACCEPT &>/dev/null ||
-                            sudo iptables -I INPUT -p "$protocol" \
-                                --dport "$port" -j ACCEPT || return
+                        if managed_rule -C "$protocol" "$port" 2>/dev/null; then
+                            continue
+                        elif (( $? == 1 )); then
+                            managed_rule -A "$protocol" "$port" || return
+                        else
+                            return 1
+                        fi
                     done
                     ;;
             esac
-            echo "Port $port has been allowed in the firewall."
-            log_action "Opened port $port with $backend"
+            echo "Configured a $backend allow rule for port $port. Earlier rules may still block it."
+            log_action "Configured $backend allow rule for port $port"
         done
         if [[ "$backend" == firewalld ]]; then
             sudo firewall-cmd --reload || return
@@ -743,7 +736,7 @@ port_manager() (
     }
 
     close_port() {
-        local answer backend item port port_list protocol listeners
+        local answer item port port_list protocol listeners
         local -a items=() pids=() confirmed=()
         IFS=',' read -r -a items <<< "$port_number"
         if ! port_list=$(expand_ports "$port_number"); then
@@ -766,24 +759,25 @@ port_manager() (
             return 0
         fi
 
-        backend=$(firewall_backend)
         for port in "${confirmed[@]}"; do
             if $verbose; then echo "Closing port $port..."; fi
-            for protocol in tcp udp; do
-                while sudo iptables -C INPUT -p "$protocol" --dport "$port" \
-                    -j ACCEPT &>/dev/null; do
-                    sudo iptables -D INPUT -p "$protocol" --dport "$port" \
-                        -j ACCEPT || return
-                done
-            done
             case "$backend" in
+                iptables)
+                    for protocol in tcp udp; do
+                        if managed_rule -C "$protocol" "$port" 2>/dev/null; then
+                            managed_rule -D "$protocol" "$port" || return
+                        elif (( $? != 1 )); then
+                            return 1
+                        fi
+                    done
+                    ;;
                 ufw) sudo ufw --force delete allow "$port" || return ;;
                 firewalld) sudo firewall-cmd --permanent \
                     --remove-port="$port/tcp" --remove-port="$port/udp" \
                     || return ;;
             esac
             echo "Processed individual $backend rules for port $port."
-            log_action "Closed port $port"
+            log_action "Processed $backend close request for port $port"
 
             listeners=$(_port_listeners "$port") || return
             mapfile -t pids < <(printf '%s' "$listeners" | cut -f1 | sort -un)
@@ -848,7 +842,11 @@ port_manager() (
 
         # Help exits successfully without requiring firewall tooling.
         [[ -n "$action" ]] || return 0
-        check_dependencies || return 1
+        if [[ $action != open ]] && ! command -v ss >/dev/null; then
+            echo "Missing required tool: ss" >&2
+            return 1
+        fi
+        backend=$(firewall_backend) || return
 
         if [[ "$verbose" == true ]]; then
             echo "Action: $action"
@@ -857,7 +855,7 @@ port_manager() (
 
         case $action in
             list)
-                list_ports
+                list_ports || return
                 log_action "Listed ports"
                 ;;
             check)
@@ -978,14 +976,14 @@ speed_test() {
 # USER AGENT
 # ==============================================================================
 
-# Print the current Chrome user agent from the same remote lookup ~/.bashrc
-# uses to set USER_AGENT.
+# Use the installed lookup helper so a remote change cannot execute shell code.
 getua() {
-    local ua script
-    script=$(curl -qfsS --max-time 10 \
-        --user-agent "${USER_AGENT:?USER_AGENT is not set}" \
-        "https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh") || return
-    ua=$(timeout 15 bash -s -- "$@" <<< "$script") || return
+    local ua helper
+    helper=$HOME/tmp/docs/shell/user-agent-lookup.sh
+    if [[ $HOSTNAME == JSERVERPC ]]; then
+        helper=$HOME/tmp/github_projects/script-repo/Bash/misc/user-agent-lookup.sh
+    fi
+    ua=$(timeout 15 bash "$helper" "$@") || return
     if [[ "$ua" != Mozilla/* ]]; then
         printf 'Error: the user agent lookup failed.\n' >&2
         return 1

@@ -888,7 +888,7 @@ EOF
 deep() {
     local arg opt value model effort quant context dry_run name base size \
         total max_bytes skipped_binary skipped_large skipped_excluded query \
-        pattern matched
+        pattern matched arg_bytes arg_limit LC_ALL
     local -a paths=() excludes=() files=() listed=() file_args=() \
         quant_args=() passthrough=() skip_names=()
     model=''
@@ -1050,7 +1050,16 @@ deep() {
             "nothing to review: no text files found in ${paths[*]}."
         return 1
     fi
+    # Reserve space for the environment, query, options and argv pointers.
+    arg_limit=$(getconf ARG_MAX) || return
+    arg_bytes=$(env -0 | wc -c) || return
+    LC_ALL=C
     for name in "${files[@]}"; do
+        (( arg_bytes += ${#name} + 20 ))
+        if (( arg_bytes + 65536 >= arg_limit )); then
+            _aicmd_error deep "too many file paths for one command. Select a smaller folder."
+            return 2
+        fi
         file_args+=(-f "$name")
     done
 
@@ -1143,13 +1152,22 @@ def last_line(path, *containing):
     if not isinstance(path, str) or not path:
         return ""
     try:
-        with open(path, errors="replace") as handle:
-            lines = [line.strip() for line in handle if line.strip()]
+        with open(path, "rb") as handle:
+            offset = handle.seek(0, os.SEEK_END)
+            partial = b""
+            while offset:
+                size = min(offset, 65536)
+                offset -= size
+                handle.seek(offset)
+                lines = (handle.read(size) + partial).split(b"\n")
+                partial = lines.pop(0) if offset else b""
+                for raw in reversed(lines):
+                    line = raw.decode(errors="replace").strip()
+                    if line and (not containing or any(term in line for term in containing)):
+                        return line
     except (OSError, ValueError, TypeError):
         return ""
-    if containing:
-        lines = [line for line in lines if any(text in line for text in containing)]
-    return lines[-1] if lines else ""
+    return ""
 
 
 def file_stat(path):
@@ -1851,6 +1869,7 @@ hfl() {
                 printf '%s\n' \
                     'hfl --sort month   Most recently accessed first' \
                     'hfl --sort size    Largest first' ''
+                return 0
                 ;;
             --) break ;;
         esac

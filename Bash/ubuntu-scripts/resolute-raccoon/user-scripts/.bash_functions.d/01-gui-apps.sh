@@ -113,7 +113,7 @@ if [[ -f /etc/arch-release ]]; then
         pkgs=(gtk-update-icon-cache hicolor-icon-theme)
         for pkg in "${pkgs[@]}"; do
             if ! pacman -Qi "$pkg" &>/dev/null; then
-                sudo pacman -S --noconfirm "$pkg"
+                sudo pacman -S --noconfirm "$pkg" || return
                 echo
             fi
         done
