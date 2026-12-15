@@ -105,14 +105,31 @@ rftn() {
     echo "Thumbnail cache cleared."
 }
 
-update_icons() {
-    local pkg
-    local -a missing=()
-    for pkg in gtk-update-icon-cache hicolor-icon-theme; do
-        [[ $(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null) == "install ok installed" ]] || missing+=("$pkg")
-    done
-    if ((${#missing[@]})); then
-        sudo apt -y install "${missing[@]}" || return
-    fi
-    sudo gtk-update-icon-cache -f /usr/share/icons/hicolor
-}
+if [[ -f /etc/arch-release ]]; then
+    update_icons() {
+        local pkg
+        local -a pkgs=()
+        pkgs=(gtk-update-icon-cache hicolor-icon-theme)
+        for pkg in "${pkgs[@]}"; do
+            if ! pacman -Qi "$pkg" &>/dev/null; then
+                sudo pacman -S --noconfirm "$pkg"
+                echo
+            fi
+        done
+
+        sudo gtk-update-icon-cache -f /usr/share/icons/hicolor
+    }
+else
+    update_icons() {
+        local pkg
+        local -a missing=()
+        for pkg in gtk-update-icon-cache hicolor-icon-theme; do
+            [[ $(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null) == "install ok installed" ]] || missing+=("$pkg")
+        done
+        if ((${#missing[@]})); then
+            sudo apt -y install "${missing[@]}" || return
+        fi
+
+        sudo gtk-update-icon-cache -f /usr/share/icons/hicolor
+    }
+fi

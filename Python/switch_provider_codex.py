@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """
-Switch Codex between OpenAI, Z.ai GLM and Kimi Code.
+Switch Codex between OpenAI and Z.ai GLM.
 
 Lives in ~/.codex/ and edits only the provider keys in ~/.codex/config.toml.
 
     python3 ~/.codex/switch_provider_codex.py --openai
     python3 ~/.codex/switch_provider_codex.py --glm
-    python3 ~/.codex/switch_provider_codex.py --kimi
     python3 ~/.codex/switch_provider_codex.py --status
     python3 ~/.codex/switch_provider_codex.py --set-key [KEY]
     python3 ~/.codex/switch_provider_codex.py --repair FILE
@@ -18,13 +17,18 @@ the moment Codex records a new trust entry. It edits these keys and nothing
 else:
 
     model_provider, model, model_reasoning_effort, model_catalog_json
-    forced_login_method, plan_mode_reasoning_effort (Kimi only)
-    [model_providers.ZAI], [model_providers.KIMI]
+    forced_login_method, [model_providers.ZAI]
+
+It also clears what earlier versions left from the retired Kimi Code
+provider: a [model_providers.KIMI] table, and plan_mode_reasoning_effort,
+which --openai restores to the value saved before the first switch.
 
 Everything else in the file is passed through untouched. Every write is
 preceded by a timestamped backup in ~/.codex/BACKUPS/.
 
-Codex reads config at launch, so restart it after switching.
+Codex 0.170 TUIs attach to a shared app-server daemon that reads config.toml
+once when it starts, so after every write this script restarts a running
+daemon, then Codex itself must be restarted.
 """
 
 import argparse
@@ -35,6 +39,7 @@ import re
 import shutil
 import signal
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -50,31 +55,22 @@ CONFIG = CODEX_DIR / "config.toml"
 CATALOG = CODEX_DIR / "models.json"
 BACKUPS = CODEX_DIR / "BACKUPS"
 KEY_FILE = CODEX_DIR / ".zai_key"
-KIMI_KEY_FILE = CODEX_DIR / ".kimi_key"
-KIMI_CATALOG = CODEX_DIR / "models_kimi.json"
 STATE = CODEX_DIR / ".provider_switch_state.json"
 KEEP_BACKUPS = 20
 
 ZAI_BASE_URL = "https://api.z.ai/api/v1"
 PROVIDER_TABLE = "model_providers.ZAI"
-KIMI_BASE_URL = "https://api.kimi.ai/coding/v1"
-KIMI_MODEL = "k3.1-pro"
-KIMI_HIGHSPEED_MODEL = "k3.1-pro-highspeed"
-# strict_effort: the provider rejects any level outside low/high/max (Kimi K3.1
-# per kimi.com/code/docs), so an explicit --effort outside them is an error
-# rather than a silent remap. Z.ai folds all five levels itself.
 PROVIDERS = {
     "ZAI": {"name": "Z.ai GLM", "base_url": ZAI_BASE_URL,
             "key_file": KEY_FILE, "env_key": "ZAI_API_KEY",
             "key_flag": "--set-key", "flag": "--glm", "mode": "glm",
             "catalog": CATALOG, "model": "glm-5.3",
-            "default_effort": "max", "strict_effort": False},
-    "KIMI": {"name": "Kimi Code", "base_url": KIMI_BASE_URL,
-             "key_file": KIMI_KEY_FILE, "env_key": "KIMI_API_KEY",
-             "key_flag": "--set-kimi-key", "flag": "--kimi", "mode": "kimi",
-             "catalog": KIMI_CATALOG, "model": KIMI_MODEL,
-             "default_effort": "high", "strict_effort": True},
+            "default_effort": "max"},
 }
+# Kimi Code was removed. Configs, backups and state written by earlier
+# versions can still declare it, so it counts as a custom provider: its table
+# is stripped, and a config declaring it is never taken for OpenAI settings.
+RETIRED_PROVIDERS = ("KIMI",)
 
 PROVIDER_KEYS = [
     "model_provider",
@@ -83,13 +79,13 @@ PROVIDER_KEYS = [
     "model_catalog_json",
     "forced_login_method",
 ]
-# Codex runs Plan mode at "medium" when this key is unset, a level Kimi
-# rejects, so the Kimi switch sets it and --openai restores the original.
+# Only the retired Kimi switch changed this key, but saved originals still
+# hold it, so --openai restores it after a config left on Kimi.
 PLAN_EFFORT_KEY = "plan_mode_reasoning_effort"
-CODEX_PLAN_DEFAULT = "medium"
 RESTORED_KEYS = PROVIDER_KEYS + [PLAN_EFFORT_KEY]
 
-MANAGED_TABLES = [f"model_providers.{name}" for name in PROVIDERS]
+MANAGED_TABLES = [f"model_providers.{name}"
+                  for name in (*PROVIDERS, *RETIRED_PROVIDERS)]
 
 EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"]
 EFFORT_HELP = {
@@ -106,15 +102,14 @@ NATIVE_EFFORT = {"low": "low", "medium": "high", "high": "high",
 MODELS = {"glm-5.3": "glm-5.3", "glm-5.3-flash": "glm-5.3-flash"}
 
 PROG = os.path.basename(sys.argv[0]) or "switch_provider_codex.py"
-USAGE_ONELINE = ("--openai | --glm | --kimi | --effort LEVEL | --status "
-                 "| --set-key | --set-kimi-key | --repair FILE")
+USAGE_ONELINE = ("--openai | --glm | --effort LEVEL | --status "
+                 "| --set-key | --repair FILE")
 
 
-def catalog_entry(slug, description, modalities, default_level,
-                  display_name=None, priority=0):
+def catalog_entry(slug, description, modalities, default_level):
     return {
         "slug": slug,
-        "display_name": display_name or slug,
+        "display_name": slug,
         "description": description,
         "default_reasoning_level": default_level,
         "supported_reasoning_levels": [
@@ -124,7 +119,7 @@ def catalog_entry(slug, description, modalities, default_level,
         "shell_type": "shell_command",
         "visibility": "list",
         "supported_in_api": True,
-        "priority": priority,
+        "priority": 0,
         "base_instructions": "",
         "supports_reasoning_summaries": True,
         "default_reasoning_summary": "none",
@@ -148,20 +143,7 @@ CATALOG_CONTENT = {
                       ["text", "image"], PROVIDERS["ZAI"]["default_effort"]),
     ]
 }
-# Mirrors the models.json in Kimi's Codex guide
-# (kimi.com/code/docs/en/third-party-tools/codex). Highspeed is listed for the
-# /model picker only; it runs 2-3x faster at about twice the quota.
-KIMI_CATALOG_CONTENT = {
-    "models": [
-        catalog_entry(KIMI_MODEL, "K3.1 Pro, 1M context", ["text", "image"],
-                      PROVIDERS["KIMI"]["default_effort"],
-                      display_name="K3.1 Pro"),
-        catalog_entry(KIMI_HIGHSPEED_MODEL, "K3.1 Pro Highspeed, 1M context",
-                      ["text", "image"], PROVIDERS["KIMI"]["default_effort"],
-                      display_name="K3.1 Pro Highspeed", priority=1),
-    ]
-}
-CATALOGS = {"ZAI": CATALOG_CONTENT, "KIMI": KIMI_CATALOG_CONTENT}
+CATALOGS = {"ZAI": CATALOG_CONTENT}
 
 
 def die(msg):
@@ -274,6 +256,36 @@ def install(text, label):
     saved = backup_config()
     atomic_write(CONFIG, text, stat.S_IRUSR | stat.S_IWUSR)
     return saved
+
+
+def restart_daemon():
+    # The daemon keeps the config it started with; without this a switch
+    # leaves new Codex windows on the old provider (seen 2026-11-18).
+    codex = shutil.which("codex")
+    if codex is None:
+        return
+    daemon = [codex, "app-server", "daemon"]
+    try:
+        probe = subprocess.run(daemon + ["version"], capture_output=True,
+                               text=True, timeout=30)
+        status = json.loads(probe.stdout).get("status")
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError,
+            AttributeError):
+        status = None
+    if status != "running":
+        return
+    try:
+        done = subprocess.run(daemon + ["restart"], capture_output=True,
+                              text=True, timeout=60)
+        ok = done.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    if ok:
+        print("  daemon     restarted the Codex app-server so it reads the "
+              "new config")
+    else:
+        print("  warning    the Codex app-server daemon did not restart and "
+              "still has the old config. Run: codex app-server daemon restart")
 
 
 TABLE_HEADER = re.compile(r'^\[{1,2}\s*([^\[\]]+?)\s*\]{1,2}\s*(#.*)?$')
@@ -493,8 +505,15 @@ def active_custom_provider(text=None):
     return name if name in PROVIDERS else None
 
 
+def declares_custom_provider(text):
+    declared = get_key(text, "model_provider")
+    return (declared is not None
+            and declared.upper() in (*PROVIDERS, *RETIRED_PROVIDERS))
+
+
 # env_key is dropped from carried-over extras because the table always gets
-# experimental_bearer_token, and Kimi's Codex guide says not to set both.
+# experimental_bearer_token, and a second credential source would compete
+# with it.
 PROVIDER_BODY_KEYS = ["name", "base_url", "experimental_bearer_token",
                       "wire_api", "env_key"]
 
@@ -516,13 +535,6 @@ def existing_provider_extras(text, provider):
     return ("\n".join(keep) + "\n") if keep else ""
 
 
-def check_effort(provider, level):
-    spec = PROVIDERS[provider]
-    if spec["strict_effort"] and level not in NATIVE_LEVELS:
-        die(f"{spec['name']} accepts only {', '.join(NATIVE_LEVELS)} effort, "
-            f"not {level}. Nothing was changed.")
-
-
 def carried_effort(provider, current, setting):
     """Map an effort already in config.toml onto a level the provider takes.
 
@@ -536,9 +548,6 @@ def carried_effort(provider, current, setting):
     if native is None:
         return default, (f"{setting} {current} is not a level "
                          f"{spec['name']} accepts; using {default}")
-    if spec["strict_effort"] and native != current:
-        return native, (f"{setting} {current} is not a level "
-                        f"{spec['name']} accepts; using {native}")
     return native, None
 
 
@@ -555,18 +564,10 @@ def layer_provider(text, provider, model, effort, key):
         if note:
             notes.append(note)
     text = set_key(text, "model_reasoning_effort", level)
-    if spec["strict_effort"]:
-        plan = get_key(text, PLAN_EFFORT_KEY)
-        plan_level, note = carried_effort(
-            provider, plan or CODEX_PLAN_DEFAULT, "plan mode effort")
-        if plan is None:
-            notes.append(f"plan mode effort unset, which Codex runs at "
-                         f"{CODEX_PLAN_DEFAULT}; set to {plan_level}")
-        elif note:
-            notes.append(note)
-        text = set_key(text, PLAN_EFFORT_KEY, plan_level)
     text = set_key(text, "model_catalog_json", str(spec["catalog"]))
     text = remove_key(text, "forced_login_method")
+    for retired in RETIRED_PROVIDERS:
+        text = remove_table(text, f"model_providers.{retired}")
     extras = (existing_provider_extras(text, provider)
               or read_state().get(f"{provider.lower()}_extras") or "")
     body = (f'name = "{spec["name"]}"\n'
@@ -688,7 +689,7 @@ def recover_originals():
         except OSError:
             continue
         declared = get_key(text, "model_provider")
-        if not declared or active_custom_provider(text) is not None:
+        if not declared or declares_custom_provider(text):
             continue
         found = {
             k: {"value": get_key(text, k), "line": key_line_index(text, k)}
@@ -723,8 +724,6 @@ def trust_entry_names(text):
 
 def switch_to_provider(provider, model, effort):
     spec = PROVIDERS[provider]
-    if effort is not None:
-        check_effort(provider, effort)
     key = read_key(provider)
     if not key:
         die(f"no {spec['name']} API key found. Run with {spec['key_flag']}, "
@@ -733,7 +732,7 @@ def switch_to_provider(provider, model, effort):
     text = read_config()
     if text.strip():
         validate_toml(text, str(CONFIG))
-    if active_custom_provider(text) is None:
+    if not declares_custom_provider(text):
         remember_originals(text)
 
     new_text, notes = layer_provider(text, provider, model, effort, key)
@@ -757,13 +756,12 @@ def switch_to_provider(provider, model, effort):
     print(f"  endpoint   {spec['base_url']}")
     print("  wire api   responses")
     print(f"  effort     {get_key(new_text, 'model_reasoning_effort')}")
-    if spec["strict_effort"]:
-        print(f"  plan mode  {get_key(new_text, PLAN_EFFORT_KEY)}")
     for note in notes:
         print(f"  note       {note}")
     print(f"  preserved  {len(table_names(new_text))} table(s) in config.toml")
     if saved:
         print(f"  backup     {saved}")
+    restart_daemon()
     warn_if_stripped(new_text)
     print("Close all Codex windows, open a new terminal, and run codex.")
 
@@ -773,7 +771,7 @@ def switch_to_openai():
     if not text.strip():
         die(f"{CONFIG} is empty or missing, so there is nothing to switch.")
     validate_toml(text, str(CONFIG))
-    if active_custom_provider(text) is None:
+    if not declares_custom_provider(text):
         print("already on OpenAI, nothing to change")
         return
 
@@ -811,6 +809,7 @@ def switch_to_openai():
               "Codex uses its defaults")
         if saved:
             print(f"  backup     {saved}")
+        restart_daemon()
         print()
         print("Close all Codex windows and open a new terminal.")
         return
@@ -837,6 +836,7 @@ def switch_to_openai():
     print(f"  preserved  {len(table_names(new_text))} table(s) in config.toml")
     if saved:
         print(f"  backup     {saved}")
+    restart_daemon()
     warn_if_stripped(new_text)
     print("Close all Codex windows and open a new terminal.")
 
@@ -848,10 +848,9 @@ def apply_effort(level):
     validate_toml(text, str(CONFIG))
     provider = active_custom_provider(text)
     if provider is None:
-        die("effort here applies to Z.ai and Kimi. Switch with "
-            "--glm or --kimi --effort LEVEL, or set reasoning effort for OpenAI "
+        die("effort here applies to Z.ai. Switch with "
+            "--glm --effort LEVEL, or set reasoning effort for OpenAI "
             "models yourself in config.toml.")
-    check_effort(provider, level)
     new_text = set_key(text, "model_reasoning_effort", NATIVE_EFFORT[level])
     if same_config(new_text, text):
         print(f"effort is already {level} ({EFFORT_HELP[level]}), "
@@ -862,6 +861,7 @@ def apply_effort(level):
           f"{PROVIDERS[provider]['name']}: {NATIVE_EFFORT[level]})")
     if saved:
         print(f"  backup {saved}")
+    restart_daemon()
     print()
     print("Restart Codex and start a new session for it to take effect; a "
           "session that changes effort midway loses its context cache.")
@@ -911,7 +911,7 @@ def repair(base_path):
         if not key:
             die(f"no {spec['name']} API key found, so its block cannot be "
                 f"rebuilt. Run {spec['key_flag']} first.")
-        if active_custom_provider(base_text) is None:
+        if not declares_custom_provider(base_text):
             remember_originals(base_text)
         live_extras = existing_provider_extras(live, provider)
         if live_extras:
@@ -958,6 +958,7 @@ def repair(base_path):
     if provider is not None:
         print(f"  re-applied {provider} provider, model {get_key(new_text, 'model')},"
               f" effort {get_key(new_text, 'model_reasoning_effort')}")
+    restart_daemon()
     print()
     print("Check it over, then restart Codex.")
 
@@ -971,7 +972,6 @@ def show_status():
     print(f"config file      : {CONFIG}"
           f"{'' if CONFIG.exists() else '  (does not exist)'}")
     print(f"z.ai key stored  : {'yes' if read_key() else 'no'}")
-    print(f"kimi key stored  : {'yes' if read_key('KIMI') else 'no'}")
     print(f"model            : {get_key(text, 'model')}")
     print(f"effort           : {get_key(text, 'model_reasoning_effort')}")
     print(f"plan mode effort : {get_key(text, PLAN_EFFORT_KEY)}")
@@ -1005,11 +1005,9 @@ def show_status():
 
 
 def effort_table(indent="  "):
-    rows = [("LEVEL", "USE FOR", "ON GLM", "ON KIMI")]
-    rows += [(k, EFFORT_HELP[k], NATIVE_EFFORT[k],
-              k if k in NATIVE_LEVELS else "not accepted")
-             for k in EFFORT_LEVELS]
-    return "\n".join(f"{indent}{a:<8}{b:<34}{c:<8}{d}" for a, b, c, d in rows)
+    rows = [("LEVEL", "USE FOR", "ON GLM")]
+    rows += [(k, EFFORT_HELP[k], NATIVE_EFFORT[k]) for k in EFFORT_LEVELS]
+    return "\n".join(f"{indent}{a:<8}{b:<34}{c}" for a, b, c in rows)
 
 
 class HelpParser(argparse.ArgumentParser):
@@ -1023,24 +1021,18 @@ class HelpParser(argparse.ArgumentParser):
 
 
 HELP_TEXT = f"""{PROG}
-Use OpenAI, Z.ai GLM or Kimi Code as the model inside Codex.
+Use OpenAI or Z.ai GLM as the model inside Codex.
 
 USAGE
   {PROG} --glm [--flash] [--effort LEVEL]
-  {PROG} --kimi [--effort LEVEL]
   {PROG} --openai
   {PROG} --effort LEVEL
   {PROG} --status
   {PROG} --set-key [KEY]
-  {PROG} --set-kimi-key [KEY]
   {PROG} --repair [FILE]
 
 PROVIDER
   --glm              Z.ai GLM-5.3 via {ZAI_BASE_URL}
-  --kimi             Kimi K3.1 Pro via {KIMI_BASE_URL}
-                     model ID: {KIMI_MODEL} (Kimi Code subscription)
-                     {KIMI_HIGHSPEED_MODEL} is in Codex's /model picker:
-                     2-3x faster, about twice the quota
   --openai, --gpt    your OpenAI account
 
 OPTIONS
@@ -1049,8 +1041,6 @@ OPTIONS
                      Flash takes images; glm-5.3 is text only
   --set-key [KEY]    store your Z.ai API key. Give no value to be
                      prompted, which keeps it out of your shell history
-  --set-kimi-key     store your Kimi Code API key with a hidden prompt
-                     also accepts an inline value, like --set-key
   --status           show provider, model, effort and config contents
   --repair [FILE]    rebuild config.toml from FILE, usually a backup,
                      re-applying the current provider settings on top.
@@ -1060,17 +1050,12 @@ OPTIONS
 EFFORT LEVELS
 {effort_table()}
 
-  GLM takes all five and folds them to its native low, high or max. Kimi
-  accepts only low, high and max; any other --effort is refused.
+  GLM takes all five and folds them to its native low, high or max.
   Omit --effort to carry over the current depth, folded the same way. With
-  no level set, GLM uses {PROVIDERS["ZAI"]["default_effort"]} and Kimi uses \
-{PROVIDERS["KIMI"]["default_effort"]}, Kimi's own default.
-  Kimi also gets plan_mode_reasoning_effort, because Codex otherwise runs
-  Plan mode at medium, which Kimi rejects. --openai restores your value.
+  no level set, GLM uses {PROVIDERS["ZAI"]["default_effort"]}.
 
 EXAMPLES
   {PROG} --glm --effort xhigh   GLM, deep reasoning
-  {PROG} --kimi --effort max    Kimi K3.1 Pro, deepest reasoning
   {PROG} --effort low           effort only, no switch
   {PROG} --openai               back to OpenAI
   {PROG} --set-key              store a key, no echo
@@ -1080,18 +1065,17 @@ EXAMPLES
 WHAT THIS TOUCHES
   Only these keys, because Codex writes the rest of the file itself:
     model_provider, model, model_reasoning_effort, model_catalog_json,
-    forced_login_method, plan_mode_reasoning_effort (Kimi only)
-    [{PROVIDER_TABLE}], [model_providers.KIMI]
+    forced_login_method, [{PROVIDER_TABLE}]
+  It also removes a [model_providers.KIMI] table and restores
+  plan_mode_reasoning_effort if an earlier version switched to Kimi Code.
   MCP servers, project trust entries, features, notice, other
   [model_providers.*] entries and every other table and scalar are passed
   through untouched. Each write makes a timestamped backup first.
 
   config    {CONFIG}
   catalog   {CATALOG}
-  Kimi catalog {KIMI_CATALOG}
   backups   {BACKUPS}
   key file  {KEY_FILE}
-  Kimi key  {KIMI_KEY_FILE} (or KIMI_API_KEY)
 
   Keys stay out of this script. When selected, the provider's key is copied
   into config.toml with permissions 600 so Codex can use it after restarting.
@@ -1106,24 +1090,21 @@ def main():
     group.add_argument("--openai", "--gpt", dest="openai",
                        action="store_true")
     group.add_argument("--glm", action="store_true")
-    group.add_argument("--kimi", action="store_true")
     group.add_argument("--status", action="store_true")
     group.add_argument("--repair", metavar="FILE", nargs="?", const=True,
                        default=None)
     parser.add_argument("--set-key", nargs="?", const=True, default=None,
-                        metavar="KEY")
-    parser.add_argument("--set-kimi-key", nargs="?", const=True, default=None,
                         metavar="KEY")
     parser.add_argument("--flash", action="store_true")
     parser.add_argument("--effort", choices=EFFORT_LEVELS, default=None,
                         metavar="LEVEL")
     args = parser.parse_args()
 
-    if not any([args.openai, args.glm, args.kimi, args.status,
+    if not any([args.openai, args.glm, args.status,
                 args.repair is not None, args.set_key is not None,
-                args.set_kimi_key is not None, args.effort is not None]):
-        parser.error("one of --openai, --glm, --kimi, --status, --set-key, "
-                     "--set-kimi-key, --effort or --repair is required")
+                args.effort is not None]):
+        parser.error("one of --openai, --glm, --status, --set-key, "
+                     "--effort or --repair is required")
 
     if args.effort is not None and (args.openai or args.status
                                     or args.repair is not None):
@@ -1133,27 +1114,24 @@ def main():
     if args.flash and not args.glm:
         parser.error("--flash only applies with --glm")
 
-    for provider, value in (("ZAI", args.set_key), ("KIMI", args.set_kimi_key)):
-        if value is None:
-            continue
-        spec = PROVIDERS[provider]
-        if value is True:
+    if args.set_key is not None:
+        spec = PROVIDERS["ZAI"]
+        if args.set_key is True:
             key = getpass.getpass(f"{spec['name']} API key: ").strip()
         else:
-            key = value.strip()
+            key = args.set_key.strip()
             print("warning: a key passed on the command line is written to "
                   f"your shell history. Use bare {spec['key_flag']} next time.")
         if not key:
             die("no key entered")
-        write_key(key, provider)
+        write_key(key, "ZAI")
         print(f"stored in {spec['key_file']} (permissions 600)")
-        switching = args.glm if provider == "ZAI" else args.kimi
-        if not switching and active_custom_provider() == provider:
+        if not args.glm and active_custom_provider() == "ZAI":
             print(f"{spec['name']} is active; re-run {spec['flag']} to update "
                   "the key in config.toml.")
         print()
 
-    if not any([args.openai, args.glm, args.kimi, args.status,
+    if not any([args.openai, args.glm, args.status,
                 args.repair is not None, args.effort is not None]):
         return
 
@@ -1169,10 +1147,6 @@ def main():
         switch_to_provider("ZAI",
                            MODELS["glm-5.3-flash" if args.flash else "glm-5.3"],
                            args.effort)
-        return
-
-    if args.kimi:
-        switch_to_provider("KIMI", KIMI_MODEL, args.effort)
         return
 
     if args.effort is not None and not args.openai:
@@ -1192,3 +1166,4 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         print()
         sys.exit(130)
+

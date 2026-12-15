@@ -62,9 +62,10 @@ large_files() {
 }
 
 # A unified function to find large files or directories with flexible options.
-# Replaces big_files, big_file, big_vids, big_img, jpgsize, large_files.
-find_large() {
-    local count min_size type_filter search_mode
+# The big_file and media shortcuts keep their own output formats.
+find_large() (
+    set -o pipefail
+    local count min_size type_filter search_mode opt
     count=10
     min_size=""
     type_filter=""
@@ -73,9 +74,21 @@ find_large() {
     # Simple and portable argument parsing
     while [[ "$#" -gt 0 ]]; do
         case $1 in
-            -c|--count) count="$2"; shift ;;
-            -s|--min-size) min_size="$2"; shift ;;
-            -t|--type) type_filter="$2"; shift ;;
+            --count=*|--min-size=*|--type=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
+        esac
+        case $1 in
+            -c|--count|-s|--min-size|-t|--type)
+                opt=$1
+                if [[ -z ${2-} || $2 == -* ]]; then
+                    printf 'find_large: %s needs a value\n' "$opt" >&2
+                    return 2
+                fi
+                case $opt in
+                    -c|--count) count=$2 ;;
+                    -s|--min-size) min_size=$2 ;;
+                    -t|--type) type_filter=$2 ;;
+                esac
+                shift ;;
             --dir) search_mode="dir" ;;
             -h|--help)
                 echo "Usage: find_large [options]"
@@ -92,10 +105,14 @@ find_large() {
         shift
     done
 
+    if [[ ! $count =~ ^[1-9][0-9]*$ || ( -n $min_size && ! $min_size =~ ^[0-9]+[bcwkMG]?$ ) ]]; then
+        printf 'find_large: expected a positive count and a size such as 10M.\n' >&2
+        return 2
+    fi
     if [[ "$search_mode" == "dir" ]]; then
         echo "Searching for top ${count} largest directories..."
         # du is best for finding directory sizes. -d 1 limits to current level.
-        du -h -d 1 . 2>/dev/null | sort -hr | head -n "${count}"
+        du -h -d 1 --null . | sort -zhr | sed -zn "1,${count}p" | tr '\0' '\n'
     else
         echo "Searching for files..."
         local -a find_cmd=()
@@ -103,29 +120,17 @@ find_large() {
         [[ -n "$type_filter" ]] && find_cmd+=(-name "*.${type_filter}")
         [[ -n "$min_size" ]] && find_cmd+=(-size "+${min_size}")
 
-        # -printf is efficient. We sort by size (%s) and then format output.
-        "${find_cmd[@]}" -printf '%s %p\n' 2>/dev/null |
-        sort -rn |
-        head -n "${count}" |
-        awk '{
-            size=$1;
-            path="";
-            for(i=2; i<=NF; i++) { path=(path=="" ? "" : path " ") $i };
-            # Human-readable size conversion
-            split("B KB MB GB TB", units, " ");
-            i=1;
-            while (size > 1024 && i < 5) { size/=1024; i++; }
-            printf "%.2f %s\t%s\n", size, units[i], path;
-        }' | column -t
+        "${find_cmd[@]}" -printf '%s\t%p\0' | sort -zrn | sed -zn "1,${count}p" |
+            numfmt -z --field=1 --delimiter=$'\t' --to=iec-i --suffix=B | tr '\0' '\n'
     fi
-}
+)
 
 # Count lines (and optionally words / chars / bytes) of one or more *specific*
 # files passed via -f/--file or as positional arguments. Unlike find_large
 # (which searches), this operates only on the files you hand it.
 file_size() {
     local ascending no_sort top_n show_words show_chars show_bytes no_blanks no_total quiet
-    local -a files=() _split
+    local -a files=() _split=()
     ascending=0
     no_sort=0
     top_n=0
@@ -150,7 +155,7 @@ file_size() {
                 for ((_i=0; _i<${#_split[@]}; _i++)); do
                     case "${_split[_i]}" in
                         '~')   _split[_i]="$HOME" ;;
-                        '~/'*) _split[_i]="$HOME/${_split[_i]#'~/'}" ;;
+                        \~/*) _split[_i]="$HOME/${_split[_i]:2}" ;;
                     esac
                 done
                 files+=("${_split[@]}")

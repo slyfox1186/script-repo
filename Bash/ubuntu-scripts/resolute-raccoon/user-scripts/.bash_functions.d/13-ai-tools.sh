@@ -2,7 +2,8 @@
 #
 # 13-ai-tools.sh
 #
-# Runs coding tools, switches providers, checks model jobs, and tests API keys.
+# Runs Claude Code, Codex, DeepSeek and OpenCode, switches providers, checks model jobs, tests API keys,
+# copies prompt text, and manages the Hugging Face cache.
 #
 
 # ==============================================================================
@@ -15,7 +16,7 @@ _aicmd_error() {
     local red r
     red=''
     r=''
-    if [[ -t 2 && -z ${NO_COLOR-} ]]; then
+    if [[ -t 2 && ! -v NO_COLOR ]]; then
         red=$'\033[0;31m'
         r=$'\033[0m'
     fi
@@ -90,6 +91,7 @@ _aicmd_triple_quote() {
 # Enter (C-m) runs the hook through an otherwise unused key sequence, then accepts the line
 # with C-j, which stays bound to accept-line. Only interactive shells have line editing.
 if [[ $- == *i* ]]; then
+    # Restore the default with bind '"\C-m": accept-line'.
     bind -x '"\C-x\C-]": _aicmd_triple_quote'
     bind '"\C-m": "\C-x\C-]\C-j"'
 fi
@@ -105,7 +107,7 @@ _codexcmd_help() {
     d=''
     b=''
     r=''
-    if [[ -t $fd && -z ${NO_COLOR-} ]]; then
+    if [[ -t $fd && ! -v NO_COLOR ]]; then
         h=$'\033[1;36m'
         c=$'\033[0;32m'
         y=$'\033[0;33m'
@@ -215,7 +217,7 @@ _claudecmd_help() {
     d=''
     b=''
     r=''
-    if [[ -t $fd && -z ${NO_COLOR-} ]]; then
+    if [[ -t $fd && ! -v NO_COLOR ]]; then
         h=$'\033[1;36m'
         c=$'\033[0;32m'
         y=$'\033[0;33m'
@@ -357,6 +359,7 @@ claudecmd() {
     effort=''
     effort_given=false
     continue_session=false
+    runner_options=()
     # Options are exact tokens before the query; the first other word starts the query, so a
     # query such as "-v flag" stays text, as it did before options existed.
     while [[ $# -gt 0 ]]; do
@@ -427,6 +430,10 @@ claudecmd() {
         --allowedTools "WebSearch" "WebFetch" "Grep" "Glob" "Bash"
         --disallowedTools "Edit" "Write" "NotebookEdit"
     )
+    if [[ ! -x $python || ! -r $runner ]]; then
+        _aicmd_error claudecmd "cannot show progress: $python or $runner is missing."
+        return 1
+    fi
     if [[ $# -eq 0 ]]; then
         if [[ -t 0 ]]; then
             _claudecmd_help 2
@@ -441,10 +448,6 @@ claudecmd() {
         _aicmd_error claudecmd 'the query is empty.'
         return 2
     fi
-    if [[ ! -x $python || ! -r $runner ]]; then
-        _aicmd_error claudecmd "cannot show progress: $python or $runner is missing."
-        return 1
-    fi
     if [[ $# -eq 0 ]]; then
         printf '%s\n' "$query" | "$python" -I "$runner" "${runner_options[@]}" claude -p "${claude_options[@]}"
         return
@@ -453,62 +456,40 @@ claudecmd() {
 }
 
 claude_code_search() {
-  # --- Pre-flight Checks ---
-
-  # Check if package.json exists
-  if [[ ! -f "package.json" ]]; then
-    echo "Error: package.json not found in the current directory." >&2
-    return 1
-  fi
-
-  # Check if the 'type-check' script is defined in package.json
-  if ! grep -q '"type-check":' "package.json"; then
-    echo "Error: A 'type-check' script is not defined in your package.json." >&2
-    return 1
-  fi
-
-  # --- Command Execution ---
-
-  # Store the search pattern provided by the user ($1)
-  local search_pattern
-  search_pattern="$1"
-
-  # Announce the action
-  echo "Running TypeScript type check..."
-  echo "--------------------------------"
-
-  # Execute the type-check, redirecting stderr to stdout (2>&1)
-  # Then, pipe to 'tr' to squeeze (remove) consecutive newlines.
-  local output
-  output=$(npm run type-check --silent 2>&1 | tr -s '\n')
-
-  # --- Output Filtering ---
-
-  # Check if a search pattern was provided
-  if [[ -n "$search_pattern" ]]; then
-    # If yes, filter the output with grep, using the provided pattern.
-    # The '--color=auto' flag adds color to the matched text.
-    echo "Filtering for lines containing: '$search_pattern'"
-    echo "--------------------------------"
-    echo "$output" | grep --color=auto -E "$search_pattern"
-  else
-    # If no, simply print the cleaned output.
-    echo "$output"
-  fi
-
-  # Return the exit code of the grep command if used, or 0 otherwise
-  return $?
+    local output status
+    if ! jq -e '.scripts["type-check"] | type=="string"' package.json >/dev/null; then
+        printf 'Expected a type-check script in package.json.\n' >&2
+        return 1
+    fi
+    status=0
+    output=$(npm run type-check --silent 2>&1) || status=$?
+    if [[ -n ${1-} ]]; then
+        grep --color=auto -E -- "$1" <<< "$output" || {
+            if ((status)); then printf 'Type check failed (exit %d).\n' "$status" >&2; fi
+            return 1
+        }
+    else
+        printf '%s\n' "$output"
+    fi
+    return "$status"
 }
 
 alias ccs='claude_code_search'
 
-add_claude_mcp() {
-    # shellcheck source=/dev/null
-    source "$HOME/.claude/secrets.env" || return
-    claude mcp add sequential-thinking -- npx @modelcontextprotocol/server-sequential-thinking
-    claude mcp add --transport http context7 https://mcp.context7.com/mcp --header "CONTEXT7_API_KEY: ${CONTEXT7_API_KEY:?CONTEXT7_API_KEY is not set}"
-    claude mcp add playwright npx @playwright/mcp@latest
-}
+add_claude_mcp() (
+    local status
+    set +x
+    if [[ -z ${CONTEXT7_API_KEY-} || ${CONTEXT7_API_KEY@a} != *x* ]]; then
+        printf 'Export CONTEXT7_API_KEY before starting Claude Code.\n' >&2
+        return 1
+    fi
+    status=0
+    claude mcp add sequential-thinking -- npx @modelcontextprotocol/server-sequential-thinking || status=1
+    # Claude expands the reference on connection. Keep the value out of argv and the stored header.
+    claude mcp add --transport http context7 https://mcp.context7.com/mcp --header "CONTEXT7_API_KEY: \${CONTEXT7_API_KEY}" || status=1
+    claude mcp add playwright -- npx @playwright/mcp@latest || status=1
+    return "$status"
+)
 
 alias acm='add_claude_mcp'
 
@@ -543,7 +524,6 @@ switch_provider() {
   case "$choice" in
     1)
       printf '\nCODEX\n-----\n\n--openai      Use OpenAI\n'
-      printf '%s\n' '--kimi        Use Kimi K3.1 Pro' '--set-kimi-key Enter your Kimi Code API key'
       ;;
     2) printf '\nCLAUDE CODE\n-----------\n\n--claude      Use Anthropic\n' ;;
   esac
@@ -584,6 +564,8 @@ os.execv(sys.executable, [sys.executable, sys.argv[1], *arguments])
 # OPENCODE
 # ==============================================================================
 
+# The launcher lives only on JSERVERPC.
+if [[ $HOSTNAME == JSERVERPC ]]; then
 run-opencode() {
     local launcher arg
     launcher="$HOME/tmp/local_llm_projects/strata-engine/run_opencode.sh"
@@ -602,6 +584,7 @@ run-opencode() {
     done
     "$launcher" "$@" .
 }
+fi
 
 
 # ==============================================================================
@@ -939,7 +922,7 @@ Recommend only changes with genuine value: no premature optimization, needless a
 # ==============================================================================
 
 _llm_status_once() {
-  "$HOME/miniconda3/bin/python" - "$1" <<'PY'
+  "$HOME/miniconda3/bin/python" -I - "$1" <<'PY'
 import glob
 import json
 import os
@@ -952,9 +935,9 @@ QUIET_LIMIT = 120
 NOW = time.time()
 HOME = os.path.expanduser("~")
 STATUS_PLACES = ["/tmp/PLAN_REVIEW.*", f"{HOME}/.claude/plans", f"{HOME}/.codex/plans"]
-TOOLS = {"codex": "codex", "kimi": "kimi-cli", "openrouter": "openrouter-cli"}
+TOOLS = {"codex": "codex", "openrouter": "openrouter-cli"}
 INSTALLED = (f"{HOME}/.local/bin/", "/usr/local/bin/", "/usr/bin/")
-COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+COLOR = sys.stdout.isatty() and "NO_COLOR" not in os.environ
 PAINT = {"OK": "32", "SILENT": "33", "STALLED?": "31", "OVERTIME": "31", "DEAD": "31",
          "done": "32", "failed": "31"}
 
@@ -975,7 +958,7 @@ def span(seconds):
 
 def processes():
     listing = subprocess.run(["ps", "-eo", "pid=,ppid=,etimes=,args="],
-                             capture_output=True, text=True, check=False).stdout
+                             capture_output=True, text=True, errors="replace", timeout=5, check=True).stdout
     rows = []
     for line in listing.splitlines():
         parts = line.split(None, 3)
@@ -986,19 +969,35 @@ def processes():
 
 def last_line(path, *containing):
     """The last non-empty line, or the last one holding any of the given texts."""
+    if not isinstance(path, str) or not path:
+        return ""
     try:
         with open(path, errors="replace") as handle:
             lines = [line.strip() for line in handle if line.strip()]
-    except OSError:
+    except (OSError, ValueError, TypeError):
         return ""
     if containing:
         lines = [line for line in lines if any(text in line for text in containing)]
     return lines[-1] if lines else ""
 
 
-def changed_ago(*paths):
-    times = [os.path.getmtime(path) for path in paths if path and os.path.exists(path)]
-    return NOW - max(times) if times else None
+def file_stat(path):
+    if isinstance(path, str) and path:
+        try:
+            return os.stat(path)
+        except (OSError, ValueError):
+            return None
+    return None
+
+
+def number(value, default=0):
+    try:
+        result = float(value)
+        if 0 <= result <= 1e12:
+            return result
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return default
 
 
 def option(words, *names):
@@ -1010,6 +1009,8 @@ def option(words, *names):
 
 def describe(job):
     route = job.get("routing_args") or []
+    if not isinstance(route, list):
+        route = []
     provider = option(route + [""], "--provider", "--providers")
     model = job.get("requested_model", "?")
     effort = job.get("requested_effort", "?")
@@ -1024,6 +1025,7 @@ def width():
 
 
 def clip(text):
+    text = str(text)
     limit = width() - 14
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
@@ -1032,7 +1034,10 @@ rows = processes()
 runners = {}
 for pid, _parent, _elapsed, args in rows:
     if "helper_llms.py --run-job " in args:
-        run_dir = os.path.dirname(args.split("--run-job ", 1)[1].split()[0])
+        command = args.split("helper_llms.py --run-job ", 1)[1].split()
+        if not command:
+            continue
+        run_dir = os.path.dirname(command[0])
         runners[run_dir] = pid
 children = {}
 for pid, parent, elapsed, args in rows:
@@ -1048,6 +1053,10 @@ for run_dir in runners:
                 job_file = json.load(handle)
         except (OSError, ValueError):
             continue
+        if not isinstance(job_file, dict) or not all(
+            isinstance(job_file.get(key), str) and job_file[key] for key in ("name", "out_dir")
+        ):
+            continue
         status_files.add(os.path.join(job_file["out_dir"], f"{job_file['name']}_status.json"))
         break
 
@@ -1058,11 +1067,15 @@ for path in sorted(status_files):
             status = json.load(handle)
     except (OSError, ValueError):
         continue
-    for reviewer, job in status.get("jobs", {}).items():
+    if not isinstance(status, dict) or not isinstance(status.get("jobs"), dict):
+        continue
+    for reviewer, job in status["jobs"].items():
+        if not isinstance(job, dict):
+            continue
         entry = (status, reviewer, job)
         if job.get("state") == "running":
             running.append(entry)
-        elif NOW - float(status.get("finished") or 0) <= RECENT_SECONDS:
+        elif NOW - number(status.get("finished")) <= RECENT_SECONDS:
             finished.append(entry)
 
 print(f"OUTSIDE MODEL CALLS   {time.strftime('%H:%M:%S')}")
@@ -1070,20 +1083,22 @@ print()
 print(f"RUNNING: {len(running)}")
 owned = set()
 for status, reviewer, job in running:
-    runner = runners.get(status.get("run_dir", ""))
+    runner = runners.get(str(status.get("run_dir", "")))
     tool = TOOLS.get(reviewer, reviewer)
     alive = [child for child in children.get(runner, []) if tool in child[2]] if runner else []
     owned.update(child[0] for child in alive)
-    elapsed = NOW - float(job.get("started") or status.get("created") or NOW)
-    limit = float(status.get("timeout") or 0)
-    quiet = changed_ago(job.get("log"), job.get("answer"))
+    elapsed = NOW - number(job.get("started") or status.get("created"), NOW)
+    limit = number(status.get("timeout"))
+    answer = file_stat(job.get("answer"))
+    times = [item.st_mtime for item in (answer, file_stat(job.get("log"))) if item]
+    quiet = NOW - max(times) if times else None
     if not alive:
         health, why = "DEAD", "its process is gone; the round still lists it as running"
     elif limit and elapsed > limit:
         health, why = "OVERTIME", f"past its {span(limit)} limit"
     elif quiet is not None and quiet <= QUIET_LIMIT:
         health, why = "OK", f"last output {span(quiet)} ago"
-    elif reviewer == "openrouter" and not os.path.getsize(job.get("answer") or os.devnull):
+    elif reviewer == "openrouter" and not (answer and answer.st_size):
         health, why = "STALLED?", f"no progress line for {span(quiet or elapsed)}"
     else:
         health, why = "SILENT", f"alive, nothing written for {span(quiet or elapsed)}"
@@ -1102,11 +1117,11 @@ for pid, parent, elapsed, args in rows:
     installed = [word for word in words[:2] if "/" not in word or word.startswith(INSTALLED)]
     names = {os.path.basename(word) for word in installed}
     is_codex = "codex" in names and "exec" in words[:4]
-    if pid in owned or not (names & {"kimi-cli", "kimi-cli.py", "openrouter-cli"} or is_codex):
+    if pid in owned or not ("openrouter-cli" in names or is_codex):
         continue
     if any("helper_llms.py" in other for other_pid, _p, _e, other in rows if other_pid == parent):
         continue
-    tool = "codex" if is_codex else ("kimi" if "kimi-cli" in " ".join(names) else "openrouter")
+    tool = "codex" if is_codex else "openrouter"
     detail = [f"model {option(words, '-m', '--model') or 'default'}"]
     effort = option(words, "-e", "--effort")
     provider = option(words, "-p", "--provider")
@@ -1121,18 +1136,18 @@ if direct:
 if RECENT_SECONDS:
     print()
     print(f"FINISHED IN THE LAST {RECENT_SECONDS // 3600}h: {len(finished)}")
-    finished.sort(key=lambda entry: float(entry[0].get("finished") or 0), reverse=True)
+    finished.sort(key=lambda entry: number(entry[0].get("finished")), reverse=True)
     for status, reviewer, job in finished:
-        state = job.get("state", "?")
-        took = span(float(job.get("seconds") or 0))
-        ended = time.strftime("%H:%M", time.localtime(float(status.get("finished") or 0)))
+        state = str(job.get("state", "?"))
+        took = span(number(job.get("seconds")))
+        ended = time.strftime("%H:%M", time.localtime(number(status.get("finished"))))
         print()
         print(f"  {reviewer}: {describe(job)}   (round {status.get('name')}, ended {ended})")
         log = job.get("log", "")
         if state == "done":
             ending = last_line(job.get("answer", "")) or "(empty answer)"
         else:
-            reason = last_line(log, "rror", "interrupted", "timed out", "Kimi said")
+            reason = last_line(log, "rror", "interrupted", "timed out")
             ending = reason or job.get("error", "")
         print(f"    result    {paint(state)} in {took}: {clip(ending)}")
         # Only openrouter-cli reports a cost; other logs can quote the words from an attachment.
@@ -1152,10 +1167,18 @@ llm_status() {
   recent_hours=2
   while (($# > 0)); do
     case "$1" in
+      --watch=*) watch_seconds=${1#*=}
+        [[ $watch_seconds =~ ^[1-9][0-9]*$ ]] || { printf 'Expected positive watch seconds.\n' >&2; return 2; } ;;
       -w|--watch)
         watch_seconds=5
-        if [[ "${2:-}" =~ ^[0-9]+$ ]]; then watch_seconds="$2"; shift; fi
+        if [[ ${2-} =~ ^[0-9]+$ ]]; then
+          watch_seconds=$2
+          [[ $watch_seconds =~ ^[1-9][0-9]*$ ]] || { printf 'Expected positive watch seconds.\n' >&2; return 2; }
+          shift
+        fi
         ;;
+      --recent=*) recent_hours=${1#*=}
+        [[ $recent_hours =~ ^[0-9]+$ ]] || { printf 'Expected a number of hours.\n' >&2; return 2; } ;;
       -r|--recent)
         if [[ ! "${2:-}" =~ ^[0-9]+$ ]]; then
           printf 'llm_status: %s needs a number of hours\n' "$1" >&2
@@ -1173,7 +1196,7 @@ llm_status() {
           '' \
           'HEALTH column:' \
           '  OK        wrote output in the last 2 minutes' \
-          '  SILENT    running but quiet; normal for Kimi and Codex, which print nothing while thinking' \
+          '  SILENT    running but quiet; normal for Codex, which prints nothing while thinking' \
           '  STALLED?  an OpenRouter call that stopped printing its 30-second progress lines' \
           '  OVERTIME  past the time limit of its round' \
           '  DEAD      marked as running, but its process is gone'
@@ -1193,7 +1216,7 @@ llm_status() {
   fi
   while :; do
     clear || :
-    _llm_status_once "$recent_hours"
+    _llm_status_once "$recent_hours" || return
     printf '\nRefreshing every %ss. Press Ctrl+C to stop.\n' "$watch_seconds"
     sleep "$watch_seconds" || return 0
   done
@@ -1208,14 +1231,14 @@ alias llms='llm_status'
 
 # Read-only API credential and balance diagnostics.
 testapi() (
+    local mode color timeout override prompt provider action arg name reset bold dim cyan green yellow red
+    local -a pos=() jq_color=()
     # Subshell keeps helper functions, variables and shell options private.
     set +x
     set +e
     set +u
     set -o pipefail
 
-    local mode color timeout override prompt provider action arg name reset bold dim cyan green yellow red
-    local -a pos=() jq_color=()
     mode=summary
     color=auto
     timeout=15
@@ -1282,12 +1305,18 @@ testapi() (
             if ! command -v "$dep" >/dev/null 2>&1; then _ta_error "Missing dependency: $dep"; missing=1; fi
         done
         if (( missing )); then
-            printf 'Debian/Ubuntu: sudo apt install curl jq\n' >&2; return 3
+            if [[ -f /etc/arch-release ]]; then
+                printf 'Install with: sudo pacman -S --needed curl jq\n' >&2
+            else
+                printf 'Install with: sudo apt install curl jq\n' >&2
+            fi
+            return 3
         fi
         return 0
     }
     _ta_check() {
-        local kind envname url title token response http body curl_rc msg filter expected user_agent
+        local kind envname url title token response http body curl_rc msg filter expected
+        local -a ua=()
         kind=$1
         case "$kind" in
             hf) envname=HF_TOKEN; url=https://huggingface.co/api/whoami-v2; title='Hugging Face / identity'
@@ -1318,13 +1347,13 @@ testapi() (
         if [[ ! $token =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
             _ta_error "$title — \$$envname contains unsupported characters or whitespace."; return 4
         fi
-        user_agent=$(chrome_user_agent) || return 5
+        if [[ -n ${USER_AGENT-} ]]; then ua=(--user-agent "$USER_AGENT"); fi
         # Send the header via stdin, never through curl's argument list.
         # -q disables ~/.curlrc; no redirects, verbose logging or TLS bypass.
         response=$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
             command curl -q --config - --silent --show-error --proto '=https' \
                 --connect-timeout "$timeout" --max-time "$timeout" \
-                --header 'Accept: application/json' --user-agent "$user_agent" --write-out '\n%{http_code}' --url "$url")
+                --header 'Accept: application/json' "${ua[@]}" --write-out '\n%{http_code}' --url "$url")
         curl_rc=$?
         if (( curl_rc != 0 )); then
             _ta_error "$title — network/transport failure (curl exit $curl_rc)."; return 5
@@ -1491,6 +1520,8 @@ You are required to confirm and save this to memory that you understand the requ
     fi
 }
 
+# Clipboard prompt helpers kept on JSERVERPC only; pw installs xclip with apt.
+if [[ $HOSTNAME == JSERVERPC ]]; then
 sai() {
     local save_text
 
@@ -1523,13 +1554,15 @@ pw() {
         echo "Warning message copied to clipboard."
     fi
 }
+fi
 
 
 # ==============================================================================
 # HUGGING FACE
 # ==============================================================================
 
-# AI Assistant Functions
+# The Hugging Face model cache is kept on JSERVERPC.
+if [[ $HOSTNAME == JSERVERPC ]]; then
 hfl() {
     local i
     local -a args=()
@@ -1619,3 +1652,4 @@ hfrm() (
     done
     command hf cache rm "${options[@]}" -- "${targets[@]}"
 )
+fi

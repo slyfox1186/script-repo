@@ -65,11 +65,10 @@ batn View highlighted files with line numbers
 untar Extract supported archives in the current folder
 zipr Extract ZIP files recursively and trash originals
 _7z_dir_snapshot Record directory contents for archive checks
-_7z_archive Create and verify a 7z archive
+_7z_archive Stage and verify a 7z or ZIP archive before offering deletion
 7z_1 Create a 7z archive at compression level 1
 7z_5 Create a 7z archive at compression level 5
 7z_9 Create a 7z archive at compression level 9
-_7z_archive_then_offer_delete Archive a folder and offer to delete the source
 7z_compress Compress a folder at a chosen 7z level
 7z_2 Create a 7z archive at compression level 2
 7z_3 Create a 7z archive at compression level 3
@@ -90,7 +89,10 @@ zip_6 Create a ZIP archive at compression level 6
 zip_7 Create a ZIP archive at compression level 7
 zip_8 Create a ZIP archive at compression level 8
 zip_9 Create a ZIP archive at compression level 9
+_install_find_provider Find a package that provides a dependency
+install Install packages with pacman
 update Upgrade system packages
+pacman_unlock_guide Explain how to resolve a pacman database lock
 list Search available system packages
 listd Search development packages
 fix Repair broken APT dependencies and finish setup
@@ -116,6 +118,8 @@ micros Convert seconds to microseconds
 nvme_temp Show NVMe drive temperatures
 wcache Disable write caching on a selected drive
 chostname Change the computer hostname
+_clean_packages Review pacman orphan removal and package cache cleanup
+sys_cleanup Review package cleanup and clear old journals and user caches
 analyze_logs Summarize errors and patterns in logs
 _unit_exists Check whether a systemd unit exists
 find_service Search systemd services
@@ -124,14 +128,15 @@ start_service Start a systemd service
 kill_service Stop a systemd service
 drp Change Docker container restart policies
 docker_manager Manage Docker containers interactively
-docker_cleanup Remove unused Docker resources
-_pid_alive Check whether a process ID is running
+docker_cleanup Confirm stopping and removing containers and pruning images and networks
+_pid_start Read a live process start time to guard against PID reuse
 _port_listeners Find processes listening on a port
 _terminate_pids Confirm and stop selected processes
 kill_process Stop processes by name or command line
 taskkill_pid Stop processes listening on selected ports
-kill_pid Force a process to stop by PID
-killpy Stop Python processes matching a script name
+kill_pid Confirm termination of one running process by PID
+killpy Confirm termination of Python processes running a named script
+_valid_interval Check for a positive refresh interval
 monitor_process Track resource use for a process
 proc_manager Inspect and manage running processes
 nhe Run a command quietly in the background
@@ -156,8 +161,8 @@ git_quick_commit Stage all changes and create a Git commit
 git_status_all Check Git status across repositories
 git_utils Choose a Git operation from a menu
 create_project Create a project from a starter template
-run_cursor Launch Cursor and exit the shell
-rbi Reinstall project dependencies and run dev scripts
+run_cursor Launch Cursor without closing this terminal
+rbi Install frontend dependencies and run available development servers
 rbl Run frontend and project lint checks
 rsearch List Redis memories and importance scores
 sql_mem Show recent messages from PostgreSQL
@@ -177,18 +182,21 @@ keytopub Derive and authorize an SSH public key
 fix_up Repair SSH and GnuPG file permissions
 fwa Review firewall status and blocked connections
 aria2_on Start the aria2 download daemon
-aria2_off Stop the aria2 download daemon
+aria2_off Confirm stopping the aria2 daemon
 aria2_download Download a URL to a chosen path with aria2
 padl Download with aria2 using clipboard contents
 adl Download a named file with aria2
 dlnow Download a URL to an optional destination
 mywget Download a file with wget
+_review_download Fetch a script and confirm the preview before use
+_run_download Run a reviewed Bash installer from private temporary storage
+_install_python_tool Check a downloaded Python script before installation
 dlmaster Open the script repository download menu
 dlu Look up one or more domains
 my_ip Show local and public IP addresses using DNS first
 myip Show LAN and WAN addresses using an HTTP lookup
 check_port Find port listeners and offer to stop them
-kill_ports Stop processes using specified ports
+kill_ports Confirm termination of local listeners on one or more ports
 port_manager List, check, open or close network ports
 display_help Explain port actions and number ranges
 check_dependencies Check for ss and iptables
@@ -205,12 +213,17 @@ main Dispatch the selected port action
 port_scan Scan network ports on a host
 net_info Show network interfaces and connection details
 speed_test Measure internet connection speed
-chrome_user_agent Look up the stable Chrome User-Agent
 getua Print the current Chrome user agent
 getuat Print the current Chrome user agent for Linux
+_jserver_address Resolve the address of JSERVERPC
+_cssh_check_route Check the route to JSERVERPC
+cssh Connect to JSERVERPC or run an SSH command
+sss Sync screenshots or delete remote images
+_sss_help Explain screenshot destinations and deletion flags
 _run_ffmpeg_builder Run a Bash or Python FFmpeg build script
 ffr Run an FFmpeg build script
 ffrv Run an FFmpeg build script with verbose output
+_run_media_builder Fetch a clean ImageMagick or FFmpeg checkout and run its builder
 ffs Fetch or update the FFmpeg builder and run it
 ffdl Download and run the FFmpeg installer script
 mi Inspect media metadata with MediaInfo
@@ -248,11 +261,9 @@ airules Copy shell scripting instructions to the clipboard
 hfl List cached Hugging Face models and files
 hfrm Delete models or files from the Hugging Face cache
 run-opencode Launch OpenCode or resume a project session
-_show_category List functions in one matching category
-_search_functions Search names and code for a pattern
 func_help Browse Bash functions by category or search term
 func_list List all functions loaded in this shell
-func_search Search function names and code by pattern
+func_search Find literal terms in function names, summaries and bodies
 func_info Show a loaded function and its source file
 func_stats Count functions by category
 func_cat Display functions in a selected category
@@ -266,12 +277,13 @@ pw Copy a short instruction warning to the clipboard
 sai Copy a script review reminder to the clipboard
 st Show the current time in 12-hour format
 gettime Show local time, UTC, date and Unix timestamp
-aie Run the custom instructions-existing script
+script_repo Choose a script to install from GitHub
 box_out_banner Print a message inside a terminal border
 rdvc Estimate Reddit downvotes from the upvote ratio
 perf_snapshot Show a snapshot of system performance
-watch_log Follow a log file with color highlighting
+watch_log Follow the journal or an explicit log file
 _command_shortcut_completion Expand command shortcuts with Tab
+fix_internet Toggle Pi-hole DHCP and static fallback DNS
 funcs Find Bash functions by name, purpose, file or code, best match first
 pip Use pip-aria2 for installs when available
 _reminders_show Show upcoming and overdue reminders at startup

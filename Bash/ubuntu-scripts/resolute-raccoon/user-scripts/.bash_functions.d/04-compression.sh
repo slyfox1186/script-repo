@@ -15,7 +15,7 @@
 # original, which is kept. Returns 1 if any archive failed.
 untar() (
     local archive dirname lower source_dir staging status
-    local -a items
+    local -a items=()
     status=0
 
     shopt -s nullglob dotglob
@@ -32,7 +32,7 @@ untar() (
             *) continue ;;
         esac
 
-        staging=$(mktemp -d "./.untar.XXXXXX") || return 1
+        staging=$(mktemp -d "./.untar.XXXXXX") || { status=1; continue; }
         case "$lower" in
             *.zip) unzip -q -o -- "$archive" -d "$staging" ;;
             *.7z) 7z x -y -bd -o"$staging" -- "$archive" > /dev/null ;;
@@ -72,21 +72,33 @@ zipr() {
 # Shared implementation; the public names remain compression-level presets.
 _7z_dir_snapshot() (
     set -o pipefail
+    local mount
+    # Do not offer deletion across mounted filesystems, including bind mounts.
+    [[ -r /proc/self/mountinfo ]] || return 1
+    while read -r _ _ _ _ mount _; do
+        printf -v mount '%b' "$mount"
+        if [[ $mount == "$1" || $mount == "$1/"* ]]; then
+            printf 'Refusing to archive and offer deletion of mount %s.\n' "$mount" >&2
+            return 1
+        fi
+    done < /proc/self/mountinfo
     find "$1" -printf '%P\t%y\t%s\t%T@\t%C@\t%l\0' | LC_ALL=C sort -z | sha256sum
 )
 
 _7z_archive() (
-    local level source_dir archive_name choice snapshot current_snapshot staging_dir
-    level="$1"
-    source_dir="${2-}"
-
-    if (($# > 2)); then
-        printf 'Usage: 7z_1|7z_5|7z_9 [DIRECTORY]\n' >&2
-        return 1
+    local format level source_dir archive_name choice snapshot current_snapshot staging_dir archive
+    local -a options=()
+    format=$1
+    level=${2-9}
+    source_dir=${3-}
+    if (($# > 3)) || [[ ! $level =~ ^[1-9]$ ]]; then
+        printf 'Usage: %s_compress [LEVEL (1 to 9) [DIRECTORY]]\n' "$format" >&2
+        return 2
     fi
-    case "$level" in
-        1|5|9) ;;
-        *) return 1 ;;
+    case $format in
+        7z) options=(-t7z -m0=lzma2) ;;
+        zip) options=(-tzip -mm=Deflate) ;;
+        *) return 2 ;;
     esac
     if [[ -z "$source_dir" ]]; then
         read -r -p 'Source directory: ' source_dir || return 1
@@ -103,12 +115,15 @@ _7z_archive() (
         return 1
     fi
     source_dir=$(realpath -e -- "$source_dir") || return
-    case "$source_dir" in
-        /|"$HOME")
-            printf 'Refusing to archive and offer deletion of %s.\n' "$source_dir" >&2
-            return 1 ;;
-    esac
-    archive_name="$(pwd -P)/${source_dir##*/}.7z"
+    if ! declare -F _is_protected_path >/dev/null || _is_protected_path "$source_dir"; then
+        printf 'Refusing to archive and offer deletion of %s.\n' "$source_dir" >&2
+        return 1
+    fi
+    if [[ -z $(find "$source_dir" -mindepth 1 -print -quit) ]]; then
+        printf 'Source directory is empty: %s\n' "$source_dir" >&2
+        return 1
+    fi
+    archive_name="$(pwd -P)/${source_dir##*/}.$format"
     case "$archive_name" in
         "$source_dir"/*)
             printf 'Run this command outside the source directory.\n' >&2
@@ -124,11 +139,12 @@ _7z_archive() (
 
     # Archive from inside the folder to include hidden files without a shell glob.
     builtin cd -- "$source_dir" || return
-    if ! 7z a -t7z -m0=lzma2 "-mx$level" -- "$staging_dir/archive.7z" .; then
+    archive="$staging_dir/archive.$format"
+    if ! 7z a -snl "${options[@]}" "-mx$level" -- "$archive" .; then
         printf 'Compression failed. Source directory retained.\n' >&2
         return 1
     fi
-    if ! 7z t -- "$staging_dir/archive.7z"; then
+    if ! 7z t -- "$archive"; then
         printf 'Archive verification failed. Source directory retained.\n' >&2
         return 1
     fi
@@ -138,169 +154,47 @@ _7z_archive() (
         return 1
     fi
     # A hard link publishes on the same filesystem without replacing an existing file.
-    ln -- "$staging_dir/archive.7z" "$archive_name" || return
+    ln -T -- "$archive" "$archive_name" || return
     printf '\nArchive verified: %s\n' "$archive_name"
     read -r -p "Delete $source_dir? [1] Yes [2] No (default): " choice || choice=2
     case "$choice" in
         1)
+            if [[ -L $archive_name || ! $archive_name -ef $archive ]] || ! 7z t -- "$archive" >/dev/null; then
+                printf 'Archive changed or missing. Source retained.\n' >&2
+                return 1
+            fi
             current_snapshot=$(_7z_dir_snapshot "$source_dir") || return
             if [[ "$current_snapshot" != "$snapshot" ]]; then
                 printf 'Source changed after compression. Source directory retained.\n' >&2
                 return 1
             fi
             builtin cd -- / || return
-            rm -rf -- "$source_dir" || return
+            rm -rf --one-file-system -- "$source_dir" || return
             printf 'Original directory deleted.\n' ;;
         *) printf 'Original directory retained.\n' ;;
     esac
 )
 
-7z_1() { _7z_archive 1 "$@"; }
+7z_compress() { _7z_archive 7z "$@"; }
+7z_1() { 7z_compress 1 "$@"; }
+7z_2() { 7z_compress 2 "$@"; }
+7z_3() { 7z_compress 3 "$@"; }
+7z_4() { 7z_compress 4 "$@"; }
+7z_5() { 7z_compress 5 "$@"; }
+7z_6() { 7z_compress 6 "$@"; }
+7z_7() { 7z_compress 7 "$@"; }
+7z_8() { 7z_compress 8 "$@"; }
+7z_9() { 7z_compress 9 "$@"; }
 
-7z_5() { _7z_archive 5 "$@"; }
-
-7z_9() { _7z_archive 9 "$@"; }
-
-# Archive the contents of a directory, hidden entries included, into
-# ./<directory name><extension>, then offer to delete the directory. Deletion is
-# offered only when 7-Zip reports complete success, the new archive passes
-# `7z t`, the archive lies outside the directory, and the directory has not
-# changed since it was read.
-# Usage: _7z_archive_then_offer_delete <source_dir> <extension> <7z switches...>
-_7z_archive_then_offer_delete() {
-    local source_dir extension archive_name archive_parent source_real snapshot status choice
-    source_dir="$1"
-    extension="$2"
-    shift 2
-
-    while [[ "$source_dir" == */ && "$source_dir" != "/" ]]; do
-        source_dir="${source_dir%/}"
-    done
-
-    if [[ ! -d "$source_dir" ]]; then
-        echo "Invalid directory path: $source_dir"
-        return 1
-    fi
-
-    source_real=$(realpath -- "$source_dir") || return 1
-    if [[ -z "$(find "$source_real" -mindepth 1 -print -quit)" ]]; then
-        echo "Source directory is empty: $source_dir"
-        return 1
-    fi
-
-    archive_name="${source_dir##*/}$extension"
-    archive_parent=$(pwd -P)
-    if [[ "$archive_parent/" == "${source_real%/}/"* ]]; then
-        echo "Refusing to write $archive_name inside the directory being archived; run this from outside $source_dir." >&2
-        return 1
-    fi
-    if [[ -e "$archive_name" || -L "$archive_name" ]]; then
-        echo "$archive_parent/$archive_name already exists and 7-Zip would merge into it; move or delete it first." >&2
-        return 1
-    fi
-
-    if ! snapshot=$(_7z_dir_snapshot "$source_real"); then
-        echo "Could not read every entry in $source_dir; nothing was archived." >&2
-        return 1
-    fi
-
-    7z a -y "$@" -- "$archive_name" "$source_dir/."
-    status=$?
-    if (( status != 0 )); then
-        rm -f -- "$archive_name"
-        echo "7-Zip failed (exit $status); the original directory was kept: $source_dir" >&2
-        return 1
-    fi
-
-    if ! 7z t -- "$archive_name" >/dev/null; then
-        rm -f -- "$archive_name"
-        echo "The new archive failed its integrity test and was removed; the original directory was kept: $source_dir" >&2
-        return 1
-    fi
-
-    if [[ "$(_7z_dir_snapshot "$source_real")" != "$snapshot" ]]; then
-        echo "$source_dir changed while it was being archived, so $archive_name may not match it; the original directory was kept." >&2
-        return 1
-    fi
-
-    echo
-    echo "Do you want to delete the original directory?"
-    echo "[1] Yes"
-    echo "[2] No"
-    echo
-    read -rp "Your choice is (1 or 2): " choice
-    echo
-
-    case $choice in
-        1)
-            if [[ "$(_7z_dir_snapshot "$source_real")" != "$snapshot" ]]; then
-                echo "$source_dir changed after it was archived; original directory not deleted." >&2
-                return 1
-            fi
-            rm -fr -- "$source_dir" && echo "Original directory deleted."
-            ;;
-        2|"") echo "Original directory not deleted." ;;
-        *) echo "Bad user input. Original directory not deleted." ;;
-    esac
-}
-
-# Create a .7z file with configurable compression level
-7z_compress() {
-    local source_dir compression_level
-    compression_level="$1"
-
-    # Default to level 9 if not specified
-    [[ -z "$compression_level" ]] && compression_level=9
-
-    # Validate compression level
-    if [[ ! "$compression_level" =~ ^[1-9]$ ]]; then
-        echo "Invalid compression level. Using default level 9."
-        compression_level=9
-    fi
-
-    clear
-
-    if [[ -d "$2" ]]; then
-        source_dir="$2"
-    else
-        read -rp "Please enter the source folder path: " source_dir
-    fi
-
-    _7z_archive_then_offer_delete "$source_dir" .7z -t7z -m0=lzma2 -mx"$compression_level"
-}
-
-7z_2() {
-    7z_compress 2 "$1"
-}
-
-7z_3() {
-    7z_compress 3 "$1"
-}
-
-7z_4() {
-    7z_compress 4 "$1"
-}
-
-7z_6() {
-    7z_compress 6 "$1"
-}
-
-7z_7() {
-    7z_compress 7 "$1"
-}
-
-7z_8() {
-    7z_compress 8 "$1"
-}
-
-# Usage: _7z_tarball FORMAT EXTENSION [SOURCE]
+# Usage: _7z_tarball FORMAT EXTENSION [SOURCE [DESTINATION_BASE]]
 # Streams SOURCE through 7-Zip's tar writer into SOURCE.tar.EXTENSION at maximum compression.
 _7z_tarball() (
-    local format extension source output
+    local format extension source output source_real output_real staging
     format="$1"
     extension="$2"
     source="${3-}"
-    output=""
+    output=${4-}
+    (($# <= 4)) || return 2
 
     set -o pipefail
     if [[ -z "$source" ]]; then
@@ -324,11 +218,20 @@ _7z_tarball() (
         return 1
     fi
 
-    if ! 7z a -ttar -so -an -- "$source" | 7z a "-t$format" -mx9 -si -- "$output" > /dev/null; then
-        rm -f -- "$output"
+    source_real=$(realpath -e -- "$source") || return
+    output_real=$(realpath -m -- "$output") || return
+    if [[ $source_real == / || $output_real == "$source_real/"* ]]; then
+        printf 'Choose a destination outside the source.\n' >&2
+        return 1
+    fi
+    staging=$(mktemp -d -- "${output_real%/*}/.tar-archive.XXXXXX") || return
+    trap 'rm -r -- "$staging"' EXIT
+    if ! 7z a -snl -ttar -so -an -- "$source" | 7z a "-t$format" -mx9 -si -- "$staging/archive.$extension" > /dev/null; then
         printf 'Compression failed: %s\n' "$source" >&2
         return 1
     fi
+    7z t -- "$staging/archive.$extension" >/dev/null || return
+    ln -T -- "$staging/archive.$extension" "$output" || return
     printf 'Created: %s\n' "$output"
 )
 
@@ -343,64 +246,13 @@ _7z_tarball() (
 # ZIP
 # ==============================================================================
 
-# Create a .zip file with configurable compression level using 7-Zip
-zip_compress() {
-    local source_dir compression_level
-    compression_level="$1"
-
-    # Default to level 9 if not specified
-    [[ -z "$compression_level" ]] && compression_level=9
-
-    # Validate compression level
-    if [[ ! "$compression_level" =~ ^[1-9]$ ]]; then
-        echo "Invalid compression level. Using default level 9."
-        compression_level=9
-    fi
-
-    clear
-
-    if [[ -d "$2" ]]; then
-        source_dir="$2"
-    else
-        read -rp "Please enter the source folder path: " source_dir
-    fi
-
-    _7z_archive_then_offer_delete "$source_dir" .zip -tzip -mm=Deflate -mx"$compression_level"
-}
-
-# ZIP compression-level shortcuts
-zip_1() {
-    zip_compress 1 "$1"
-}
-
-zip_2() {
-    zip_compress 2 "$1"
-}
-
-zip_3() {
-    zip_compress 3 "$1"
-}
-
-zip_4() {
-    zip_compress 4 "$1"
-}
-
-zip_5() {
-    zip_compress 5 "$1"
-}
-
-zip_6() {
-    zip_compress 6 "$1"
-}
-
-zip_7() {
-    zip_compress 7 "$1"
-}
-
-zip_8() {
-    zip_compress 8 "$1"
-}
-
-zip_9() {
-    zip_compress 9 "$1"
-}
+zip_compress() { _7z_archive zip "$@"; }
+zip_1() { zip_compress 1 "$@"; }
+zip_2() { zip_compress 2 "$@"; }
+zip_3() { zip_compress 3 "$@"; }
+zip_4() { zip_compress 4 "$@"; }
+zip_5() { zip_compress 5 "$@"; }
+zip_6() { zip_compress 6 "$@"; }
+zip_7() { zip_compress 7 "$@"; }
+zip_8() { zip_compress 8 "$@"; }
+zip_9() { zip_compress 9 "$@"; }

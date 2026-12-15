@@ -2,7 +2,7 @@
 #
 # 11-networking.sh
 #
-# Downloads files, checks addresses and ports, and connects between the two PCs.
+# Downloads files, checks addresses and ports, and (on JDESKTOP) connects to JSERVERPC.
 #
 
 # ==============================================================================
@@ -11,9 +11,7 @@
 
 # Start the aria2 daemon in the background.
 aria2_on() {
-    local user_agent
-    user_agent=$(chrome_user_agent) || return 1
-    if aria2c --user-agent="$user_agent" --conf-path="$HOME/.aria2/aria2.conf" --daemon=true; then
+    if aria2c --user-agent="${USER_AGENT:?USER_AGENT is not set}" --conf-path="$HOME/.aria2/aria2.conf" --daemon=true; then
         echo
         echo "Command Executed Successfully"
     else
@@ -26,14 +24,22 @@ aria2_on() {
 # Stop aria2 daemon
 aria2_off() {
     clear
-    killall aria2c
+    kill_process -f '(^|/)aria2c .*--daemon(=true)?( |$)'
 }
 
 aria2_download() {
-    local output_path url user_agent rc
+    local output_path url user_agent rc bg_job self_pgid fg_pgid out_dir out_file
+    local -a cookie_args=()
     output_path=""
     url=""
+    user_agent=""
     rc=""
+
+    if [[ -z "${USER_AGENT:-}" ]]; then
+        printf 'Error: USER_AGENT is not set (it is exported in ~/.bashrc)\n' >&2
+        return 1
+    fi
+    user_agent="$USER_AGENT"
 
     while (( $# > 0 )); do
         case "$1" in
@@ -45,6 +51,10 @@ aria2_download() {
                 fi
                 output_path="$2"
                 shift 2
+                ;;
+            -o=*)
+                printf 'Use -o PATH with a space.\n' >&2
+                return 2
                 ;;
             -o*)
                 output_path="${1#-o}"
@@ -102,10 +112,8 @@ aria2_download() {
 
     # Detect being launched as a background job: an unquoted URL containing '&'
     # makes bash split the command there, backgrounding adl with a truncated URL.
-    local bg_job
     bg_job=0
     if [[ -t 2 ]]; then
-        local self_pgid fg_pgid
         self_pgid=$(ps -o pgid= -p "$BASHPID" 2>/dev/null | tr -d ' ')
         fg_pgid=$(ps -o tpgid= -p "$BASHPID" 2>/dev/null | tr -d ' ')
         if [[ -n "$self_pgid" && -n "$fg_pgid" && "$self_pgid" != "$fg_pgid" ]]; then
@@ -122,8 +130,6 @@ aria2_download() {
         return 1
     fi
 
-    local out_dir out_file
-    user_agent=$(chrome_user_agent) || return 1
     if [[ "$output_path" == */* ]]; then
         out_dir="$(dirname -- "$output_path")"
         out_file="$(basename -- "$output_path")"
@@ -139,7 +145,6 @@ aria2_download() {
         fi
     fi
 
-    local -a cookie_args=()
     if [[ -f "$HOME/.aria2/cookies.txt" ]]; then
         cookie_args=(--load-cookies="$HOME/.aria2/cookies.txt")
     fi
@@ -184,7 +189,35 @@ aria2_download() {
     return "$rc"
 }
 
-alias adl='aria2_download'
+# adl differs by PC: JSERVERPC keeps its FILENAME URL form that uses ~/.aria2/aria2.conf.
+if [[ $HOSTNAME == JSERVERPC ]]; then
+    # Usage: adl FILENAME URL
+    # Downloads URL with the aria2 configuration in ~/.aria2. A FILENAME without an extension
+    # gets .mp4.
+    adl() {
+        local file url
+
+        if (($# != 2)); then
+            echo "Error: Two arguments are required: output file and download URL"
+            return 1
+        fi
+        if ! command -v aria2c &>/dev/null; then
+            echo "aria2c is not installed. Install it with: sudo apt -y install aria2"
+            return 1
+        fi
+        if [[ ! -f "$HOME/.aria2/aria2.conf" ]]; then
+            echo "The aria2 configuration is missing: $HOME/.aria2/aria2.conf"
+            return 1
+        fi
+
+        file="$1"
+        url="$2"
+        [[ "${file##*/}" == *.* ]] || file+=".mp4"
+        aria2c --user-agent="${USER_AGENT:?USER_AGENT is not set}" --conf-path="$HOME/.aria2/aria2.conf" --out="$file" "$url"
+    }
+else
+    alias adl='aria2_download'
+fi
 
 padl() {
     local clipboard output_file url
@@ -224,18 +257,17 @@ padl() {
 }
 
 dlnow() (
-    local url path name temp user_agent
+    local url path name temp title heading example reset
     if [[ ${1-} == -h || ${1-} == --help ]]; then
         if (($# != 1)); then
             printf 'Usage: dlnow --help\n' >&2
             return 2
         fi
-        local title heading example reset
         title=''
         heading=''
         example=''
         reset=''
-        if [[ -t 1 && ${TERM-} != dumb ]]; then
+        if [[ -t 1 && ! -v NO_COLOR && ${TERM-} != dumb ]]; then
             title=$'\e[1;36m'
             heading=$'\e[1;33m'
             example=$'\e[32m'
@@ -284,59 +316,92 @@ EOF
     fi
 
     [[ $name == */* ]] || name=./$name
-    user_agent=$(chrome_user_agent) || return 1
     temp=$(mktemp -- "${name%/*}/.dlnow.XXXXXXXX") || return
     trap 'rm -f -- "$temp"' EXIT
     curl --fail --location --globoff --user-agent \
-        "$user_agent" \
+        "${USER_AGENT:?USER_AGENT is not set}" \
         --output "$temp" -- "$url" || return
     mv -T --update=none-fail -- "$temp" "$name"
 )
 
 # WGET command
 mywget() {
-    local outfile url user_agent
-    user_agent=$(chrome_user_agent) || return 1
+    local outfile url
     if [[ -z "$1" ]] || [[ -z "$2" ]]; then
         read -r -p "Please enter the output file name: " outfile
         read -r -p "Please enter the URL: " url
         echo
-        wget --user-agent="$user_agent" --output-document="$outfile" -- "$url"
+        wget --user-agent="${USER_AGENT:?USER_AGENT is not set}" --output-document="$outfile" -- "$url"
     else
-        wget --user-agent="$user_agent" --output-document="$1" -- "$2"
+        wget --user-agent="${USER_AGENT:?USER_AGENT is not set}" --output-document="$1" -- "$2"
     fi
 }
 
-# The master script download menu for github repository script-repo
-dlmaster() {
-    local script_path script_url user_agent
-    script_path="/usr/local/bin/download-master.py"
-    script_url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/download_master.py"
-
-    # Check if the script exists
-    if [[ ! -f "$script_path" ]]; then
-        echo "The required script does not exist. Downloading now."
-        # Download the script
-        user_agent=$(chrome_user_agent) || return 1
-        sudo wget --user-agent="$user_agent" --show-progress -cqO "$script_path" "$script_url"
-        # Set the owner to root and permissions to 755
-        sudo chown root:root "$script_path"
-        sudo chmod 755 "$script_path"
-        echo "The required script was successfully installed."
-        sleep 3
-        clear
+# Download completely before asking permission to run or install the reviewed copy.
+_review_download() {
+    local url file action answer ua
+    url=$1 file=$2 action=$3
+    ua=${USER_AGENT:-}
+    if [[ -z $ua ]]; then
+        ua=$(bash -ic 'printf "%s" "$USER_AGENT"' 2>/dev/null) || return 1
     fi
+    [[ -n $ua ]] || { printf 'Missing USER_AGENT.\n' >&2; return 1; }
+    curl -q -fsSL --proto '=https' --proto-redir '=https' --user-agent "$ua" -o "$file" -- "$url" || return
+    [[ -s $file ]] || { printf 'Empty download from %s\n' "$url" >&2; return 1; }
+    printf 'Downloaded %s\n' "$url"
+    sha256sum -- "$file" || return
+    head -n 20 -- "$file" | cat -v
+    read -r -p "$action? [y/N] " answer || return 1
+    [[ ${answer,,} == y || ${answer,,} == yes ]]
+}
 
-    # Run the script
-    python3 "$script_path"
+_run_download() (
+    local dir script action args
+    local -a command=() options=()
+    dir=$(mktemp -d) || return
+    trap 'rm -rf -- "$dir"' EXIT
+    script=$dir/installer.sh
+    action='Run this script as your user'
+    if [[ ${2-} == sudo ]]; then
+        command=(sudo)
+        action='Run this script as root'
+    fi
+    _review_download "$1" "$script" "$action" || return
+    bash -n -- "$script" || return
+    if [[ ${3-} == clang ]]; then
+        "${command[@]}" bash "$script" --help || return
+    fi
+    if [[ -n ${3-} ]]; then
+        read -r -p 'Enter installer arguments: ' args || return
+        read -r -a options <<< "$args"
+    fi
+    "${command[@]}" bash "$script" "${options[@]}"
+)
+
+_install_python_tool() (
+    local dir
+    dir=$(mktemp -d) || return
+    trap 'rm -rf -- "$dir"' EXIT
+    _review_download "$1" "$dir/tool.py" "Install $2 as root and run it as your user" || return
+    "$HOME/miniconda3/bin/python" -I -m py_compile "$dir/tool.py" || return
+    sudo install -m 755 -- "$dir/tool.py" "$2"
+)
+
+dlmaster() {
+    local script
+    script=/usr/local/bin/download-master.py
+    if [[ ! -s $script ]]; then
+        _install_python_tool https://download-master.optimizethis.net "$script" || return
+    fi
+    "$HOME/miniconda3/bin/python" "$script"
 }
 
 # Domain Lookup
 dlu() {
-    local script temp url user_agent
+    local script url
     local -a domain_list=()
     script="/usr/local/bin/domain_lookup.py"
-    url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/domain_lookup.py"
+    url=https://domain-lookup.optimizethis.net
     domain_list=("$@")
 
     if ((${#domain_list[@]} == 0)); then
@@ -348,20 +413,9 @@ dlu() {
     fi
 
     if [[ ! -s "$script" ]]; then
-        user_agent=$(chrome_user_agent) || return 1
-        temp=$(mktemp) || return
-        if ! wget --user-agent="$user_agent" -qO "$temp" "$url" || [[ ! -s "$temp" ]]; then
-            printf 'Failed to download %s\n' "$url" >&2
-            rm -f -- "$temp"
-            return 1
-        fi
-        if ! sudo install -m 755 -- "$temp" "$script"; then
-            rm -f -- "$temp"
-            return 1
-        fi
-        rm -f -- "$temp"
+        _install_python_tool "$url" "$script" || return
     fi
-    python3 "$script" "${domain_list[@]}"
+    "$HOME/miniconda3/bin/python" "$script" "${domain_list[@]}"
 }
 
 
@@ -376,13 +430,12 @@ my_ip() {
     # Uses 'ip' for LAN to target the active outbound interface, avoiding deprecated 'ifconfig'.
     # Handles errors and edge cases like no connectivity or multiple interfaces.
 
-    local wan_ip user_agent
+    local wan_ip
     # Try DNS query first (faster, no HTTP overhead; uses OpenDNS for reliability).
     wan_ip=$(dig +short myip.opendns.com @resolver1.opendns.com 2>/dev/null)
     if [[ -z "$wan_ip" ]]; then
         # Fallback to HTTP with curl (common alternative service).
-        user_agent=$(chrome_user_agent) || return 1
-        wan_ip=$(curl --user-agent "$user_agent" -s --max-time 5 ifconfig.me 2>/dev/null)
+        wan_ip=$(curl --user-agent "${USER_AGENT:?USER_AGENT is not set}" -s --max-time 5 https://ifconfig.me/ip 2>/dev/null)
     fi
     if [[ -z "$wan_ip" ]]; then
         wan_ip="Unavailable (no internet connectivity or resolution failure)"
@@ -405,32 +458,31 @@ my_ip() {
 }
 
 myip() {
-    local user_agent
-    user_agent=$(chrome_user_agent) || return 1
     echo "LAN: $(ip route get 1.2.3.4 | awk '{ for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit } }')"
-    echo "WAN: $(curl -fsS -A "$user_agent" "https://checkip.amazonaws.com")"
+    echo "WAN: $(curl -fsS --user-agent "${USER_AGENT:?}" "https://checkip.amazonaws.com")"
 }
 
 # Usage: check_port [PORT]
 # Lists the processes listening on PORT and offers to stop them.
 check_port() {
-    local name pid port protocol
+    local name pid port protocol listeners
     local -a pids=()
     port="${1-}"
 
     if [[ -z "$port" ]]; then
         read -r -p 'Enter the port number: ' port || return 1
     fi
-    if [[ ! "$port" =~ ^[0-9]+$ ]] || ((port < 1 || port > 65535)); then
+    if [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || ((port < 1 || port > 65535)); then
         printf 'Invalid port: %s\n' "$port" >&2
         return 1
     fi
 
     printf '\nChecking for processes listening on port %s...\n\n' "$port"
+    listeners=$(_port_listeners "$port") || return
     while IFS=$'\t' read -r pid name protocol; do
         printf 'Process: %s (PID: %s) using %s\n' "$name" "$pid" "$protocol"
         pids+=("$pid")
-    done < <(_port_listeners "$port")
+    done < <(printf '%s\n' "$listeners" | sed '/^$/d')
 
     if ((${#pids[@]} == 0)); then
         printf 'No process is listening on port %s.\n' "$port"
@@ -441,32 +493,7 @@ check_port() {
     _terminate_pids --sudo "${pids[@]}"
 }
 
-kill_ports() {
-    local port pid
-    # Check if at least one port number is provided.
-    if [[ ${#} -eq 0 ]]; then
-        echo "Usage: kill_ports <port1> [port2] [port3] ..."
-        return 1
-    fi
-
-    # Loop through all the port numbers provided as arguments.
-    for port in "${@}"; do
-        echo "--> Checking for process on port: ${port}"
-
-        # Find the PID of the process using the specified port.
-        # The '-t' option for lsof outputs only the PID.
-        pid=$(lsof -t -i:"${port}" 2>/dev/null)
-
-        # Check if a PID was found.
-        if [[ -n "$pid" ]]; then
-            echo "    Process with PID ${pid} found on port ${port}. Terminating..."
-            kill -9 "$pid"
-            echo "    Process ${pid} terminated."
-        else
-            echo "    No process found running on port ${port}."
-        fi
-    done
-}
+kill_ports() { taskkill_pid "$@"; }
 
 port_manager() (
     local action port_number verbose
@@ -516,12 +543,13 @@ port_manager() (
     expand_ports() {
         local item first last port
         local -a items=()
+        [[ $1 != ,* && $1 != *, && $1 != *,,* ]] || return 1
         IFS=',' read -r -a items <<< "$1"
         ((${#items[@]})) || return 1
         for item in "${items[@]}"; do
-            if [[ "$item" =~ ^([0-9]+)-([0-9]+)$ ]]; then
+            if [[ "$item" =~ ^([1-9][0-9]{0,4})-([1-9][0-9]{0,4})$ ]]; then
                 first=${BASH_REMATCH[1]} last=${BASH_REMATCH[2]}
-            elif [[ "$item" =~ ^[0-9]+$ ]]; then
+            elif [[ "$item" =~ ^[1-9][0-9]{0,4}$ ]]; then
                 first=$item last=$item
             else
                 printf 'Invalid port or range: %s\n' "$item" >&2
@@ -539,7 +567,7 @@ port_manager() (
 
     # Prints ufw, firewalld or iptables: the firewall that should own new rules.
     firewall_backend() {
-        if command -v ufw &>/dev/null && sudo ufw status 2>/dev/null | grep -q '^Status: active'; then
+        if command -v ufw &>/dev/null && sudo ufw status 2>/dev/null | grep '^Status: active' >/dev/null; then
             echo ufw
         elif command -v firewall-cmd &>/dev/null && sudo firewall-cmd --state &>/dev/null; then
             echo firewalld
@@ -556,9 +584,12 @@ port_manager() (
             sudo iptables -C INPUT -p "$protocol" --dport "$port" -j ACCEPT &>/dev/null && return 0
         done
         sudo iptables-save | awk -v port="$port" '
-            $1 ~ /^-[AI]$/ && $2 == "INPUT" && /-j ACCEPT/ && match($0, /--dports [0-9]+:[0-9]+/) {
-                split(substr($0, RSTART + 9, RLENGTH - 9), range, ":")
-                if (port + 0 >= range[1] + 0 && port + 0 <= range[2] + 0) found = 1
+            $1 ~ /^-[AI]$/ && $2 == "INPUT" && /-j ACCEPT/ && match($0, /--dports [0-9,:]+/) {
+                n = split(substr($0, RSTART + 9, RLENGTH - 9), entries, ",")
+                for (i=1; i<=n; i++) {
+                    split(entries[i], range, ":")
+                    if (port == range[1] || (port+0 >= range[1]+0 && port+0 <= range[2]+0)) found = 1
+                }
             }
             END { exit !found }'
     }
@@ -575,7 +606,7 @@ port_manager() (
         echo "Firewall rules (allowed incoming):"
         echo
         echo "iptables rules:"
-        sudo iptables -S INPUT | awk '/-j ACCEPT/' | grep -oP -- '--dports? \K[0-9:]+' | sort -n -u |
+        sudo iptables -S INPUT | awk '/-j ACCEPT/' | grep -oP -- '--dports? \K[0-9:,]+' | sort -n -u |
             while read -r port; do
             echo "  $port (iptables)"
         done
@@ -653,14 +684,14 @@ port_manager() (
     }
 
     close_port() {
-        local answer backend item port port_list protocol
-        local -a items=() pids=() ports=() confirmed=()
+        local answer backend item port port_list protocol listeners
+        local -a items=() pids=() confirmed=()
         IFS=',' read -r -a items <<< "$port_number"
         if ! port_list=$(expand_ports "$port_number"); then
             display_help
             return 1
         fi
-        mapfile -t ports <<< "$port_list"
+        [[ -n $port_list ]] || return 1
 
         for item in "${items[@]}"; do
             read -r -p "Are you sure you want to close port(s) $item? (y/N): " answer || return 1
@@ -678,17 +709,18 @@ port_manager() (
             if $verbose; then echo "Closing port $port..."; fi
             for protocol in tcp udp; do
                 while sudo iptables -C INPUT -p "$protocol" --dport "$port" -j ACCEPT &>/dev/null; do
-                    sudo iptables -D INPUT -p "$protocol" --dport "$port" -j ACCEPT || break
+                    sudo iptables -D INPUT -p "$protocol" --dport "$port" -j ACCEPT || return
                 done
             done
             case "$backend" in
-                ufw) sudo ufw --force delete allow "$port" &>/dev/null ;;
-                firewalld) sudo firewall-cmd --permanent --remove-port="$port/tcp" --remove-port="$port/udp" &>/dev/null ;;
+                ufw) sudo ufw --force delete allow "$port" || return ;;
+                firewalld) sudo firewall-cmd --permanent --remove-port="$port/tcp" --remove-port="$port/udp" || return ;;
             esac
-            echo "Firewall rules for port $port have been removed."
+            echo "Processed individual $backend rules for port $port."
             log_action "Closed port $port"
 
-            mapfile -t pids < <(_port_listeners "$port" | cut -f1 | sort -un)
+            listeners=$(_port_listeners "$port") || return
+            mapfile -t pids < <(printf '%s' "$listeners" | cut -f1 | sort -un)
             if ((${#pids[@]} > 0)); then
                 echo "Processes listening on port $port:"
                 _terminate_pids --sudo "${pids[@]}" && log_action "Terminated listeners on port $port"
@@ -707,6 +739,7 @@ port_manager() (
         while (($# > 0)); do
             case $1 in
                 -h|--help)
+                    action=""
                     display_help
                     return 0
                     ;;
@@ -715,9 +748,11 @@ port_manager() (
                     shift
                     ;;
                 list|check|open|close)
+                    [[ -z $action ]] || { printf 'Specify one action.\n' >&2; return 1; }
                     action=$1
                     if [[ $1 != "list" ]]; then
-                        port_number=${2-}
+                        [[ -n ${2-} && $2 != -* ]] || { printf '%s needs a port list.\n' "$1" >&2; return 1; }
+                        port_number=$2
                         shift
                     fi
                     shift
@@ -755,7 +790,7 @@ port_manager() (
                 log_action "Listed ports"
                 ;;
             check)
-                port_manager_check
+                port_manager_check || return
                 log_action "Checked port(s) $port_number"
                 ;;
             open) open_port ;;
@@ -772,18 +807,20 @@ port_scan() {
     target="${1:-localhost}"
     port_range="${2:-1-1000}"
 
+    if [[ ! $target =~ ^[[:alnum:].:_-]+$ || ! $port_range =~ ^([1-9][0-9]{0,4})-([1-9][0-9]{0,4})$ ]]; then
+        printf 'Invalid host or range.\n' >&2
+        return 2
+    fi
+    start_port=${BASH_REMATCH[1]}
+    end_port=${BASH_REMATCH[2]}
+    ((start_port <= end_port && end_port <= 65535)) || return 2
     echo "Scanning ports on $target"
     echo "Port range: $port_range"
     echo "=========================="
     echo
 
-    [[ $port_range =~ ^([0-9]{1,5})-([0-9]{1,5})$ ]] || return 2
-    start_port=$((10#${BASH_REMATCH[1]}))
-    end_port=$((10#${BASH_REMATCH[2]}))
-    (( start_port >= 1 && start_port <= end_port && end_port <= 65535 )) || return 2
-
-    for port in $(seq "$start_port" "$end_port"); do
-        if timeout 1 bash -c "echo >\"/dev/tcp/\$1/\$2\"" bash "$target" "$port" 2>/dev/null; then
+    for ((port=start_port; port<=end_port; port++)); do
+        if timeout 1 bash -c 'echo >"/dev/tcp/$1/$2"' _ "$target" "$port" 2>/dev/null; then
             echo "Port $port: OPEN"
         fi
     done 2>/dev/null
@@ -839,11 +876,10 @@ speed_test() {
 
     # Test download speed
     echo "Testing download speed..."
-    local download_url user_agent rate site response_time
-    user_agent=$(chrome_user_agent) || return 1
-    download_url="http://speedtest.tele2.net/10MB.zip"
-    rate=$(curl -A "$user_agent" -o /dev/null -fsSL -w '%{speed_download}' "$download_url") || return 1
-    awk -v rate="$rate" 'BEGIN {printf "Download: %.2f KiB/s (%.2f Mbps)\n", rate/1024, rate*8/1000000}'
+    local speed site response_time
+    speed=$(curl -q -fsSL --user-agent "${USER_AGENT:?}" -o /dev/null -w '%{speed_download}' \
+        'https://speed.cloudflare.com/__down?bytes=10000000') || return
+    awk -v speed="$speed" 'BEGIN {printf "Download: %.2f KiB/s (%.2f Mbps)\n", speed/1024, speed*8/1000000}'
 
     echo
     echo "Testing connectivity..."
@@ -866,28 +902,33 @@ speed_test() {
 # USER AGENT
 # ==============================================================================
 
-# The shell modules share this lookup without doing network I/O at startup.
-chrome_user_agent() {
-    local source_path lookup_path script_text
-    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
-    lookup_path="${source_path%/Bash/*}/Bash/misc/user-agent-lookup.sh"
-    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
-        bash "$lookup_path" "$@"
-    else
-        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh') || return 1
-        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
-        bash -c "$script_text" user-agent-lookup.sh "$@"
-    fi
-}
-
+# Print the current Chrome user agent from the same remote lookup ~/.bashrc uses to set USER_AGENT.
 getua() {
-    chrome_user_agent "$@"
+    local ua
+    ua=$(curl -qfsS --max-time 10 --user-agent "${USER_AGENT:?USER_AGENT is not set}" \
+        "https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh" |
+        timeout 15 bash -s -- "$@")
+
+    # When curl fails, bash reads an empty script and still exits 0, so test the output.
+    if [[ "$ua" != Mozilla/* ]]; then
+        printf 'Error: the user agent lookup failed.\n' >&2
+        return 1
+    fi
+
+    printf '%s\n' "$ua"
+}
+
+# Print the Linux version of the user agent.
+getuat() {
+    getua --linux
 }
 
 
 # ==============================================================================
-# JSERVERPC
+# JSERVERPC (defined on JDESKTOP only)
 # ==============================================================================
+
+if [[ $HOSTNAME == arch7950x ]]; then
 
 # JSERVERPC's address, port, user and key live in the `Host jserverpc` entry in
 # ~/.ssh/config. Password auth is disabled server-side, so sss and cssh rely on it.
@@ -1042,7 +1083,7 @@ sss() {
             remote_cmd="find $remote_dirs $find_images"
             summary="$destination"
         fi
-        deleted=$(ssh "$JSERVER_HOST" "$remote_cmd") || return
+        deleted=$(ssh -- "$JSERVER_HOST" "${remote_cmd}") || return
         if [[ -n "$deleted" ]]; then
             printf '%s\n' "$deleted"
             count=$(wc -l <<< "$deleted")
@@ -1053,3 +1094,5 @@ sss() {
 
     rsync -avz "$HOME/Pictures/Screenshots/" "$JSERVER_HOST:$destination"
 }
+
+fi

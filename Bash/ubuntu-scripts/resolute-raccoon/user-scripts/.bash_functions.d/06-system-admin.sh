@@ -23,11 +23,11 @@ this_pc() {
 
 # Advanced system information
 sys_info() {
+    local cpu_model cpu_cores total_mem total_processes running_processes
     echo "System Information"
     echo "====================="
     echo
 
-    # Basic system info
     echo "BASIC INFO:"
     echo "  Hostname: $(hostname)"
     echo "  OS: $(grep PRETTY_NAME /etc/os-release | cut -d= -f2- | tr -d '"')"
@@ -36,25 +36,21 @@ sys_info() {
     echo "  Uptime: $(uptime -p)"
     echo
 
-    # Hardware info
     echo "HARDWARE:"
-    local cpu_model cpu_cores total_mem
-    cpu_model=$(grep "model name" /proc/cpuinfo | head -1 | cut -d: -f2 | xargs)
+    cpu_model=$(grep "model name" /proc/cpuinfo | head -n 1 | cut -d: -f2 | xargs)
     cpu_cores=$(nproc)
     total_mem=$(free -h | awk 'NR==2{print $2}')
     echo "  CPU: $cpu_model ($cpu_cores cores)"
     echo "  Memory: $total_mem"
     echo
 
-    # Storage info
     echo "STORAGE:"
-    df -h --output=source,size,used,avail,pcent,target | grep -E '^(/dev|tmpfs)' | \
-    while read -r source size used avail pcent target; do
+    df -h --output=source,size,used,pcent,target | grep -E '^(/dev|tmpfs)' | \
+    while read -r _ size used pcent target; do
         echo "  $target: $used/$size ($pcent)"
     done
     echo
 
-    # Network info
     echo "NETWORK:"
     ip addr show | awk '/inet / && !/127.0.0.1/ {
         iface = $NF
@@ -63,11 +59,9 @@ sys_info() {
     }'
     echo
 
-    # Process count
     echo "PROCESSES:"
-    local total_processes running_processes
-    total_processes=$(ps aux | wc -l)
-    running_processes=$(ps -eo stat= | grep -c '^R')
+    total_processes=$(ps -e -o pid= | wc -l)
+    running_processes=$(ps -eo stat= | awk '/^R/{n++} END{print n+0}')
     echo "  Total: $total_processes"
     echo "  Running: $running_processes"
 }
@@ -77,7 +71,8 @@ alias sysinfo='sys_info'
 # Real-time system monitoring dashboard
 sys_monitor() {
     local refresh_rate
-    refresh_rate="${1:-2}"
+    refresh_rate=${1-2}
+    _valid_interval "$refresh_rate" || return
 
     while true; do
         clear
@@ -85,39 +80,33 @@ sys_monitor() {
         echo "================================================================"
         echo
 
-        # System info
         echo "SYSTEM INFO:"
         echo "  Hostname: $(hostname)"
         echo "  Uptime: $(uptime -p)"
         echo "  Load: $(uptime | awk -F'load average:' '{print $2}')"
         echo
 
-        # CPU info
         echo "CPU USAGE:"
         top -bn1 | grep "Cpu(s)" | awk '{printf "  CPU: %s\n", $2}'
         echo
 
-        # Memory info
         echo "MEMORY USAGE:"
-        free -h | awk 'NR==2{printf "  Memory: %s/%s (%.1f%%)\n", $3, $2, ($3/$2)*100}'
+        free -m | awk 'NR==2{printf "  Memory: %s/%s MiB (%.1f%%)\n", $3, $2, ($2 ? $3*100/$2 : 0)}'
         free -h | awk 'NR==3{printf "  Swap: %s/%s\n", $3, $2}'
         echo
 
-        # Disk usage
         echo "DISK USAGE:"
         df -h / | awk 'NR==2{printf "  Root: %s/%s (%s)\n", $3, $2, $5}'
         echo
 
-        # Top processes
         echo "TOP PROCESSES (CPU):"
-        ps aux --sort=-%cpu | head -6 | tail -5 | awk '{printf "  %-12s %5s%% %s\n", $1, $3, $11}'
+        ps aux --sort=-%cpu | head -n 6 | tail -n 5 | awk '{printf "  %-12s %5s%% %s\n", $1, $3, $11}'
         echo
 
-        # Network connections
         echo "NETWORK CONNECTIONS:"
         ss -tunH state established 2>/dev/null | wc -l | awk '{printf "  Active connections: %s\n", $1}'
 
-        sleep "$refresh_rate"
+        sleep "$refresh_rate" || return
     done
 }
 
@@ -139,7 +128,7 @@ wtemp() (
     if [[ -t 1 ]]; then
         live=1
         eol=$'\e[K'
-        if [[ ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]]; then
+        if [[ ${TERM:-dumb} != dumb && ! -v NO_COLOR ]]; then
             bold=$'\e[1m' dim=$'\e[2m' red=$'\e[1;31m' yellow=$'\e[1;33m'
             green=$'\e[1;32m' cyan=$'\e[1;36m' reset=$'\e[0m'
         fi
@@ -685,44 +674,63 @@ chostname() {
     hostname
 }
 
-# Analyze system logs
-analyze_logs() {
-    local log_file lines
-    log_file="${1:-/var/log/syslog}"
-    lines="${2:-100}"
-
-    echo "Log Analysis: $log_file"
-    echo "=========================="
-    echo "Analyzing last $lines lines"
-    echo
-
-    if [[ ! -f "$log_file" ]]; then
-        echo "Log file not found: $log_file"
-        return 1
+# pacman cleanup exists only on Arch (JDESKTOP).
+if [[ -f /etc/arch-release ]]; then
+_clean_packages() {
+    local orphans
+    local -a targets=()
+    orphans=$(pacman -Qdtq) || [[ $? == 1 && -z $orphans ]] || return 1
+    if [[ -n $orphans ]]; then
+        mapfile -t targets <<< "$orphans"
+        sudo pacman -Rns -- "${targets[@]}" || return
+    else
+        printf 'No orphaned packages.\n'
     fi
-
-    # Error summary
-    echo "ERRORS:"
-    tail -n "$lines" "$log_file" | grep -i error | head -5
-
-    echo
-    echo "WARNINGS:"
-    tail -n "$lines" "$log_file" | grep -i warning | head -5
-
-    echo
-    echo "LOG STATISTICS:"
-    tail -n "$lines" "$log_file" | awk '{
-        errors += gsub(/[Ee]rror/, "")
-        warnings += gsub(/[Ww]arning/, "")
-        total++
-    }
-    END {
-        printf "  Total lines: %d\n", total
-        printf "  Errors: %d\n", errors
-        printf "  Warnings: %d\n", warnings
-    }'
+    sudo pacman -Sc
 }
 
+sys_cleanup() {
+    local answer cache resolved
+    printf 'Review orphan removal and package cache cleanup, vacuum journals older than 7 days,\nand clear your thumbnail, Chrome and Firefox caches.\n'
+    read -r -p 'Continue? [y/N] ' answer || return 1
+    [[ ${answer,,} == y || ${answer,,} == yes ]] || return 1
+    _clean_packages || { printf 'Package cleanup stopped. Journals and caches were left alone.\n' >&2; return 1; }
+    sudo journalctl --vacuum-time=7d || return
+    for cache in "${HOME:?}"/.cache/thumbnails "$HOME"/.cache/google-chrome/Default/Cache "$HOME"/.cache/mozilla/firefox/*/cache2; do
+        [[ -d $cache ]] || continue
+        resolved=$(realpath -e -- "$cache") || return
+        [[ $resolved == "$cache" ]] || { printf 'Refusing redirected cache: %s\n' "$cache" >&2; return 1; }
+        rm -rf -- "${cache:?}"/* || return
+    done
+    df -h / | awk 'NR==2{print "Available on /: " $4}'
+}
+fi
+
+analyze_logs() (
+    local log_file lines
+    local -a reader=()
+    log_file=${1-}
+    lines=${2-100}
+    [[ $lines =~ ^[1-9][0-9]*$ ]] || { printf 'Expected a positive line count.\n' >&2; return 2; }
+    if [[ -n $log_file ]]; then
+        [[ -f $log_file && -r $log_file ]] || { printf 'Cannot read %s\n' "$log_file" >&2; return 1; }
+        reader=(tail -n "$lines" -- "$log_file")
+    else
+        reader=(journalctl -q --no-pager -n "$lines")
+    fi
+    printf 'Log analysis of %s (last %s lines)\n' "${log_file:-system journal}" "$lines"
+    set -o pipefail
+    "${reader[@]}" | awk '
+        tolower($0) ~ /error/ { if (++errors <= 5) e[errors]=$0 }
+        tolower($0) ~ /warning/ { if (++warnings <= 5) w[warnings]=$0 }
+        END {
+            print "ERRORS:"
+            for (i=1;i<=errors && i<=5;i++) print e[i]
+            print "WARNINGS:"
+            for (i=1;i<=warnings && i<=5;i++) print w[i]
+            printf "Total lines: %d\nErrors: %d\nWarnings: %d\n", NR, errors, warnings
+        }'
+)
 
 # ==============================================================================
 # SYSTEMD SERVICES
@@ -730,26 +738,28 @@ analyze_logs() {
 
 # Succeeds when UNIT names an installed unit file; a bare name means NAME.service.
 _unit_exists() {
-    local unit
+    local unit state
     unit="$1"
     [[ "$unit" == *.* ]] || unit+=".service"
-    [[ -n $(systemctl list-unit-files --no-legend -- "$unit" 2>/dev/null) ]]
+    state=$(systemctl show --property=LoadState --value -- "$unit") || return
+    [[ -n $state && $state != not-found ]]
 }
 
-# A collection of bash functions to simplify finding, stopping, and starting systemd services.
 
 # Searches for a systemd service by keyword(s).
 # Usage: find_service <keyword1> [keyword2] ...
 find_service() {
+    local term color
+    local -a terms=()
     if [[ $# -eq 0 ]]; then
         echo "Error: Please provide at least one search term." >&2
         echo "Usage: find_service <keyword1> [keyword2] ..." >&2
         return 1
     fi
-    # Use '|' as an OR operator for grep to find any of the keywords
-    local IFS
-    IFS='|'
-    systemctl list-units --type=service --all | grep -E --color=always "$*"
+    color=auto
+    [[ -v NO_COLOR ]] && color=never
+    for term in "$@"; do terms+=(-e "$term"); done
+    systemctl list-units --type=service --all --no-pager | grep -F --color="$color" "${terms[@]}"
 }
 
 # Helper function to display usage and best practices for start_service.
@@ -784,14 +794,13 @@ _start_service_usage() {
 # Starts and optionally enables one or more systemd services.
 # Usage: start_service [-s] [-e] [-h] service1.service [service2.service ...]
 start_service() {
-    local start opt service enable show_help error_occurred OPTIND
+    local start opt service enable show_help error_occurred OPTIND OPTARG started_count enabled_count services_processed
     start=false
     enable=false
     show_help=false
     error_occurred=false
     OPTIND=1
 
-    # --- Argument Parsing ---
     while getopts ":seh" opt; do
         case $opt in
             s) start=true ;;
@@ -804,7 +813,6 @@ start_service() {
         esac
     done
 
-    # If -h was passed, show the help menu and exit immediately.
     if [[ "$show_help" == true ]]; then
         _start_service_usage
         return 0
@@ -812,37 +820,32 @@ start_service() {
 
     shift $((OPTIND - 1))
 
-    # --- Argument Validation ---
     if [[ $# -eq 0 ]]; then
         echo "Error: No service names provided." >&2
         _start_service_usage
         return 1
     fi
 
-    # Check if no action flags were provided.
     if [[ "$start" == false && "$enable" == false ]]; then
         echo "No action flags (-s or -e) provided. Nothing to do." >&2
         _start_service_usage
         return 1
     fi
 
-    local started_count enabled_count services_processed
     started_count=0
     enabled_count=0
     services_processed=0
 
-    # --- Service Processing Loop ---
     for service in "$@"; do
         services_processed=$((services_processed + 1))
         echo "--- Processing '$service' ---"
 
-        # 1. Check if the service unit file exists
         if ! _unit_exists "$service"; then
-            echo "Warning: Service '$service' does not exist. Skipping."
+            printf "Cannot find service '%s'. Skipping.\n" "$service" >&2
+            error_occurred=true
             continue
         fi
 
-        # 2. Start the service if -s was passed and it's not already active
         if [[ "$start" == true ]]; then
             if ! sudo systemctl is-active --quiet "$service"; then
                 echo "Starting service..."
@@ -858,7 +861,6 @@ start_service() {
             fi
         fi
 
-        # 3. Enable the service if -e was passed and it's not already enabled
         if [[ "$enable" == true ]]; then
             if ! sudo systemctl is-enabled --quiet "$service"; then
                 echo "Enabling service..."
@@ -875,7 +877,6 @@ start_service() {
         fi
     done
 
-    # --- Final Summary ---
     echo "========================================"
     echo "Task Complete. Processed $services_processed service(s)."
 
@@ -896,13 +897,12 @@ start_service() {
 # Stops and optionally disables one or more systemd services.
 # Usage: kill_service [-d] service1.service [service2.service ...]
 kill_service() {
-    local disable opt service error_occurred OPTIND
+    local disable opt service error_occurred OPTIND OPTARG stopped_count disabled_count services_processed
     disable=false
     error_occurred=false
     OPTIND=1
 
-    # --- Argument Parsing ---
-    while getopts "d" opt; do
+    while getopts ":d" opt; do
         case $opt in
             d) disable=true ;;
             *)
@@ -920,23 +920,20 @@ kill_service() {
         return 1
     fi
 
-    local stopped_count disabled_count services_processed
     stopped_count=0
     disabled_count=0
     services_processed=0
 
-    # --- Service Processing Loop ---
     for service in "$@"; do
         services_processed=$((services_processed + 1))
         echo "--- Processing '$service' ---"
 
-        # 1. Check if the service unit file exists
         if ! _unit_exists "$service"; then
-            echo "Warning: Service '$service' does not exist. Skipping."
+            printf "Cannot find service '%s'. Skipping.\n" "$service" >&2
+            error_occurred=true
             continue
         fi
 
-        # 2. Stop the service if it's active
         if sudo systemctl is-active --quiet "$service"; then
             echo "Stopping service..."
             if sudo systemctl stop "$service"; then
@@ -950,7 +947,6 @@ kill_service() {
             echo "Service is already inactive."
         fi
 
-        # 3. Disable the service if -d flag was passed
         if [[ "$disable" == true ]]; then
             if sudo systemctl is-enabled --quiet "$service"; then
                 echo "Disabling service..."
@@ -967,7 +963,6 @@ kill_service() {
         fi
     done
 
-    # --- Final Summary ---
     echo "========================================"
     echo "Task Complete. Processed $services_processed service(s)."
     echo "Confirmation: Successfully stopped $stopped_count service(s)."
@@ -989,7 +984,7 @@ kill_service() {
 
 drp() {
     local choice restart_policy
-    local -a containers
+    local -a containers=()
 
     if (($# > 0)); then
         containers=("$@")
@@ -1031,9 +1026,9 @@ docker_manager() {
     echo "============================"
     echo
 
-    containers=$(docker ps -a --format "table {{.Names}}\t{{.Status}}\t{{.Image}}")
+    containers=$(docker ps -a --format "table {{.Names}}\t{{.Status}}\t{{.Image}}") || return
 
-    if [[ $(echo "$containers" | wc -l) -eq 1 ]]; then
+    if [[ $containers != *$'\n'* ]]; then
         echo "No Docker containers found"
         return 0
     fi
@@ -1043,7 +1038,7 @@ docker_manager() {
 
     read -rp "Enter container name to manage (or 'q' to quit): " container_name
 
-    if [[ "$container_name" == "q" ]]; then
+    if [[ -z $container_name || $container_name == -* || $container_name == q ]]; then
         return 0
     fi
 
@@ -1057,47 +1052,26 @@ docker_manager() {
         st) docker stop "$container_name" ;;
         r) docker restart "$container_name" ;;
         l) docker logs -f "$container_name" ;;
-        e) docker exec -it "$container_name" /bin/bash ;;
-        d) docker rm "$container_name" ;;
+        e) docker exec -it "$container_name" sh -c 'if command -v bash >/dev/null; then exec bash; else exec sh; fi' ;;
+        d) read -r -p "Remove $container_name? [y/N] " action && [[ $action == [yY] ]] && docker rm -- "$container_name" ;;
         *) echo "Invalid action" ;;
     esac
 }
 
-# Enhanced Docker cleanup
 docker_cleanup() {
-    local running
-    echo "Docker Cleanup"
-    echo "================"
-    echo
-
-    # Stop all running containers
-    echo "Stopping all running containers..."
-    running=$(docker ps -q)
-    if [[ -n "$running" ]]; then
-        # shellcheck disable=SC2086
-        docker stop $running
-    else
-        echo "  No running containers"
+    local running answer
+    local -a ids=()
+    docker ps -a --format "table {{.Names}}\t{{.Status}}" || return
+    running=$(docker ps -q) || return
+    printf 'Stop all running containers and remove all stopped containers, their writable layers,\ndangling images and unused networks. Volumes will be kept.\n'
+    read -r -p 'Continue? [y/N] ' answer || return 1
+    [[ ${answer,,} == y || ${answer,,} == yes ]] || return 1
+    if [[ -n $running ]]; then
+        mapfile -t ids <<< "$running"
+        docker stop -- "${ids[@]}" || return
     fi
-
-    # Remove all stopped containers
-    echo "Removing stopped containers..."
-    docker container prune -f
-
-    # Remove unused images
-    echo "Removing unused images..."
-    docker image prune -f
-
-    # Remove unused volumes
-    echo "Removing unused volumes..."
-    docker volume prune -f
-
-    # Remove unused networks
-    echo "Removing unused networks..."
-    docker network prune -f
-
-    echo
-    echo "Docker cleanup completed!"
-    echo "Remaining Docker usage:"
+    docker container prune -f || return
+    docker image prune -f || return
+    docker network prune -f || return
     docker system df
 }

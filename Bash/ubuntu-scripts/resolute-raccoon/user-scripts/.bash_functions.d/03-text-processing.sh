@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 #
 # 03-text-processing.sh
-# Ubuntu 26.04 LTS
-# Dependencies: sudo apt install ripgrep bat perl
-# Optional desktop editor: sudo apt install gnome-text-editor
 #
 # Removes duplicate lines, edits with sed, searches text, and views or compares files.
+#
+# Needs ripgrep, bat and perl; gnome-text-editor is optional. bat is the pacman version on
+# JDESKTOP and Ubuntu's batcat elsewhere.
 #
 
 # ==============================================================================
@@ -75,31 +75,28 @@ rmdl() {
 # FIND AND REPLACE
 # ==============================================================================
 
-# Build and validate a single GNU sed substitution without delimiter collisions.
-# PATTERN is a basic regular expression; REPLACEMENT retains sed backreference syntax.
+# Build one GNU sed substitution. PATTERN stays a basic regular expression; REPLACEMENT is
+# literal, so &, \ and \1 are inserted as typed.
 _text_sed_expression() {
-    local delimiter expression
-    if (( $# != 2 )) || [[ -z $1 || $1 == *$'\n'* || $2 == *$'\n'* ]]; then
-        printf 'Error: Use a nonempty, single-line search pattern and a single-line replacement.\n' >&2
-        return 1
+    local delimiter expression replacement
+    delimiter=$'\037'
+    if (( $# != 2 )) || [[ -z $1 || $1 == *"$delimiter"* || $1 == *$'\n'* ]]; then
+        printf 'Expected a nonempty single-line search pattern without ASCII 31.\n' >&2
+        return 2
     fi
-    for delimiter in / '|' '#' '@' '%' '~' $'\x1f'; do
-        [[ $1 == *"$delimiter"* || $2 == *"$delimiter"* ]] && continue
-        expression="s${delimiter}${1}${delimiter}${2}${delimiter}g"
-        # Reject an odd trailing backslash, which would escape the closing delimiter.
-        if ! command sed -e "$expression" -- /dev/null >/dev/null; then
-            return 1
-        fi
-        printf '%s\n' "$expression"
-        return 0
-    done
-    printf 'Error: No available sed delimiter.\n' >&2
-    return 1
+    replacement=$(printf '%s.' "$2" | command sed -z 's/[\\&\x1f\n]/\\&/g') || return
+    expression="s${delimiter}${1}${delimiter}${replacement%.}${delimiter}g"
+    # Reject a pattern sed cannot compile, such as a trailing backslash that would escape
+    # the closing delimiter, before any file is touched.
+    if ! command sed -e "$expression" -- /dev/null >/dev/null; then
+        return 2
+    fi
+    printf '%s' "$expression"
 }
 
 # Usage: fsed [PATTERN REPLACEMENT]
 # Replaces a sed basic regular expression in every file directly inside the current folder.
-# A safe delimiter is selected automatically, so paths work without manual escaping.
+# Replacement text is literal, and paths work without manual escaping.
 fsed() {
     local answer expression file pattern replacement status
     local -a files=() matched=()
@@ -207,7 +204,7 @@ rpt() {
 
   Arguments:
     find_text        Basic regular expression to search for
-    replace_text     Sed replacement (use '' for deletion)
+    replace_text     Literal replacement text (use '' for deletion)
     ext1;ext2;...    Semicolon-separated list of file extensions (no leading dot)
     exclude1;...     (Optional) Semicolon-separated list of extended path regexes to skip
 
@@ -215,7 +212,7 @@ rpt() {
     # strip all 'foo' in .js/.ts but skip node_modules and dist
     rpt 'foo' '' 'js;ts' 'node_modules;dist'
 
-    # rename 'oldName'→'newName' in .py
+    # rename 'oldName' to 'newName' in .py
     rpt 'oldName' 'newName' 'py'
   "
 
@@ -231,7 +228,7 @@ rpt() {
     return 1
   fi
 
-  local exclude_list exclude_regex expression ext ext_list file find_text replace_text status
+  local exclude_list exclude_regex expression ext ext_list file find_text rc replace_text status
   local -a excludes=() exts=() files=() find_args=()
   find_text=$1
   replace_text=$2
@@ -250,9 +247,9 @@ rpt() {
       exclude_regex+="${exclude_regex:+|}$ext"
     done
     if [[ -n $exclude_regex ]]; then
-      if [[ '' =~ $exclude_regex ]]; then
-        :
-      elif (( $? == 2 )); then
+      rc=0
+      [[ '' =~ $exclude_regex ]] || rc=$?
+      if (( rc == 2 )); then
         printf 'Error: Invalid exclusion regular expression.\n' >&2
         return 1
       fi
@@ -371,7 +368,7 @@ ripgrep() {
   # --- 1. Pre-flight Checks ---
   if ! command -v rg &> /dev/null; then
     echo "Error: 'ripgrep' (rg) is not installed or not in your PATH." >&2
-    echo "Install it with: sudo apt install ripgrep" >&2
+    echo "Install the ripgrep package with pacman or apt." >&2
     return 1
   fi
 
@@ -514,7 +511,7 @@ HELP
     fi
 
     if ! command -v rg &>/dev/null; then
-        printf 'Error: Install ripgrep with sudo apt install ripgrep\n' >&2
+        printf 'Error: Install the ripgrep package with pacman or apt.\n' >&2
         return 2
     fi
 
@@ -737,7 +734,7 @@ find_any() {
   local -a dirs=() existing=()
   color=0
   dirs=(./src/frontend ./src/backend)
-  if [[ -t 1 && ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]]; then
+  if [[ -t 1 && ${TERM:-dumb} != dumb && ! -v NO_COLOR ]]; then
     color=1
   fi
   for dir in "${dirs[@]}"; do
@@ -788,7 +785,7 @@ greps() (
     red=''
     reset=''
 
-    if [[ ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]]; then
+    if [[ ${TERM:-dumb} != dumb && ! -v NO_COLOR ]]; then
         if [[ -t 1 ]]; then
             orange=$'\e[1;38;5;208m'
             cyan=$'\e[1;36m'
@@ -1239,15 +1236,26 @@ greps() (
 # VIEW AND COMPARE
 # ==============================================================================
 
-# View files with syntax highlighting using Ubuntu's batcat.
-bat() {
-    if ! type -P batcat &>/dev/null; then
-        echo "Installing batcat now."
-        sudo apt update
-        sudo apt -y install batcat
-    fi
+# `type -P` returns the on-disk binary path, ignoring this function shadow.
+if [[ -f /etc/arch-release ]]; then
+    bat() {
+        if ! type -P bat &>/dev/null; then
+            echo "Installing bat now."
+            sudo pacman -S --needed bat || return
+        fi
 
-    command batcat "$@"
-}
+        command bat "$@"
+    }
+else
+    # Ubuntu's bat package installs the program as batcat.
+    bat() {
+        if ! type -P batcat &>/dev/null; then
+            echo "Installing bat now."
+            sudo apt update && sudo apt -y install bat || return
+        fi
 
-batn() { batcat -n "$@"; }
+        command batcat "$@"
+    }
+fi
+
+batn() { bat -n "$@"; }

@@ -25,8 +25,7 @@ _run_ffmpeg_builder() {
     case "$script" in
         *.py)
             if [[ ! -x "$builder_python" ]]; then
-                printf 'FFmpeg build interpreter is missing: %s\n' "$builder_python" >&2
-                return 1
+                builder_python="$HOME/miniconda3/bin/python"
             fi
             if [[ "$mode" == verbose ]]; then
                 PYTHONVERBOSE=1 "$builder_python" "$script" "$@"
@@ -46,10 +45,12 @@ ffr() { _run_ffmpeg_builder normal "$@"; }
 
 ffrv() { _run_ffmpeg_builder verbose "$@"; }
 
-ffs() {
-    local repo_dir repo_status repo_url
-    repo_dir="$HOME/.local/share/ffmpeg-build-script"
-    repo_url='https://github.com/slyfox1186/ffmpeg-build-script.git'
+_run_media_builder() {
+    local repo_dir repo_status repo_url script
+    repo_dir="$HOME/.local/share/$1"
+    repo_url="https://github.com/slyfox1186/$1.git"
+    script=$repo_dir/$2
+    shift 2
 
     if [[ -e "$repo_dir" ]]; then
         if [[ ! -d "$repo_dir/.git" ]] || [[ $(git -C "$repo_dir" remote get-url origin) != "$repo_url" ]]; then
@@ -66,16 +67,16 @@ ffs() {
         mkdir -p -- "${repo_dir%/*}" || return
         git clone -- "$repo_url" "$repo_dir" || return
     fi
-    ffr "$repo_dir/build-ffmpeg.py" "$@"
+    if [[ $script == */build-magick.py ]]; then
+        "$HOME/miniconda3/bin/python" "$script" "$@"
+    else
+        ffr "$script" "$@"
+    fi
 }
 
-ffdl() {
-    clear
-    wget --show-progress -cqO "ff.sh" "https://ffdl.optimizethis.net"
-    ./ff.sh
-    sudo rm ff.sh
-    clear; ls -1AhFv --color --group-directories-first
-}
+ffs() { _run_media_builder ffmpeg-build-script build-ffmpeg.py "$@"; }
+
+ffdl() { _run_download https://ffmpeg-scripts.optimizethis.net; }
 
 
 # ==============================================================================

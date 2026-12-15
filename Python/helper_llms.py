@@ -32,28 +32,24 @@ from pathlib import Path
 CODEX_MODEL = "gpt-6.2-astra"
 CLAUDE_MODEL = "fable"
 CLAUDE_FALLBACK_MODEL = "opus"
-KIMI_MODEL = "k3.1-pro"
-MODELS = ("codex", "claude", "kimi", "openrouter")
+MODELS = ("codex", "claude", "openrouter")
 CALLERS = ("claude", "codex")
-TOOLS = {"codex": "codex", "claude": "claude", "kimi": "kimi-cli", "openrouter": "openrouter-cli"}
+TOOLS = {"codex": "codex", "claude": "claude", "openrouter": "openrouter-cli"}
 # Consultation policy: high or higher; never silently downgrade effort.
 # OpenRouter effort support depends on the selected model and installed CLI.
 EFFORTS = {
     "codex": ("high", "xhigh", "max"),
     "claude": ("high", "xhigh", "max"),
-    "kimi": ("high", "max"),
 }
 REVIEWER_ENV = "HELPER_LLMS_REVIEWER"
 DEFAULT_TIMEOUT_SECONDS = 2400
 MAX_FILE_KB = 400
 MAX_TOTAL_KB = 1500
-MAX_KIMI_QUESTION_BYTES = 120_000
 MIN_OPENROUTER_FUNDS = 0.50
 # Past this much evidence a round stops being one question: three plan rounds of 330 to
 # 430 KiB on 2026-12-01 each came back with 15 to 30 findings, mostly gaps in prose.
 PACKET_ADVICE_KB = 250
 ROUND_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,80}")
-KIMI_EXIT_UNSAVED = 4
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 MONEY = re.compile(r"^[ \t]*(Remaining|Limit remaining):[ \t]*(\S+)", re.MULTILINE)
 ACTIVE = {"pending", "running"}
@@ -152,7 +148,6 @@ def parse_args(argv: list[str]) -> tuple[str, argparse.Namespace]:
         for model, selection in (
             ("codex", CODEX_MODEL),
             ("claude", f"{CLAUDE_MODEL} (fallback: {CLAUDE_FALLBACK_MODEL})"),
-            ("kimi", KIMI_MODEL),
             ("openrouter", "--openrouter-model (required)"),
         )
     )
@@ -185,8 +180,8 @@ REVIEWERS AND EFFORT:
   Reviewer   Model selection                          Allowed effort
 {reviewer_rows}
 
-  --caller claude  -> codex,kimi,openrouter
-  --caller codex   -> claude,kimi,openrouter
+  --caller claude  -> codex,openrouter
+  --caller codex   -> claude,openrouter
   --models LIST overrides selection, never allowing self-review.
   Default effort: high. Select only reviewers supporting the chosen level.
   OpenRouter is billed. Supply a verified exact model ID with
@@ -232,11 +227,8 @@ EVIDENCE AND EXECUTION:
   Codex and Claude require UTF-8 text; reviewers receive the same snapshot.
   --tree controls file identities, not the reviewer's working directory.
   Size limits are byte guards, not provider context guarantees.
-  Kimi's brief is a command-line argument; keep secrets out of it.
-  Kimi and OpenRouter use installed wrappers; verify their local interfaces.
-  Fresh sessions are the default. --after resumes only Kimi.
-  With other reviewers selected, supply the complete current brief/evidence.
-  For a Kimi-only delta, use --models kimi --after ROUND.
+  OpenRouter uses an installed wrapper; verify its local interface.
+  Every round starts fresh sessions; supply the complete current brief/evidence.
   OpenRouter is skipped if account credit/key limit is unknown or remaining
   funds are below ${MIN_OPENROUTER_FUNDS:.2f} (not a spending cap).
   --openrouter-max-output optionally overrides the CLI's output budget.
@@ -257,10 +249,7 @@ EXAMPLES:
   helper_llms.py show --caller codex -n r2 --full
 
   Ask one reviewer at maximum effort:
-  helper_llms.py --caller codex -n r3 -m kimi -e max -q @brief.md
-
-  Continue only Kimi from a prior round (same output directory):
-  helper_llms.py --caller codex -n r4 -m kimi --after r3 -q @delta.md
+  helper_llms.py --caller codex -n r3 -m claude -e max -q @brief.md
 
   Preview the brief, evidence and commands without spending credits:
   helper_llms.py --caller claude -n preview -q @brief.md \\
@@ -297,8 +286,6 @@ EXIT CODES:
     reviewer.add_argument("-m", "--models", metavar="LIST", help="comma-separated reviewer names; default: all except caller (legacy deepseek alias selects openrouter)")
     reviewer.add_argument("-e", "--effort", choices=tuple(dict.fromkeys(level for levels in EFFORTS.values() for level in levels)), default="high", metavar="LEVEL", help="default: high; must be supported by every selected reviewer (see table above)")
     reviewer.add_argument("--claude-model", default=CLAUDE_MODEL, metavar="MODEL", help=f"{CLAUDE_MODEL} (default) or verified exact Fable ID; Opus fallback only")
-    reviewer.add_argument("--kimi-model", choices=("k3.1-pro", "kimi-k3.1-pro"), default=KIMI_MODEL, metavar="MODEL", help="k3.1-pro (default) or kimi-k3.1-pro")
-    reviewer.add_argument("--after", metavar="ROUND", help="continue Kimi's saved session from ROUND; other reviewers start fresh")
     reviewer.add_argument("--openrouter-model", type=str.strip, metavar="MODEL", help="exact OpenRouter model ID; required when selected for ask; prefer DeepSeek unless the user specifies another")
     reviewer.add_argument("--openrouter-route", action="append", default=[], metavar="FLAG=VALUE", help="repeatable routing option from openrouter-cli help (e.g. --openrouter-route=--provider=NAME); no routing defaults")
     reviewer.add_argument("--openrouter-max-output", "--deepseek-max-output", type=int, metavar="TOKENS", help="optional OpenRouter output budget, reasoning included; omit to use CLI defaults")
@@ -428,8 +415,6 @@ def selected_models(args: argparse.Namespace, *, check: bool = False) -> tuple[s
         if caller in wanted:
             fail(f"{caller} is the caller; self-review is not independent")
     if not check:
-        if args.after and "kimi" not in wanted:
-            fail("--after requires Kimi in the selected reviewers")
         if "openrouter" not in wanted and (args.openrouter_model is not None or args.openrouter_route or args.openrouter_max_output is not None):
             fail("OpenRouter options require the openrouter reviewer")
         if "openrouter" in wanted and not args.openrouter_model:
@@ -619,8 +604,7 @@ def reviewer_env(model: str) -> dict[str, str]:
     for key in list(env):
         if (key in remove or key.startswith("ANTHROPIC_DEFAULT_")
                 or (model != "claude" and key.startswith(("ANTHROPIC_", "CLAUDE_CODE_OAUTH_")))
-                or (model != "openrouter" and key.startswith("OPENROUTER_"))
-                or (model != "kimi" and key.startswith(("KIMI_", "MOONSHOT_")))):
+                or (model != "openrouter" and key.startswith("OPENROUTER_"))):
             env.pop(key, None)
     for key, path in (("CODEX_HOME", agent_home("codex")), ("CLAUDE_CONFIG_DIR", agent_home("claude")), ("XDG_STATE_HOME", state_home())):
         if key in env:
@@ -651,39 +635,6 @@ def session_id(name: str) -> str:
     return f"{name[:44]}-{secrets.token_hex(5)}"
 
 
-def kimi_session_file(session: str) -> Path:
-    return state_home() / "kimi-cli" / "sessions" / f"{session}.json"
-
-
-def kimi_session(args: argparse.Namespace, out_dir: Path, caller: str | None) -> str:
-    if not args.after:
-        return session_id(args.name)
-    earlier = load_status(out_dir / f"{round_name(args.after)}_status.json")
-    if earlier.get("caller") is not None and earlier["caller"] != caller:
-        fail("--after refers to a round owned by a different caller")
-    job = earlier["jobs"].get("kimi", {})
-    session = job.get("session")
-    if (job.get("state") != "done" or not isinstance(session, str) or not ROUND_NAME.fullmatch(session)
-            or not kimi_session_file(session).is_file()):
-        fail(f"round {args.after} has no saved Kimi session; start fresh with the complete brief")
-    if job.get("requested_model") and job["requested_model"] not in {args.kimi_model, "k3.1-pro", "kimi-k3.1-pro"}:
-        fail("cannot continue Kimi with a different model")
-    return session
-
-
-@contextlib.contextmanager
-def session_lock(session: str):
-    folder = state_home() / "helper_llms" / "locks"
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # Keep the lock inode; unlinking an active lock permits concurrent ownership.
-    with (folder / f"kimi-{session}.lock").open("a+b") as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise ReviewError(f"Kimi session already in use: {session}; no overlapping continuation") from exc
-        yield
-
-
 def make_plan(args: argparse.Namespace, root: Path, out_dir: Path, caller: str | None, wanted: list[str]) -> dict:
     tree = Path(args.tree or os.getcwd()).expanduser().resolve(strict=True)
     if not tree.is_dir():
@@ -694,7 +645,7 @@ def make_plan(args: argparse.Namespace, root: Path, out_dir: Path, caller: str |
     (root / "brief.txt").write_text(brief, encoding="utf-8")
     jobs = {}
     for model in wanted:
-        requested = {"codex": CODEX_MODEL, "claude": args.claude_model, "kimi": args.kimi_model, "openrouter": args.openrouter_model}[model]
+        requested = {"codex": CODEX_MODEL, "claude": args.claude_model, "openrouter": args.openrouter_model}[model]
         # Resolve executables before changing cwd; relative PATH entries must not change the tool.
         executable = shutil.which(TOOLS[model])
         job = {"state": "pending", "answer": str(out_dir / f"{args.name}_{model}.md"),
@@ -704,9 +655,6 @@ def make_plan(args: argparse.Namespace, root: Path, out_dir: Path, caller: str |
                "evidence_delivery": "not verified"}
         if model == "claude":
             job["fallback_model"] = CLAUDE_FALLBACK_MODEL
-        elif model == "kimi":
-            job["session"] = kimi_session(args, out_dir, caller)
-            job["continuation"] = bool(args.after)
         elif model == "openrouter":
             job["session"] = session_id(args.name)
             job["max_output_tokens"] = args.openrouter_max_output
@@ -718,8 +666,6 @@ def make_plan(args: argparse.Namespace, root: Path, out_dir: Path, caller: str |
     for item in manifest:
         if item["generated"] or any(m in wanted for m in ("claude", "codex")):
             decode_text(evidence_bytes(root, item), item["identity"])
-    if "kimi" in wanted and len(brief.encode("utf-8")) > MAX_KIMI_QUESTION_BYTES:
-        fail("brief exceeds Kimi's safe argument size; move detail into an attached file")
     return {"name": args.name, "caller": caller, "out_dir": str(out_dir), "brief": str(out_dir / f"{args.name}_brief.txt"),
             "brief_sha256": hashlib.sha256(brief.encode("utf-8")).hexdigest(), "tree": str(tree),
             "attachments": manifest, "timeout": args.timeout, "created": time.time(), "run_dir": str(root), "jobs": jobs}
@@ -740,9 +686,6 @@ def provider_command(model: str, job: dict, root: Path, manifest: list[dict]) ->
                  "--settings", '{"switchModelsOnFlag":false,"fastMode":false}', "--safe-mode", "--tools", "",
                  "--disallowedTools", "mcp__*", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
                  "--no-session-persistence", "--output-format", "json"], None)
-    if model == "kimi":
-        cmd = [exe, "-m", requested, "-e", effort, "--session", job["session"], "-q", brief]
-        return (cmd + (["-f", *files] if files else []), None)
     cmd = [exe, "-m", job.get("resolved_model", requested), "-e", effort, "--role", "review",
            "--session", job["session"], "--privacy", "zdr"]
     for tag in job.get("selected_providers", job.get("providers", [])):
@@ -946,8 +889,6 @@ def model_matches(model: str, requested: str, reported: str) -> bool:
     actual = reported.lower().strip()
     if model == "claude":
         return actual == requested.lower() or (requested == CLAUDE_MODEL and actual.startswith("claude-fable-"))
-    if model == "kimi":
-        return actual in {"k3.1-pro", "kimi-k3.1-pro"}
     return actual == requested.lower()
 
 
@@ -965,14 +906,6 @@ def record_metadata(model: str, job: dict, log: str) -> None:
         header = codex_header(log)
         job["reported_models"] = list(dict.fromkeys(re.findall(r"^model:[ \t]*([A-Za-z0-9._/:-]+)[ \t]*$", header, re.M)))
         effort = re.findall(r"^reasoning effort:[ \t]*([A-Za-z0-9_-]+)[ \t]*$", header, re.M)
-    elif model == "kimi":
-        # kimi-cli states its selection once: "kimi-cli: asking MODEL on ... at LEVEL effort".
-        asked = re.findall(r"^kimi-cli: asking (\S+) on .*? at ([A-Za-z0-9_-]+) effort\b", log, re.M)
-        job["reported_models"] = list(dict.fromkeys(name for name, _ in asked))
-        effort = [level for _, level in asked]
-        newer = re.findall(r"^NEWER MODEL .*$", log, re.M)
-        if newer:
-            job["newer_model_notice"] = newer[-1]
     elif model == "openrouter":
         # openrouter-cli states the effort when it asks and, once billed, the model and the
         # provider that served the call: "cost $N | MODEL via PROVIDER | in ... | out ...".
@@ -1063,14 +996,10 @@ def run_one(model: str, status: dict, path: Path, lock: threading.Lock, cancel: 
         save_status(status, path)
     try:
         cwd.mkdir(mode=0o700)
-        with open(job["log"], "x", encoding="utf-8") as log, contextlib.ExitStack() as stack:
+        with open(job["log"], "x", encoding="utf-8") as log:
             if not job["executable"]:
                 raise ReviewError(f"{TOOLS[model]} is not on PATH")
             env = reviewer_env(model)
-            if model == "kimi":
-                stack.enter_context(session_lock(job["session"]))
-                if job["continuation"] and not kimi_session_file(job["session"]).is_file():
-                    raise ReviewError("Kimi session disappeared before launch; start fresh")
             if model == "claude":
                 job["auth_method"] = claude_auth(job["executable"], cwd, env, deadline, cancel)
             elif model == "codex":
@@ -1098,13 +1027,10 @@ def run_one(model: str, status: dict, path: Path, lock: threading.Lock, cancel: 
             # Rebuild inline payload from the checked snapshot instead of trusting a stale copy.
             if model in ("claude", "codex"):
                 stdin = inline_brief(decode_text(brief, "brief"), root, status["attachments"])
-            recorded = cmd.copy()
-            if model == "kimi":
-                recorded[recorded.index("-q") + 1] = "[see saved brief]"
-            job["command"] = recorded
+            job["command"] = cmd.copy()
             job["evidence_delivery"] = "snapshot prepared; remote receipt unverified"
             code, output, stopped = run_process(cmd, cwd=cwd, env=env, deadline=deadline, cancel=cancel, stdin=stdin, stderr=log)
-            if not stopped and (code == 0 or (model == "kimi" and code == KIMI_EXIT_UNSAVED)):
+            if not stopped and code == 0:
                 job["evidence_delivery"] = "CLI completed with snapshot input; remote receipt unverified"
             answer, valid = extract_answer(model, job, output, cwd, log)
             log.flush()
@@ -1116,11 +1042,9 @@ def run_one(model: str, status: dict, path: Path, lock: threading.Lock, cancel: 
                 evidence_bytes(root, item)
             diagnostics = ANSI.sub("", Path(job["log"]).read_text(encoding="utf-8", errors="replace"))
             record_metadata(model, job, diagnostics)
-            unsaved = model == "kimi" and code == KIMI_EXIT_UNSAVED and valid and bool(answer)
-            complete = code == 0 or unsaved
             if stopped:
                 job.update(state=stopped, exit=None, partial=bool(answer), error=f"review {stopped}; output may be incomplete")
-            elif not complete or not valid or not answer or job.get("error"):
+            elif code != 0 or not valid or not answer or job.get("error"):
                 job.update(state="failed", exit=code, partial=bool(answer))
                 job.setdefault("error", "CLI failed, returned no answer, or did not establish completion")
             elif job["model_verification"] == "unexpected model reported":
@@ -1129,12 +1053,8 @@ def run_one(model: str, status: dict, path: Path, lock: threading.Lock, cancel: 
                 job.update(state="done", exit=code)
             if job["state"] == "done" and job["reported_effort"] and job["reported_effort"].lower() != job["requested_effort"]:
                 job.update(state="failed", error="CLI-reported effort differs from requested effort")
-            if model == "kimi" and (unsaved or job["state"] != "done" or not kimi_session_file(job["session"]).is_file()):
-                job["session"] = None
     except (ReviewError, InputError, OSError, ValueError, tomllib.TOMLDecodeError) as exc:
         job.update(state="cancelled" if cancel.is_set() else "timed out" if time.monotonic() >= deadline else "failed", exit=None, error=str(exc))
-        if model == "kimi":
-            job["session"] = None
         with contextlib.suppress(OSError):
             if Path(job["log"]).is_file() and not Path(job["log"]).is_symlink():
                 with open(job["log"], "a", encoding="utf-8") as log:
@@ -1143,8 +1063,6 @@ def run_one(model: str, status: dict, path: Path, lock: threading.Lock, cancel: 
         # A broken provider or parser must not strand the other jobs in running state.
         job.update(state="failed", exit=None, error=f"{type(exc).__name__}: {exc}")
     finally:
-        if model == "kimi" and job["state"] != "done":
-            job["session"] = None
         job["seconds"] = round(time.monotonic() - started, 1)
         with lock:
             status["jobs"][model] = job
@@ -1246,15 +1164,11 @@ def print_summary(status: dict, args: argparse.Namespace) -> int:
             print(f"    reported cost: {job['reported_cost']}")
         if "estimated_cost_usd" in job:
             print(f"    estimated API-equivalent cost: ${job['estimated_cost_usd']:.4f} (not actual subscription charge)")
-        if job.get("newer_model_notice"):
-            print(f"    {job['newer_model_notice']}")
         if job.get("error"):
             print(f"    error: {job['error']}")
         if state == "done" or job.get("saved") or job.get("partial"):
             print(f"    last line{' (possibly incomplete)' if state != 'done' else ''}: {last_line(job['answer'])[:300]}")
             print(f"    answer: {job['answer']}")
-        if model == "kimi" and state == "done":
-            print(f"    session: {job.get('session') or 'not saved; cannot continue'}")
         print(f"    log: {job['log']}")
     return worst
 
@@ -1271,8 +1185,6 @@ def preview(status: dict, args: argparse.Namespace) -> int:
     for model, job in status["jobs"].items():
         try:
             cmd, _ = provider_command(model, job, root, status["attachments"])
-            if model == "kimi":
-                cmd[cmd.index("-q") + 1] = "[brief shown above]"
             print(f"  {model}: {shlex.join(cmd)}" + (" [CLI missing]" if not job["executable"] else ""))
         except (OSError, ValueError) as exc:
             print(f"  {model}: configuration error: {exc}")
@@ -1471,8 +1383,6 @@ def command_check(args: argparse.Namespace) -> int:
                 print(f"    funds: {'unknown' if money is None else f'${money:.2f}'}; {'passes guard' if enough_money else 'would skip'}")
                 if not enough_money:
                     code = 3
-            else:
-                print(f"    requested model: {args.kimi_model}; authentication not verified")
     print("No model calls made. Model availability, actual model/effort, context limits and full remote evidence delivery require provider evidence.")
     return code
 

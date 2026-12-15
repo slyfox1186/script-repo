@@ -2,7 +2,7 @@
 
 # Browse definitions on disk without running shell startup code.
 funcs() (
-    local dir body names terminal heading example option dim reset
+    local dir body names terminal heading example option dim reset summaries
     local -a files=()
     dir="$HOME/.bash_functions.d"
     body=0
@@ -11,7 +11,7 @@ funcs() (
     heading='' example='' option='' dim='' reset=''
     if [[ -t 1 ]]; then
         terminal=1
-        if [[ ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]]; then
+        if [[ ${TERM:-dumb} != dumb && ! -v NO_COLOR ]]; then
             heading=$'\e[1;36m'
             example=$'\e[1;32m'
             option=$'\e[1;33m'
@@ -67,6 +67,9 @@ HELP
         return 1
     fi
 
+    summaries=$dir/function_summaries.txt
+    [[ -r $summaries ]] || summaries=/dev/null
+
     # Consume search terms before awk treats them as files or assignments.
     gawk -v count="$#" -v body="$body" -v names="$names" -v terminal="$terminal" \
         -v heading="$heading" -v green="$example" -v yellow="$option" -v dim="$dim" \
@@ -79,6 +82,11 @@ HELP
             }
         }
         ARGIND == count + 1 {
+            defined[$1] = $2
+            where[$1] = substr($0, length($1 " " $2 " ") + 1)
+            next
+        }
+        ARGIND == count + 2 {
             description[$1] = substr($0, length($1) + 2)
             next
         }
@@ -86,7 +94,7 @@ HELP
             file = substr(FILENAME, length(ENVIRON["HOME"] "/.bash_functions.d/") + 1)
             parent = nested = 0
         }
-        # Category files put top-level declarations at column one and indent helpers.
+        # Top-level declarations sit at column one, or indented inside a load-time guard; helpers are indented within them.
         match($0, /^([ \t]*)(function[ \t]+)?([[:alnum:]_.-]+)[ \t]*\([ \t]*\)[ \t]*([({])/, m) {
             name[++total] = m[3]
             start = NR
@@ -96,10 +104,12 @@ HELP
             if (m[1] != "" && parent) {
                 nested = total
                 owner[total] = name[parent]
+                top[total] = parent
                 indent = m[1]
             } else {
                 parent = total
-                closer = m[4] == "(" ? ")" : "}"
+                top[total] = total
+                closer = m[1] (m[4] == "(" ? ")" : "}")
                 nested = 0
             }
         }
@@ -155,6 +165,10 @@ HELP
         }
         END {
             for (row = 1; row <= total; row++) {
+                # Skip definitions this shell did not load, such as the other side of a host guard.
+                loaded = name[top[row]]
+                if (defined[loaded] != line[top[row]] || substr(where[loaded], length(where[loaded]) - length(path[top[row]])) != "/" path[top[row]]) continue
+                shown++
                 score = 0
                 for (i = 1; i <= count; i++) {
                     points = fit(term[i], row)
@@ -199,8 +213,9 @@ HELP
                     printf "%*s%s\n", 28 - length(label), "", desc
             }
             if (!terminal) exit
-            if (count) printf "\n%d of %d definitions match, best first\n", found, total
-            else printf "\n%d definitions\n", total
+            if (count) printf "\n%d of %d definitions match, best first\n", found, shown
+            else printf "\n%d definitions\n", shown
         }
-    ' "$@" "$dir/function_summaries.txt" "${files[@]}"
+    ' "$@" <(shopt -s extdebug; compgen -A function | while read -r loaded; do declare -F "$loaded"; done) \
+        "$summaries" "${files[@]}"
 )

@@ -60,7 +60,6 @@ mf_enhanced() {
     file="$1"
     template="$2"
 
-    # Define file templates
     templates=(
         ["bash"]="#!/usr/bin/env bash\n\n# Description: \n# Author: $(whoami)\n# Date: $(date +%Y-%m-%d)\n\n"
         ["python"]="#!/usr/bin/env python3\n\n\"\"\"\nDescription: \nAuthor: $(whoami)\nDate: $(date +%Y-%m-%d)\n\"\"\"\n\n"
@@ -80,7 +79,6 @@ mf_enhanced() {
         [[ "$confirm" != "y" ]] && return 1
     fi
 
-    # Create file with template if specified
     if [[ -n "$template" && -n "${templates[$template]}" ]]; then
         echo -e "${templates[$template]}" > "$file"
         echo "Created $file with $template template"
@@ -118,7 +116,6 @@ mdir_enhanced() {
         echo "# $(basename "$PWD")" > README.md
         echo "Created README.md"
 
-        # Create basic .gitignore
         cat > .gitignore << 'EOF'
 # OS generated files
 .DS_Store
@@ -187,7 +184,7 @@ ffind() {
 
 # Improved find with better error handling and features
 ffind_enhanced() {
-    local fname ftype fpath max_depth case_sensitive
+    local fname ftype fpath max_depth case_sensitive results size modified items
     local -a find_args=()
     fname="$1"
     ftype="$2"
@@ -195,7 +192,6 @@ ffind_enhanced() {
     max_depth="$4"
     case_sensitive="$5"
 
-    # Interactive mode if no arguments
     if [[ "$#" -eq 0 ]]; then
         echo "Enhanced Find Utility"
         echo "======================="
@@ -209,28 +205,23 @@ ffind_enhanced() {
         fpath="${fpath:-.}"
     fi
 
-    # Validate search path
     if [[ ! -d "$fpath" ]]; then
         echo "Invalid search path: $fpath"
         return 1
     fi
 
-    # Build find command
     find_args=("$fpath")
 
-    # Add max depth
     if [[ -n "$max_depth" && "$max_depth" =~ ^[0-9]+$ ]]; then
         find_args+=(-maxdepth "$max_depth")
     fi
 
-    # Add name search (case sensitivity)
     if [[ "$case_sensitive" == "y" ]]; then
         find_args+=(-name "$fname")
     else
         find_args+=(-iname "$fname")
     fi
 
-    # Add type filter
     case "$ftype" in
         f|file) find_args+=(-type f) ;;
         d|dir|directory) find_args+=(-type d) ;;
@@ -241,20 +232,15 @@ ffind_enhanced() {
     echo "Command: find ${find_args[*]}"
     echo
 
-    # Execute find and format output
-    local results
     results=0
     while IFS= read -r result; do
         ((results++))
 
-        # Get file info
         if [[ -f "$result" ]]; then
-            local size modified
             size=$(du -h "$result" 2>/dev/null | cut -f1)
             modified=$(stat -c '%Y' "$result" 2>/dev/null | xargs -I {} date -d '@{}' '+%Y-%m-%d %H:%M')
             echo "$result ($size, modified: $modified)"
         elif [[ -d "$result" ]]; then
-            local items
             items=$(find "$result" -maxdepth 1 2>/dev/null | wc -l)
             echo "$result ($((items-1)) items)"
         else
@@ -272,7 +258,7 @@ ffind_enhanced() {
 
 # Smart file search with content preview
 search_files() {
-    local search_term file_pattern search_path show_content
+    local search_term file_pattern search_path show_content results matches
     search_term="$1"
     file_pattern="${2:-*}"
     search_path="${3:-.}"
@@ -289,17 +275,15 @@ search_files() {
     echo "=================================================="
     echo
 
-    local results
     results=0
     while IFS= read -r file; do
         ((results++))
-        local matches
         matches=$(grep -c "$search_term" "$file" 2>/dev/null)
         echo "$file ($matches matches)"
 
         if [[ "$show_content" == "y" ]]; then
             echo "   Preview:"
-            grep -n "$search_term" "$file" 2>/dev/null | head -3 | sed 's/^/   /'
+            grep -n "$search_term" "$file" 2>/dev/null | head -n 3 | sed 's/^/   /'
             echo
         fi
     done < <(find "$search_path" -name "$file_pattern" -type f -exec grep -l "$search_term" {} \; 2>/dev/null)
@@ -379,12 +363,12 @@ count_dirr() {
 }
 
 count_lines() {
+    local FILENAME
     if [[ -z "$1" ]]; then
         echo "Usage: count_lines \"<filename>\""
         return 1
     fi
 
-    local FILENAME
     FILENAME="$1"
 
     find ./ -type f -name "$FILENAME" -exec wc -l {} + 2>/dev/null |
@@ -394,12 +378,12 @@ count_lines() {
 }
 
 count_chars() {
+    local FILENAME
     if [[ -z "$1" ]]; then
         echo "Usage: count_chars \"<filename>\""
         return 1
     fi
 
-    local FILENAME
     FILENAME="$1"
 
     find ./ -type f -name "$FILENAME" -exec wc -m {} + 2>/dev/null |
@@ -410,14 +394,12 @@ count_chars() {
 
 # Get system space specs
 fs_info() {
-    # Default values
-    local show_inode specific_dir threshold show_summary OPTIND opt OPTARG
+    local show_inode specific_dir threshold show_summary OPTIND opt OPTARG source size used avail pcent mount usage color inodes iused ifree
     show_inode=0
     specific_dir=""
     threshold=80
     show_summary=0
 
-    # Parse options
     OPTIND=1
     while getopts "id:t:s" opt; do
         case $opt in
@@ -433,25 +415,19 @@ fs_info() {
     done
     shift $((OPTIND - 1))
 
-    # Validate the directory argument to ensure it isn't another option
     if [[ -n "$specific_dir" && "$specific_dir" == -* ]]; then
         echo "Error: The -d option requires a valid directory argument, not '$specific_dir'."
         return 1
     fi
 
-    # Optionally display disk usage for a specific directory,
-    # suppressing errors (e.g. Permission denied)
     if [[ -n "$specific_dir" ]]; then
          echo -e "\nDisk usage for directory: $specific_dir"
          du -sh "$specific_dir" 2>/dev/null
     fi
 
-    # Display file system usage (human-readable) using process substitution
     echo -e "\nFilesystem usage:"
     echo -e "Filesystem\tSize\tUsed\tAvail\tUse%\tMounted on"
-    local source size used avail pcent mount usage color inodes iused ifree
     while read -r source size used avail pcent mount; do
-         # Remove the '%' sign for numeric comparison
          usage=${pcent%\%}
          if [[ "$usage" -ge "$threshold" ]]; then
              color="\033[0;31m"  # Red if usage is at or above threshold
@@ -461,7 +437,6 @@ fs_info() {
          echo -e "$source\t$size\t$used\t$avail\t${color}${pcent}\033[0m\t$mount"
     done < <(df -h --output=source,size,used,avail,pcent,target | tail -n +2)
 
-    # Optionally display inode usage if the -i flag is provided
     if [[ "$show_inode" -eq 1 ]]; then
          echo -e "\nInode usage:"
          echo -e "Filesystem\tInodes\tIUsed\tIFree\tIUse%\tMounted on"
@@ -476,7 +451,6 @@ fs_info() {
          done < <(df -ih --output=source,inodes,iused,ifree,pcent,target | tail -n +2)
     fi
 
-    # Optionally display an overall summary if the -s flag is used
     if [[ "$show_summary" -eq 1 ]]; then
          echo -e "\nOverall summary:"
          df -h --total | tail -n 1
@@ -501,7 +475,6 @@ mvf() {
     clear; ls -1AhFv --color --group-directories-first
 }
 
-# Define this function in your ~/.bashrc (or source it from a script file)
 copy_this() (
   local src dest DRY_RUN QUIET script_dir p
   local -a INCLUDE=() EXCLUDE=() cmd=()
@@ -509,11 +482,9 @@ copy_this() (
   DRY_RUN=false
   QUIET=false
 
-  # Determine the directory where this function was defined (i.e. the script/rc file)
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   src="$script_dir"   # default source
 
-  # Usage helper
   _ce_usage() {
     cat <<EOF
 Usage: copy_this -d <dest> [options]
@@ -543,7 +514,6 @@ Examples:
 EOF
   }
 
-  # Parse args
   while [[ $# -gt 0 ]]; do
     case $1 in
       --include=*|--exclude=*|--dest=*|--destination=*)
@@ -575,19 +545,16 @@ EOF
     esac
   done
 
-  # Check required
   if [[ -z "${dest:-}" ]]; then
     echo "Error: -d <dest> is required." >&2
     _ce_usage; return 1
   fi
 
-  # Ensure rsync is available
   if ! command -v rsync &>/dev/null; then
     echo "Error: rsync not found in PATH." >&2
     return 1
   fi
 
-  # Build rsync command
   cmd=(rsync -a)
   $QUIET || cmd+=(-v)
   $DRY_RUN && cmd+=(--dry-run)
@@ -909,7 +876,7 @@ rsrd() {
 
 # Quick backup utility
 quick_backup() {
-    local source_path backup_name backup_dir
+    local source_path backup_name backup_dir backup_size
     source_path="$1"
     backup_name="${2:-backup_$(date +%Y%m%d_%H%M%S)}"
     backup_dir="$HOME/backups"
@@ -925,7 +892,6 @@ quick_backup() {
         return 1
     fi
 
-    # Create backup directory if it doesn't exist
     [[ ! -d "$backup_dir" ]] && mkdir -p "$backup_dir"
 
     echo "Creating backup: $backup_name"
@@ -934,9 +900,7 @@ quick_backup() {
     echo "Destination: $backup_dir/$backup_name.tar.gz"
     echo
 
-    # Create compressed backup
     if tar -czf "$backup_dir/$backup_name.tar.gz" -C "$(dirname "$source_path")" "$(basename "$source_path")"; then
-        local backup_size
         backup_size=$(du -h "$backup_dir/$backup_name.tar.gz" | cut -f1)
         echo "Backup created successfully!"
         echo "Size: $backup_size"

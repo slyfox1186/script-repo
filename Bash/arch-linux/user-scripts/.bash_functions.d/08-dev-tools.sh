@@ -58,22 +58,40 @@ gcc_native() {
     gcc -march=native -Q --help=target | grep -E '^[[:space:]]+-march='
 }
 
+# Arch's cmake package ships ccmake; Ubuntu splits it into cmake-curses-gui.
+if [[ -f /etc/arch-release ]]; then
 c_cmake() {
     local dir
+    dir=${1-}
     if ! pacman -Qi cmake &>/dev/null; then
-        sudo pacman -S --noconfirm cmake
-    fi
-    echo
-
-    if [[ -z "$1" ]]; then
-        read -rp "Enter the relative source directory: " dir
-    else
-        dir=$1
+        sudo pacman -S --needed cmake || return
+        echo
     fi
 
-    cmake "$dir" -B build -G Ninja -Wno-dev
-    ccmake "$dir"
+    if [[ -z $dir ]]; then
+        read -r -p "Enter the relative source directory: " dir || return 1
+    fi
+
+    cmake -S "$dir" -B build -G Ninja -Wno-dev || return
+    ccmake build
 }
+else
+c_cmake() {
+    local dir
+    dir=${1-}
+    if [[ $(dpkg-query -W -f='${Status}' cmake-curses-gui 2>/dev/null) != "install ok installed" ]]; then
+        sudo apt -y install cmake-curses-gui || return
+        echo
+    fi
+
+    if [[ -z $dir ]]; then
+        read -r -p "Enter the relative source directory: " dir || return 1
+    fi
+
+    cmake -S "$dir" -B build -G Ninja -Wno-dev || return
+    ccmake build
+}
+fi
 
 show_rpath() {
     local binary find_rpath
@@ -106,7 +124,7 @@ pkg-config-path() {
 
 pipua() {
     local outdated_json package_names pip_location
-    local -a packages
+    local -a packages=()
 
     # pip upgrades in the conda base environment replace conda's own dependencies.
     pip_location=$(type -P pip)
@@ -152,7 +170,7 @@ pipu() {
 
 sc() {
     local file
-    local -a files
+    local -a files=()
 
     if (($# == 0)); then
         read -r -a files -p "Input the file path(s) to check: "
@@ -181,12 +199,10 @@ run_linter() {
 
 # Quick git commit with automatic message
 git_quick_commit() {
-    local message
+    local message added modified
     message="$1"
 
     if [[ -z "$message" ]]; then
-        # Generate automatic commit message based on changes
-        local added modified
         added=$(git diff --cached --name-only | wc -l)
         modified=$(git diff --name-only | wc -l)
         message="Quick update: $added added, $modified modified files"
@@ -197,8 +213,8 @@ git_quick_commit() {
     echo "Message: $message"
     echo
 
-    git add -A
-    git commit -m "$message"
+    git add -A || return
+    git commit -m "$message" || return
 
     echo "Commit completed"
     echo "Repository status:"
@@ -207,11 +223,11 @@ git_quick_commit() {
 
 # Git status for all repositories in current directory
 git_status_all() {
+    local found_repos dir unpushed _nullglob_state
     echo "Git Status for All Repositories"
     echo "=================================="
     echo
 
-    local found_repos dir unpushed _nullglob_state
     found_repos=0
     _nullglob_state=$(shopt -p nullglob)
     shopt -s nullglob
@@ -220,7 +236,7 @@ git_status_all() {
         if [[ -d "$dir/.git" ]]; then
             ((found_repos++))
             echo "Repository: $dir"
-            echo "$(printf '─%.0s' {1..40})"
+            printf '%40s\n' '' | tr ' ' '='
 
             (
                 cd "$dir" || exit 1
@@ -229,10 +245,10 @@ git_status_all() {
                     echo "Clean working directory"
                 else
                     echo "Uncommitted changes:"
-                    git status --porcelain | head -5
+                    git status --porcelain | head -n 5
                 fi
 
-                unpushed=$(git log --oneline @{u}.. 2>/dev/null | wc -l)
+                unpushed=$(git log --oneline '@{u}..' 2>/dev/null | wc -l)
                 if [[ $unpushed -gt 0 ]]; then
                     echo "Unpushed commits: $unpushed"
                 fi
@@ -252,7 +268,7 @@ git_status_all() {
 
 # Enhanced Git utilities
 git_utils() {
-    local command
+    local command branches branch branch_name base_branch
     command="$1"
 
     if [[ -z "$command" ]]; then
@@ -268,18 +284,25 @@ git_utils() {
             ;;
         clean-branches)
             echo "Cleaning merged branches..."
-            git branch --merged | grep -Ev '^\s*\*|^\s*(main|master)$' | xargs -n 1 git branch -d
+            branches=$(git branch --merged --format='%(refname:short)') || return
+            while IFS= read -r branch; do
+                case $branch in
+                    ''|main|master) continue ;;
+                esac
+                [[ $branch == "$(git branch --show-current)" ]] && continue
+                git branch -d -- "$branch" || return
+            done <<< "$branches"
             echo "Cleaned merged branches"
             ;;
         create-branch)
-            local branch_name base_branch
             read -rp "Branch name: " branch_name
             read -rp "Base branch (default: main): " base_branch
             base_branch="${base_branch:-main}"
 
-            git checkout "$base_branch"
-            git pull origin "$base_branch"
-            git checkout -b "$branch_name"
+            [[ -n $branch_name ]] || { echo "A branch name is required." >&2; return 1; }
+            git checkout "$base_branch" || return
+            git pull origin "$base_branch" || return
+            git checkout -b "$branch_name" || return
             echo "Created and switched to branch: $branch_name"
             ;;
         quick-commit)
@@ -301,14 +324,13 @@ alias gitutils='git_utils'
 # Project template creator
 create_project() {
     local project_name project_type
-    local -A templates
+    local -A templates=()
     project_name="$1"
     project_type="$2"
 
-    # Define project templates
     templates=(
         ["bash"]="Bash script project"
-        ["python"]="Python project with virtual environment"
+        ["python"]="Python project"
         ["node"]="Node.js project with package.json"
         ["html"]="Static HTML/CSS/JS project"
     )
@@ -327,11 +349,14 @@ create_project() {
     echo "Creating $project_type project: $project_name"
     echo "=============================================="
 
-    mkdir -p "$project_name"
-    cd "$project_name" || return 1
-
-    # Initialize git
-    git init
+    case $project_type in
+        bash|python|node|html) ;;
+        *) printf 'Unknown project type: %s\n' "$project_type" >&2; return 2 ;;
+    esac
+    mkdir -p -- "$project_name" || return
+    CDPATH="" cd -- "$project_name" || return
+    project_name=${PWD##*/}
+    git init -b main || return
 
     case "$project_type" in
         bash)
@@ -341,13 +366,10 @@ create_project() {
             chmod +x "$project_name.sh"
             ;;
         python)
-            echo "# $project_name" > README.md
             echo "#!/usr/bin/env python3" > main.py
             echo '"""Main module for '"$project_name"'"""' >> main.py
             echo >> main.py
-            python3 -m venv venv
-            echo "venv/" > .gitignore
-            echo "__pycache__/" >> .gitignore
+            echo "__pycache__/" > .gitignore
             echo "*.pyc" >> .gitignore
             ;;
         node)
@@ -356,16 +378,16 @@ create_project() {
   "name": "$project_name",
   "version": "1.0.0",
   "description": "",
-  "main": "index.js",
+  "main": "index.ts",
   "scripts": {
-    "start": "node index.js",
+    "start": "node index.ts",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "author": "$(whoami)",
   "license": "MIT"
 }
 EOF
-            echo "console.log('Hello from $project_name');" > index.js
+            echo "console.log('Hello from $project_name');" > index.ts
             echo "node_modules/" > .gitignore
             echo "*.log" >> .gitignore
             ;;
@@ -381,25 +403,20 @@ EOF
 </head>
 <body>
     <h1>$project_name</h1>
-    <script src="script.js"></script>
 </body>
 </html>
 EOF
             echo "/* Styles for $project_name */" > style.css
             echo "body { font-family: Arial, sans-serif; margin: 0; padding: 20px; }" >> style.css
-            echo "// JavaScript for $project_name" > script.js
-            echo "console.log('$project_name loaded');" >> script.js
             ;;
     esac
 
-    # Create common files
     echo "# $project_name" > README.md
     echo >> README.md
     echo "${templates[$project_type]}" >> README.md
 
-    # Initial commit
-    git add .
-    git commit -m "Initial commit: $project_name project setup"
+    git add . || return
+    git commit -m "Initial commit: $project_name project setup" || return
 
     echo "Project created successfully!"
     echo "Location: $(pwd)"
@@ -407,39 +424,63 @@ EOF
 }
 
 run_cursor() {
-    nohup /home/jman/tmp/Cursor-0.46.11-ae.AppImage >/dev/null 2>&1 &
-    disown
-    exit
+    local app
+    if app=$(type -P cursor); then
+        nhe "$app" "$@"
+        return
+    fi
+    for app in "$HOME"/tmp/Cursor-*.AppImage; do
+        if [[ -f $app && -x $app ]]; then
+            nhe "$app" "$@"
+            return
+        fi
+    done
+    printf 'Cursor executable or AppImage not found.\n' >&2
+    return 1
 }
 
-function rbi() {
-    clear
+rbi() (
+    local backend frontend python
+    if [[ -f backend/app.py ]]; then
+        python=${CONDA_PREFIX-}/bin/python
+        if [[ $python != "$HOME"/miniconda3/envs/*/bin/python || ! -x $python ]]; then
+            printf 'Activate the backend Conda environment first.\n' >&2
+            return 1
+        fi
+    fi
     if [[ -d frontend ]]; then
-        pushd frontend >/dev/null || return 1
-        if [[ -d node_modules ]]; then
-            rm -fr node_modules
+        (builtin cd ./frontend && npm install) || return
+        if [[ ! -f backend/app.py ]]; then
+            builtin cd ./frontend && npm run dev
+            return
         fi
-        npm install
-        if [[ -d build ]]; then
-            rm -fr build
-        fi
-        npm run dev
-        popd >/dev/null || return 1
+    elif [[ -f backend/app.py ]]; then
+        builtin cd ./backend && "$python" app.py
+        return
+    else
+        printf 'No frontend or backend/app.py found.\n' >&2
+        return 1
     fi
-    if [[ -d backend ]]; then
-        pushd backend >/dev/null || return 1
-        if [[ -f app.py ]]; then
-            python3 app.py
-        fi
-        popd >/dev/null || return 1
-    fi
-}
+
+    # Give each server its own process group so npm's children stop with it.
+    set +m
+    (builtin cd ./backend && exec setsid "$python" app.py) &
+    backend=$!
+    (builtin cd ./frontend && exec setsid npm run dev) <&0 &
+    frontend=$!
+    trap 'builtin kill -TERM -- "-$frontend" "-$backend" 2>/dev/null || :' EXIT
+    trap 'exit 130' INT TERM HUP
+    wait -n "$backend" "$frontend"
+)
 
 function rbl() {
+    local status
     if [[ -d frontend ]]; then
         pushd frontend >/dev/null || return 1
         npm run lint
+        status=$?
         popd >/dev/null || return 1
+        return "$status"
     else
         npm run lint
     fi

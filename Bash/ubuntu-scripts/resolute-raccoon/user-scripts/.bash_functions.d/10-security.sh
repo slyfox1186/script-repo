@@ -13,7 +13,7 @@
 # never echoed to the screen or visible in the process list.
 new_key() {
     local bits comment key_path name type
-    local -a keygen_args
+    local -a keygen_args=()
 
     read -r -p "Key type [ed25519 (default) | rsa]: " type || return 1
     type=${type:-ed25519}
@@ -130,9 +130,12 @@ fix_up() {
 # ==============================================================================
 
 # Show whether ufw is running and what it has blocked today. Uses the loader's shared colors.
-fwa() {
+fwa() (
     local bold log count fw_ok
     bold='\033[1m'
+    if [[ ! -t 1 || -v NO_COLOR || ${TERM:-dumb} == dumb ]]; then
+        bold='' GREEN='' RED='' YELLOW='' NC=''
+    fi
     fw_ok=1
     echo -e "${bold}Firewall report for $(date '+%A, %B %-d, %Y')${NC}"
     echo
@@ -144,8 +147,13 @@ fwa() {
         echo -e "  Firewall:  ${RED}OFF${NC}   turn it on with: sudo systemctl enable --now ufw"
     fi
 
+    # journalctl -g also returns failure for no matches. Filter a successful read instead.
     # -q hides journald's warnings about old corrupted journal files.
-    log="$(journalctl -k -g 'UFW BLOCK' --since today -o short-iso --no-pager -q 2>/dev/null)"
+    if ! log=$(set -o pipefail; journalctl -k --since today -o short-iso --no-pager -q |
+            awk '/UFW BLOCK/'); then
+        printf 'Cannot read the kernel journal. Block count unknown.\n' >&2
+        return 1
+    fi
 
     if [[ -z "$log" ]]; then
         echo -e "  Blocked:   ${GREEN}nothing today${NC}"
@@ -163,11 +171,11 @@ fwa() {
                 else if (kv[1] == "DPT") dpt = kv[2]
             }
             print src, proto, dpt
-        }' <<< "$log" | sort | uniq -c | sort -rn | head -10 |
+        }' <<< "$log" | sort | uniq -c | sort -rn | head -n 10 |
             awk '{ printf "  %5d  %-40s %-6s %s\n", $1, $2, $3, $4 }'
         echo
         echo -e "${bold}  Latest$(printf '%*s' 20 '')From${NC}"
-        tail -5 <<< "$log" | awk '{
+        tail -n 5 <<< "$log" | awk '{
             src = "-"
             for (i = 1; i <= NF; i++) { split($i, kv, "="); if (kv[1] == "SRC") src = kv[2] }
             t = substr($1, 1, 19); sub("T", " ", t)
@@ -184,4 +192,4 @@ fwa() {
         echo -e "${RED}Issue: the firewall is not running.${NC}"
         return 1
     fi
-}
+)

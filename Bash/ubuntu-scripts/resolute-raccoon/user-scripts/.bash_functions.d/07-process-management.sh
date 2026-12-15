@@ -9,16 +9,20 @@
 # STOP PROCESSES
 # ==============================================================================
 
-# Succeeds while PID exists and is not a zombie awaiting collection by its parent.
-_pid_alive() {
-    local state
-    state=$(ps -o stat= -p "$1" 2>/dev/null) || return 1
-    [[ -n $state && $state != Z* ]]
+# Linux stat field 22 is the process start time. The name can contain spaces and parentheses.
+_pid_start() {
+    local stat
+    local -a fields=()
+    { stat=$(<"/proc/$1/stat"); } 2>/dev/null || return 1
+    read -r -a fields <<< "${stat##*) }"
+    [[ ${fields[0]-} != Z && ${fields[19]-} =~ ^[0-9]+$ ]] || return 1
+    printf '%s\n' "${fields[19]}"
 }
 
 # Prints "PID<TAB>COMMAND<TAB>PROTOCOL" for each process listening on TCP or bound to UDP PORT.
 # Connections to a remote PORT are not listeners and are excluded.
-_port_listeners() {
+_port_listeners() (
+    set -o pipefail
     sudo ss -Hlnptu "sport = :$1" |
         gawk '{
             protocol = toupper($1)
@@ -27,11 +31,12 @@ _port_listeners() {
                 $0 = substr($0, RSTART + RLENGTH)
             }
         }' | sort -u
-}
+)
 
 _terminate_pids() {
     local allow_sudo answer pid owner signal tries
     local -a pids=() survivors=()
+    local -A started=()
     allow_sudo=false
 
     if [[ ${1-} == --sudo ]]; then
@@ -43,7 +48,7 @@ _terminate_pids() {
             printf 'Invalid PID: %s\n' "$pid" >&2
             return 2
         fi
-        _pid_alive "$pid" && pids+=("$pid")
+        if started[$pid]=$(_pid_start "$pid"); then pids+=("$pid"); fi
     done
     if ((${#pids[@]} == 0)); then
         printf 'No running processes to terminate.\n'
@@ -51,7 +56,7 @@ _terminate_pids() {
     fi
 
     for signal in TERM KILL; do
-        ps -o pid=,user=,args= -p "$(IFS=,; printf '%s' "${pids[*]}")"
+        ps -o pid=,user=,args= -p "$(IFS=,; printf '%s' "${pids[*]}")" || return
         read -r -p "Send SIG$signal to ${#pids[@]} process(es)? [y/N] " answer || answer=
         if [[ $answer != [yY] && $answer != [yY][eE][sS] ]]; then
             printf 'Not sent. %d process(es) still running.\n' "${#pids[@]}"
@@ -60,7 +65,14 @@ _terminate_pids() {
         for pid in "${pids[@]}"; do
             owner=$(ps -o uid= -p "$pid" 2>/dev/null) || continue
             if ((owner != EUID)) && [[ $allow_sudo == true ]]; then
-                sudo kill "-$signal" -- "$pid" || printf 'Failed to signal PID %s.\n' "$pid" >&2
+                sudo -v || return
+            fi
+            if [[ $(_pid_start "$pid") != "${started[$pid]}" ]]; then
+                printf 'Original process %s has exited. Skipping.\n' "$pid" >&2
+                continue
+            fi
+            if ((owner != EUID)) && [[ $allow_sudo == true ]]; then
+                sudo -n kill "-$signal" -- "$pid" || printf 'Failed to signal PID %s.\n' "$pid" >&2
             else
                 builtin kill "-$signal" -- "$pid" || printf 'Failed to signal PID %s.\n' "$pid" >&2
             fi
@@ -68,7 +80,7 @@ _terminate_pids() {
         for ((tries = 0; tries < 50; tries++)); do
             survivors=()
             for pid in "${pids[@]}"; do
-                _pid_alive "$pid" && survivors+=("$pid")
+                [[ $(_pid_start "$pid") == "${started[$pid]}" ]] && survivors+=("$pid")
             done
             ((${#survivors[@]} == 0)) && break
             sleep 0.1
@@ -86,7 +98,7 @@ _terminate_pids() {
 # Usage: kill_process [-f] NAME
 # Matches the exact process name; -f matches NAME anywhere in the full command line.
 kill_process() {
-    local pid
+    local pid matches
     local -a pgrep_args=() protected=() targets=()
     pgrep_args=(-x)
 
@@ -105,9 +117,11 @@ kill_process() {
         protected+=("$pid")
         pid=$(ps -o ppid= -p "$pid" | tr -d '[:space:]')
     done
+    matches=$(pgrep "${pgrep_args[@]}" -- "$1") || [[ $? == 1 ]] || return 1
     while IFS= read -r pid; do
+        [[ -n $pid ]] || continue
         [[ " ${protected[*]} " == *" $pid "* ]] || targets+=("$pid")
-    done < <(pgrep "${pgrep_args[@]}" -- "$1")
+    done <<< "$matches"
 
     if ((${#targets[@]} == 0)); then
         printf "No running process matches '%s'.\n" "$1"
@@ -118,8 +132,8 @@ kill_process() {
 
 # Usage: taskkill_pid PORT...
 taskkill_pid() {
-    local port status
-    local -a pids
+    local port status listeners
+    local -a pids=()
     status=0
 
     if (($# == 0)); then
@@ -128,91 +142,76 @@ taskkill_pid() {
     fi
 
     for port in "$@"; do
-        if [[ ! $port =~ ^[0-9]+$ ]] || ((port < 1 || port > 65535)); then
+        if [[ ! $port =~ ^[1-9][0-9]{0,4}$ ]] || ((port < 1 || port > 65535)); then
             printf 'Invalid port: %s\n' "$port" >&2
             status=1
             continue
         fi
-        mapfile -t pids < <(_port_listeners "$port" | cut -f1 | sort -un)
+        listeners=$(_port_listeners "$port") || { status=1; continue; }
+        mapfile -t pids < <(printf '%s' "$listeners" | cut -f1 | sort -un)
         if ((${#pids[@]} == 0)); then
             printf 'No process is listening on port %s.\n' "$port"
             continue
         fi
         printf 'Port %s:\n' "$port"
-        _terminate_pids --sudo "${pids[@]}" || status=1
+        _terminate_pids --sudo "${pids[@]}" || { status=1; continue; }
+        listeners=$(_port_listeners "$port") || { status=1; continue; }
+        if [[ -n $listeners ]]; then
+            printf 'Port %s still has listeners:\n%s\n' "$port" "$listeners" >&2
+            status=1
+        fi
     done
     return "$status"
 }
 
 alias tkpid='taskkill_pid'
 
-# NOTE: list_loaded_functions() and list_func() used to live here but were dead
-# code. 14-utilities.sh defines `alias list_loaded_functions='func_list'`
-# and `alias list_func='func_help'`, and aliases always win over same-named
-# functions at the prompt, so these bodies were unreachable (and one still
-# referenced the no-longer-sourced ~/.bash_functions). Use func_help / func_list
-# / func_info for function discovery.
 kill_pid() {
-    if [[ -z "$1" ]]; then
-        echo "Usage: kill_pid <PID>"
-        return 1
+    if (($# != 1)) || [[ ! $1 =~ ^[1-9][0-9]*$ ]]; then
+        printf 'Usage: kill_pid PID\n' >&2
+        return 2
     fi
-
-    local PID_TO_KILL
-    PID_TO_KILL="$1"
-
-    clear
-    sudo kill -9 "$PID_TO_KILL"
-    echo "Sent kill signal to PID $PID_TO_KILL."
+    _terminate_pids --sudo "$1"
 }
 
+# Match a Python interpreter and its script operand, never text in another program's arguments.
 killpy() {
-    local script_name
-    script_name="${1:-app.py}"
-    echo "Searching for Python processes running '${script_name}'..."
-
-    # Use pgrep to find PIDs by matching the full command-line (-f).
-    # The [a]pp.py pattern avoids pgrep matching its own process.
-    local pids
-    pids=$(pgrep -f "python.*[ /]${script_name}")
-
-    if [[ -z "$pids" ]]; then
-        echo "No running Python processes found for '${script_name}'."
-        return 0
-    fi
-
-    echo "Found PIDs: ${pids}. Attempting graceful shutdown (SIGTERM)..."
-    # Try to kill gracefully first. No signal number means SIGTERM.
-    if sudo kill ${pids}; then
-        sleep 2
-        # Check if processes are still alive
-        if pgrep -f "python.*[ /]${script_name}" > /dev/null; then
-            echo "Process(es) still running. Forcing shutdown (SIGKILL)..."
-            if sudo kill -9 ${pids}; then
-                echo "Successfully sent SIGKILL."
-            else
-                echo "Error: Failed to send SIGKILL." >&2
-                return 1
+    local script pid arg skip
+    local -a argv=() targets=()
+    script=${1:-app.py}
+    while read -r pid; do
+        mapfile -d '' -t argv 2>/dev/null < "/proc/$pid/cmdline" || continue
+        ((${#argv[@]})) || continue
+        [[ ${argv[0]##*/} =~ ^python([0-9]+([.][0-9]+)?)?$ ]] || continue
+        skip=false
+        for arg in "${argv[@]:1}"; do
+            if $skip; then skip=false; continue; fi
+            case $arg in
+                -X|-W|--check-hash-based-pycs) skip=true; continue ;;
+                -X?*|-W?*|-u|-B|-O|-OO|-I|-s|-S|-E|--) continue ;;
+                -*) break ;;
+            esac
+            if [[ $arg == "$script" || ${arg##*/} == "$script" ]]; then
+                targets+=("$pid")
             fi
-        else
-            echo "Process(es) terminated gracefully."
-        fi
-    else
-        echo "Error: Failed to send SIGTERM. Check permissions." >&2
-        return 1
-    fi
+            break
+        done
+    done < <(pgrep -f -- '^([^ ]*/)?python([0-9]+([.][0-9]+)?)?( |$)')
+    _terminate_pids --sudo "${targets[@]}"
 }
 
-
-# ==============================================================================
-# MONITOR PROCESSES
-# ==============================================================================
+_valid_interval() {
+    [[ $1 =~ ^([0-9]+([.][0-9]+)?|[.][0-9]+)$ && $1 == *[1-9]* ]] && return 0
+    printf 'Expected a positive refresh interval in seconds.\n' >&2
+    return 2
+}
 
 # Monitor specific process
 monitor_process() {
-    local process_name refresh_rate
-    process_name="$1"
-    refresh_rate="${2:-2}"
+    local process_name refresh_rate pids line
+    process_name=${1-}
+    refresh_rate=${2-2}
+    _valid_interval "$refresh_rate" || return
 
     if [[ -z "$process_name" ]]; then
         echo "Usage: monitor_process <process_name> [refresh_rate]"
@@ -226,12 +225,11 @@ monitor_process() {
         echo "Refresh rate: ${refresh_rate}s (Ctrl+C to exit)"
         echo
 
-        local pids
-        pids=$(pgrep "$process_name")
+        pids=$(pgrep -d, -- "$process_name") || [[ $? == 1 ]] || return 1
 
         if [[ -z "$pids" ]]; then
             echo "Process '$process_name' not found"
-            sleep "$refresh_rate"
+            sleep "$refresh_rate" || return
             continue
         fi
 
@@ -246,7 +244,7 @@ monitor_process() {
         ps -p "$pids" -o pcpu,pmem --no-headers | \
         awk '{printf "  CPU: %s%%  Memory: %s%%\n", $1, $2}'
 
-        sleep "$refresh_rate"
+        sleep "$refresh_rate" || return
     done
 }
 
@@ -263,11 +261,10 @@ proc_manager() {
         read -rp "Choose action: " action
     fi
 
-    local pids confirm
     case "$action" in
         list)
             echo "Running Processes:"
-            ps aux --sort=-%cpu | head -20 | awk 'NR==1{print "  " $0} NR>1{printf "  %-8s %5s%% %5s%% %s\n", $1, $3, $4, $11}'
+            ps aux --sort=-%cpu | head -n 20 | awk 'NR==1{print "  " $0} NR>1{printf "  %-8s %5s%% %5s%% %s\n", $1, $3, $4, $11}'
             ;;
         kill)
             if [[ -z "$process_name" ]]; then
@@ -275,22 +272,9 @@ proc_manager() {
             fi
 
             if [[ "$process_name" =~ ^[0-9]+$ ]]; then
-                # It's a PID
-                echo "Killing process PID: $process_name"
-                kill "$process_name"
+                kill_pid "$process_name"
             else
-                # It's a process name
-                pids=$(pgrep "$process_name")
-                if [[ -n "$pids" ]]; then
-                    echo "Found processes: $pids"
-                    read -rp "Kill all? (y/N): " confirm
-                    if [[ "$confirm" == "y" ]]; then
-                        pkill "$process_name"
-                        echo "Processes killed"
-                    fi
-                else
-                    echo "No processes found matching '$process_name'"
-                fi
+                kill_process "$process_name"
             fi
             ;;
         monitor)
@@ -310,7 +294,7 @@ proc_manager() {
             if [[ "$process_name" =~ ^[0-9]+$ ]]; then
                 ps -p "$process_name" -o pid,ppid,user,pcpu,pmem,etime,cmd
             else
-                ps aux | grep "$process_name" | grep -v grep
+                pgrep -af -- "$process_name"
             fi
             ;;
         *)
@@ -364,25 +348,13 @@ nhs() {
 
 # Test Python scripts
 mypt() {
-    clear
-    if [[ -n "$1" ]]; then
-        pytest -v "$@"
-        return 0
-    else
-        printf "\n%s\n" "Please pass a script to the function."
-        return 1
-    fi
+    (($#)) || { printf 'Usage: mypt SCRIPT [OPTIONS...]\n' >&2; return 1; }
+    pytest -v "$@"
 }
 
 myptd() {
-    clear
-    if [[ -n "$1" ]]; then
-        pytest -v --log-cli-level=DEBUG "$@"
-            return 0
-        else
-            printf "\n%s\n" "Please pass a script to the function."
-            return 1
-        fi
+    (($#)) || { printf 'Usage: myptd SCRIPT [OPTIONS...]\n' >&2; return 1; }
+    mypt --log-cli-level=DEBUG "$@"
 }
 
 # Run Python scripts with options
@@ -391,7 +363,6 @@ run_py() {
     do_clear=true
     do_flush=false
 
-    # Parse arguments
     while [[ "$#" -gt 0 ]]; do
         case "$1" in
             -v|--verbose)
@@ -422,7 +393,6 @@ run_py() {
         redis-cli flushall || return 1
     fi
 
-    # Run the appropriate Python script
     if [[ -f "app.py" ]]; then
         python3 app.py
     elif [[ -f "main.py" ]]; then

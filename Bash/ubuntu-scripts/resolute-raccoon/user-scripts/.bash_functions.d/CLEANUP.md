@@ -1,8 +1,8 @@
-# Bash function cleanup — 2026-10-09
+# Bash function cleanup on 2026-10-09
 
-All issues from the function review were handled locally. Familiar names remain
-where they provide useful shortcuts. No system package upgrades, container
-updates, clipboard writes, or FFmpeg builds were performed to validate them.
+All issues from the function review were handled locally. Familiar names remain where they provide useful shortcuts. No system package upgrades, container updates, clipboard writes, or FFmpeg builds were performed to validate them.
+
+This cleanup ran on JSERVERPC; its backup and regression paths below are on that PC. `fix` and `sai` load only there (see README.md).
 
 | Functions | Full path | Decision and reason |
 |---|---|---|
@@ -25,38 +25,18 @@ updates, clipboard writes, or FFmpeg builds were performed to validate them.
 | `mywget` | `~/.bash_functions.d/11-networking.sh` | Use `--output-document` so the requested filename belongs to the downloaded content, rather than the Wget log. |
 | `padl` | `~/.bash_functions.d/11-networking.sh` | Keep the clipboard workflow. Prefer Linux xclip, support Windows PowerShell, normalize CRLF text, validate two fields, and propagate clipboard failures. |
 
-The current FFmpeg entry point, interpreter policy, and command options were
-checked against the live [upstream repository](https://github.com/slyfox1186/ffmpeg-build-script)
-and its help output. No installer was executed.
+The current FFmpeg entry point, interpreter policy, and command options were checked against the live [upstream repository](https://github.com/slyfox1186/ffmpeg-build-script) and its help output. No installer was executed.
 
 ## Backup and verification
 
-Private backup and regression artifacts:
-`~/.local/state/bash-functions-cleanup/20261009T073822Z/`.
-The `original/` directory preserves the loader, modules, startup files, shell
-startup configuration, and aliases with their original permissions.
+Private backup and regression artifacts: `~/.local/state/bash-functions-cleanup/20261009T073822Z/`. The `original/` directory preserves the loader, modules, startup files, shell startup configuration, and aliases with their original permissions.
 
 - Regression script: `regression.sh`; results: `regression-after.log`.
-- 47 isolated scenarios passed. Coverage includes dependency repair after failed
-  initial DPKG configuration, repair/retry failures, and real 7-Zip round trips with
-  hidden files, spaces, all presets, archive verification, and deletion of a
-  scratch source only after successful verification. Maintenance actions are
-  mocked, including APT, pip upgrades, Docker, NVMe, clipboard writes, and builds.
-- Interactive and login Bash startup passed in pseudo-terminals, including
-  `pyenv`, `pip`, preserved commands, and absence of retired definitions.
-- Bash syntax checks cover the loader, all 16 module/startup scripts, `.bashrc`,
-  and the regression script. ShellCheck reports no errors or warnings in these
-  module files; external-source informational notes remain.
-- Running the earlier 39-scenario suite against the private original copy
-  detected 33 failures; the repaired copy passed all 39. The final suite adds
-  symlink protection and current FFmpeg repository/runner checks.
+- 47 isolated scenarios passed. Coverage includes dependency repair after failed initial DPKG configuration, repair/retry failures, and real 7-Zip round trips with hidden files, spaces, all presets, archive verification, and deletion of a scratch source only after successful verification. Maintenance actions are mocked, including APT, pip upgrades, Docker, NVMe, clipboard writes, and builds.
+- Interactive and login Bash startup passed in pseudo-terminals, including `pyenv`, `pip`, preserved commands, and absence of retired definitions.
+- Bash syntax checks cover the loader, all 16 module/startup scripts, `.bashrc`, and the regression script. ShellCheck reports no errors or warnings in these module files; external-source informational notes remain.
+- Running the earlier 39-scenario suite against the private original copy detected 33 failures; the repaired copy passed all 39. The final suite adds symlink protection and current FFmpeg repository/runner checks.
 
-During the first original-code replay, an insufficiently isolated protected-path
-test started reading host files into a private scratch archive. The process was
-stopped, scratch artifacts were removed, and protected targets were mocked before
-repeating the replay. The backed-up source hashes remained intact. The corrected
-test never archives or deletes host targets.
+During the first original-code replay, an insufficiently isolated protected-path test started reading host files into a private scratch archive. The process was stopped, scratch artifacts were removed, and protected targets were mocked before repeating the replay. The backed-up source hashes remained intact. The corrected test never archives or deletes host targets.
 
-Remaining limits: live desktop clipboard access, real package repair/upgrades,
-Docker changes, privileged NVMe queries, and a complete FFmpeg build were not
-performed. Other functions outside the reviewed issue list were preserved.
+Remaining limits: live desktop clipboard access, real package repair/upgrades, Docker changes, privileged NVMe queries, and a complete FFmpeg build were not performed. Other functions outside the reviewed issue list were preserved.
