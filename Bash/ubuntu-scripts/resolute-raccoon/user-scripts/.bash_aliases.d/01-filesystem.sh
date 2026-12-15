@@ -55,7 +55,6 @@ alias cdcodex='pushd ~/.codex/ && cl'
 # ------------------------------------------------------------------------------
 alias cdl='pushd ~/tmp/local_llm_projects/ && cl'
 alias cdf='pushd ~/tmp/local_llm_projects/strata-engine/ && cl'
-alias cdq='pushd ~/tmp/local_llm_projects/qwen3.8-gguf/ && cl'
 alias cdqi='pushd ~/tmp/local_llm_projects/qwen-image-2.1-gguf/ && cl'
 
 # GitHub projects

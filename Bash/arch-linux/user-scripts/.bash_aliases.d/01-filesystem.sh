@@ -47,10 +47,6 @@ alias ccmd='pushd ~/.claude/commands/ && cl'
 alias cdcodex='pushd ~/.codex && cl'
 alias cskills='pushd ~/.codex/skills/ && cl'
 
-# Application projects
-# ------------------------------------------------------------------------------
-alias cdg='pushd ~/tmp/thatsgemma && cl'
-
 
 # ==============================================================================
 # FILE & DIRECTORY MANAGEMENT
