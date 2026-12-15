@@ -2,6 +2,13 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-14 Retired Ubuntu Jammy and three more low-value files
+
+- `Bash/ubuntu-scripts/jammy/` is removed: Ubuntu 22.04 is no longer a target. Both of its installers were broken: `jammy-scripts.sh` looked in the old `Bash/Ubuntu-Scripts/` path, and `user-scripts/jammy-scripts.sh` sourced `common-utils.sh` from `/dev/` when run through `bash <(curl ...)`. The short links `jammy.optimizethis.net` and `jammy-scripts.optimizethis.net` now point at deleted files.
+- `build-menu.sh`: "Custom User Scripts" now opens the user-scripts menu (`user-scripts.optimizethis.net`) instead of a Jammy-only submenu, and the mirrors menu no longer offers Jammy. Its `local` declarations now declare and assign on separate lines.
+- `user-scripts-menu.sh`: the Ubuntu choice ran the Jammy installer, so it is removed; Debian, Arch Linux and Raspberry Pi remain.
+- Removed `Python/rsync_two_way_sync.py` (`rsync_two_way_sync_with_exclusions.py` remains; set its `delete_extraneous` to `True` for the old default), `Bash/misc/git-repo-test.sh` and `VBScript/clear-icon-cache-one-liner.vbs` (`clear-icon-cache.vbs` remains).
+
 ## 2026-12-14 Removed low-value files
 
 Each file below was checked for references inside the repository and against every `optimizethis.net` short link the repository mentions; nothing uses them.

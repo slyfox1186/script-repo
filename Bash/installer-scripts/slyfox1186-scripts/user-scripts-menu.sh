@@ -35,20 +35,18 @@ box_out_banner "Install User Scripts Menu"
 main_menu() {
     local choice
 echo -ne "
-$(info '1)') Ubuntu (18|20|22|24).04
-$(info '2)') Debian (10|11|12)
-$(info '3)') Arch Linux
-$(info '4)') Raspberry Pi
+$(info '1)') Debian (10|11|12)
+$(info '2)') Arch Linux
+$(info '3)') Raspberry Pi
 $(info '0)') Exit
 $(prompt 'Choose your operating system:') "
     read -r choice
     clear
 
     case "$choice" in
-        1) bash <(curl -fsSL "https://jammy-scripts.optimizethis.net") ;;
-        2) bash <(curl -fsSL "https://bookworm-scripts.optimizethis.net") ;;
-        3) bash <(curl -fsSL "https://arch-scripts.optimizethis.net") ;;
-        4) bash <(curl -fsSL "https://raspi-scripts.optimizethis.net") ;;
+        1) bash <(curl -fsSL "https://bookworm-scripts.optimizethis.net") ;;
+        2) bash <(curl -fsSL "https://arch-scripts.optimizethis.net") ;;
+        3) bash <(curl -fsSL "https://raspi-scripts.optimizethis.net") ;;
         0) return 0 ;;
         *) unset choice
            clear

@@ -26,13 +26,16 @@ box_out_banner 'Installer Script Menu'
 
 # Download scripts
 download() {
-    local url="$1"
+    local url
+    url="$1"
     bash <(curl -fsSL "$url")
 }
 
 # Clone or update one of the Python build projects, then run its launcher
 python_builder() {
-    local repo="$1" launcher="$2"
+    local repo launcher
+    repo="$1"
+    launcher="$2"
     shift 2
     if [[ -d "$repo/.git" ]]; then
         git -C "$repo" pull --ff-only || return 1
@@ -44,7 +47,9 @@ python_builder() {
 
 # Display the main menu
 main_menu() {
-    local options=(
+    local choice i
+    local -a options=()
+    options=(
         "7-Zip v24.06"
         "CMake, Meson, Ninja, and GoLang"
         "ImageMagick 7"
@@ -61,7 +66,6 @@ main_menu() {
         echo "$((i+1))) ${options[i]}"
     done
 
-    local choice
     read -p "Choose an option: " choice
 
     case $choice in
@@ -71,7 +75,7 @@ main_menu() {
         4) python_builder ffmpeg-build-script build-ffmpeg.py --build --latest ;;
         5) download 'https://gparted.optimizethis.net' ;;
         6) download 'https://players.optimizethis.net' ;;
-        7) custom_user_scripts ;;
+        7) download 'https://user-scripts.optimizethis.net' ;;
         8) extra_mirrors ;;
         9) download 'https://download.optimizethis.net' ;;
         10) exit 0 ;;
@@ -79,32 +83,12 @@ main_menu() {
     esac
 }
 
-# Custom user scripts menu
-custom_user_scripts() {
-    local options=(
-        "Ubuntu Jammy"
-        "Exit"
-    )
-
-    for i in "${!options[@]}"; do
-        echo "$((i+1))) ${options[i]}"
-    done
-
-    local choice
-    read -p "Choose an option: " choice
-
-    case $choice in
-        1) download 'https://jammy-scripts.optimizethis.net' ;;
-        2) exit 0 ;;
-        *) echo "Invalid option. Please select a valid option." ;;
-    esac
-}
-
 # Extra mirrors menu
 extra_mirrors() {
-    local options=(
+    local choice i
+    local -a options=()
+    options=(
         "Ubuntu Noble"
-        "Ubuntu Jammy"
         "Debian Bookworm"
         "Raspberry Pi (Based on Debian Bookworm)"
         "Exit"
@@ -114,15 +98,13 @@ extra_mirrors() {
         echo "$((i+1))) ${options[i]}"
     done
 
-    local choice
     read -p "Choose an option: " choice
 
     case $choice in
         1) download 'https://noble-mirrors.optimizethis.net' ;;
-        2) download 'https://jammy.optimizethis.net' ;;
-        3) download 'https://bookworm-mirrors.optimizethis.net' ;;
-        4) download 'https://raspi-mirrors.optimizethis.net' ;;
-        5) exit 0 ;;
+        2) download 'https://bookworm-mirrors.optimizethis.net' ;;
+        3) download 'https://raspi-mirrors.optimizethis.net' ;;
+        4) exit 0 ;;
         *) echo "Invalid option. Please select a valid option." ;;
     esac
 }
