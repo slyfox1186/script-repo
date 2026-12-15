@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Accelerate bare ``pip install`` downloads with aria2c and a verified cache."""
+
+# The Bash wrapper in ~/.bash_functions.d/startup/pip.sh sends plain pip installs here.
+# Reuse large downloads across environments only when their SHA-256 matches pip's report.
+# Without this helper, installs still work but lose aria2c downloads and this shared cache.
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from fcntl import LOCK_EX, LOCK_UN, flock
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+CACHE_DIR = Path(
+    os.environ.get("PIP_ARIA2_CACHE", str(Path.home() / ".cache/pip-aria2/wheels"))
+).expanduser()
+DEFAULT_ARIA2_ARGS = (
+    "-x16 -s16 -j8 -c --min-split-size=1M --file-allocation=trunc "
+    "--disable-ipv6=true "
+    "--allow-overwrite=false --auto-file-renaming=false --summary-interval=0"
+)
+SHA256_LENGTH = 64
+
+
+class AccelerationError(RuntimeError):
+    """A recoverable accelerated-path failure that must fall through to stock pip."""
+
+
+def executable(name: str) -> str | None:
+    """Resolve a tool from the active shell's PATH, never from a fixed Conda environment."""
+    return shutil.which(name)
+
+
+def run_real_pip(pip_executable: str, arguments: list[str]) -> int:
+    # The executable is resolved from PATH and argv is never interpreted by a shell.
+    return subprocess.call([pip_executable, *arguments])
+
+
+def fallback(pip_executable: str, arguments: list[str], reason: str) -> int:
+    sys.stderr.write(f"[pip-aria2] {reason}; falling back to plain pip\n")
+    return run_real_pip(pip_executable, arguments)
+
+
+@contextmanager
+def cache_lock() -> Iterator[None]:
+    """Serialize cache mutation so concurrent installs cannot corrupt shared artifacts."""
+    lock_path = CACHE_DIR / ".cache.lock"
+    with lock_path.open("a+b") as lock_file:
+        flock(lock_file.fileno(), LOCK_EX)
+        try:
+            yield
+        finally:
+            flock(lock_file.fileno(), LOCK_UN)
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(8 * 1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def artifact_name(url: str) -> str | None:
+    name = Path(unquote(urlsplit(url).path)).name
+    if not name or name in {".", ".."} or "/" in name or "\x00" in name:
+        return None
+    return name
+
+
+def report_artifacts(report: object) -> dict[str, tuple[str, str | None]]:
+    if not isinstance(report, dict) or report.get("version") != "1":
+        raise ValueError("unsupported pip installation report version")
+    install = report.get("install")
+    if not isinstance(install, list):
+        raise ValueError("pip installation report has no install list")
+
+    artifacts: dict[str, tuple[str, str | None]] = {}
+    for item in install:
+        if not isinstance(item, dict):
+            raise ValueError("pip installation report contains an invalid item")
+        download = item.get("download_info")
+        if not isinstance(download, dict):
+            continue
+        url = download.get("url")
+        if not isinstance(url, str) or urlsplit(url).scheme not in {"http", "https"}:
+            continue
+        filename = artifact_name(url)
+        if filename is None:
+            raise ValueError("pip reported a URL without a safe artifact filename")
+        archive = download.get("archive_info")
+        hashes = archive.get("hashes") if isinstance(archive, dict) else None
+        expected = hashes.get("sha256") if isinstance(hashes, dict) else None
+        if (
+            not isinstance(expected, str)
+            or len(expected) != SHA256_LENGTH
+            or any(character not in "0123456789abcdefABCDEF" for character in expected)
+        ):
+            raise ValueError(f"pip did not report a usable SHA-256 for {filename}")
+        expected = expected.lower()
+        previous = artifacts.get(filename)
+        candidate = (url, expected)
+        if previous is not None and previous != candidate:
+            raise ValueError(f"pip reported conflicting artifacts named {filename}")
+        artifacts[filename] = candidate
+    return artifacts
+
+
+def pending_artifacts(
+    artifacts: dict[str, tuple[str, str | None]],
+) -> dict[str, tuple[str, str | None]]:
+    pending: dict[str, tuple[str, str | None]] = {}
+    for filename, (url, expected) in artifacts.items():
+        path = CACHE_DIR / filename
+        control_path = path.with_name(f"{path.name}.aria2")
+        if control_path.is_file():
+            pending[filename] = (url, expected)
+            continue
+        if path.is_file() and path.stat().st_size > 0:
+            if expected is None or sha256(path) == expected:
+                continue
+            path.unlink()
+        pending[filename] = (url, expected)
+    return pending
+
+
+def download_with_aria2(
+    aria2_executable: str,
+    artifacts: dict[str, tuple[str, str | None]],
+) -> bool:
+    pending = pending_artifacts(artifacts)
+    if not pending:
+        return True
+    try:
+        aria2_arguments = shlex.split(os.environ.get("PIP_ARIA2_ARGS", DEFAULT_ARIA2_ARGS))
+    except ValueError as error:
+        sys.stderr.write(f"[pip-aria2] invalid PIP_ARIA2_ARGS: {error}\n")
+        return False
+
+    input_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            prefix=".pending-",
+            suffix=".txt",
+            dir=CACHE_DIR,
+            delete=False,
+        ) as input_file:
+            input_path = Path(input_file.name)
+            for filename, (url, expected) in pending.items():
+                input_file.write(f"{url}\n  out={filename}\n")
+                if expected:
+                    input_file.write(f"  checksum=sha-256={expected}\n")
+
+        sys.stderr.write(f"[pip-aria2] fetching {len(pending)} package file(s) via aria2c...\n")
+        command = [
+            aria2_executable,
+            "--dir",
+            str(CACHE_DIR),
+            "--input-file",
+            str(input_path),
+            *aria2_arguments,
+        ]
+        # Both executable and argv are constructed above; no shell is involved.
+        if subprocess.call(command) != 0:
+            return False
+        return not pending_artifacts(artifacts)
+    finally:
+        if input_path is not None:
+            input_path.unlink(missing_ok=True)
+
+
+def accelerated_install(pip_executable: str, arguments: list[str]) -> int:
+    aria2_executable = executable("aria2c")
+    if aria2_executable is None:
+        return fallback(pip_executable, arguments, "aria2c was not found on PATH")
+
+    try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            prefix="pip-aria2-report-", suffix=".json", delete=False
+        ) as report_file:
+            report_path = Path(report_file.name)
+        try:
+            dry_run = subprocess.run(
+                [
+                    pip_executable,
+                    "install",
+                    "--dry-run",
+                    "--quiet",
+                    "--report",
+                    str(report_path),
+                    *arguments[1:],
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if dry_run.returncode != 0:
+                if dry_run.stderr:
+                    sys.stderr.write(dry_run.stderr)
+                raise AccelerationError(
+                    "dependency resolution failed or dry-run reports are unsupported"
+                )
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            artifacts = report_artifacts(report)
+        finally:
+            report_path.unlink(missing_ok=True)
+        with cache_lock():
+            if not download_with_aria2(aria2_executable, artifacts):
+                raise AccelerationError("aria2c download or checksum validation failed")
+
+            # --no-index guarantees the accelerated attempt consumes verified local artifacts.
+            # Source builds can discover extra build-time dependencies after the dry run; retrying
+            # the untouched command preserves pip's behavior if that offline attempt cannot finish.
+            local_arguments = [
+                "install",
+                "--no-index",
+                "--find-links",
+                str(CACHE_DIR),
+                *arguments[1:],
+            ]
+            local_result = run_real_pip(pip_executable, local_arguments)
+            if local_result == 0:
+                return 0
+            raise AccelerationError(
+                "the verified-cache install could not satisfy a late build dependency"
+            )
+    except AccelerationError as error:
+        return fallback(pip_executable, arguments, str(error))
+    except (OSError, UnicodeError, ValueError, json.JSONDecodeError) as error:
+        return fallback(pip_executable, arguments, f"accelerated path failed ({error})")
+
+
+def main() -> int:
+    arguments = sys.argv[1:]
+    pip_executable = executable("pip")
+    if pip_executable is None:
+        sys.stderr.write("pip is not available on PATH\n")
+        return 127
+    if not arguments or arguments[0] != "install" or os.environ.get("PIP_ARIA2_DISABLE"):
+        return run_real_pip(pip_executable, arguments)
+    return accelerated_install(pip_executable, arguments)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

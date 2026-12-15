@@ -118,10 +118,35 @@ else
     echo "USER_AGENT is not set: no current Chrome User-Agent was found (the reason is above, if shown). Scripts will look one up themselves; open a new terminal to retry." >&2
 fi
 
-if [[ -f "$HOME/.bash_functions" ]]; then
-    # shellcheck source=/dev/null
-    source "$HOME/.bash_functions"
+# Keep aliases out of function bodies, including when reloading this file.
+__bash_functions_restore_alias_expansion=false
+if shopt -q expand_aliases; then
+    __bash_functions_restore_alias_expansion=true
+    shopt -u expand_aliases
 fi
+
+# ANSI colors used by the functions
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+GREEN='\033[0;32m'
+RED='\033[0;31m'
+YELLOW='\033[0;33m'
+NC='\033[0m' # No Color
+
+if [[ -d "$HOME/.bash_functions.d" ]]; then
+    for __bash_function_file in "$HOME/.bash_functions.d"/*.sh; do
+        if [[ -f "$__bash_function_file" && -r "$__bash_function_file" ]]; then
+            # shellcheck source=/dev/null
+            source "$__bash_function_file"
+        fi
+    done
+    unset __bash_function_file
+fi
+
+if [[ $__bash_functions_restore_alias_expansion == true ]]; then
+    shopt -s expand_aliases
+fi
+unset __bash_functions_restore_alias_expansion
 
 [[ -f "$HOME/.cargo/env" ]] && source "$HOME/.cargo/env"
 
@@ -198,10 +223,6 @@ fi
 # Shims are added dynamically only when no conda env is active
 if command -v pyenv &>/dev/null; then
     eval "$(command pyenv init --path)"
-fi
-if [[ -r "$HOME/.bash_functions.d/startup/pyenv.sh" ]]; then
-    # shellcheck source=/dev/null
-    source "$HOME/.bash_functions.d/startup/pyenv.sh"
 fi
 
 # Set nano as default editor
@@ -280,6 +301,9 @@ export COLORTERM PATH
 # shellcheck source=/dev/null
 source "$HOME/.bash_functions.d/startup/pip.sh"
 # --- end pip-aria2 wrapper ---
+if [[ -r "$HOME/.bash_functions.d/startup/reminders.sh" ]]; then
+    source "$HOME/.bash_functions.d/startup/reminders.sh"
+fi
 source "$HOME/.cargo/env"
 
 CUDA_HOME=/usr/local/cuda

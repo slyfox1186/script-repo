@@ -17,14 +17,14 @@ set -Eeuo pipefail
 umask 077
 
 base_url="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/arch-linux/user-scripts"
-home_files=(.bashrc .bash_aliases .bash_functions)
+home_files=(.bashrc .bash_aliases)
 functions_d=(
     01-gui-apps.sh 02-filesystem.sh 03-text-processing.sh 04-compression.sh
     05-package-management.sh 06-system-admin.sh 07-process-management.sh
     08-dev-tools.sh 09-file-analysis.sh 10-security.sh 11-networking.sh
     12-multimedia.sh 13-ai-tools.sh 14-utilities.sh
-    function-search.sh function_summaries.txt claudecmd_progress.py
-    startup/pip.sh README.md
+    fix-internet.sh function-search.sh function_summaries.txt claudecmd_progress.py greps_pager.py
+    startup/pip.sh startup/reminders.sh README.md
 )
 
 fail() {
@@ -32,9 +32,9 @@ fail() {
     exit 1
 }
 
-command -v apt-get >/dev/null || fail 'This dotfile snapshot requires Ubuntu/Debian APT; it is not an Arch Linux configuration.'
+command -v apt >/dev/null || fail 'This dotfile snapshot requires Ubuntu/Debian APT; it is not an Arch Linux configuration.'
 if ! command -v wget >/dev/null; then
-    sudo apt-get -y install wget || fail 'Could not install wget.'
+    sudo apt -y install wget || fail 'Could not install wget.'
 fi
 
 # A browser User-Agent: the user's own USER_AGENT, else the current Chrome one

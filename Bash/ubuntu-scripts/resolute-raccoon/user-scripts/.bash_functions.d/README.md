@@ -1,8 +1,8 @@
 # Bash functions
 
-Every file in this directory is byte-identical on JDESKTOP and JSERVERPC. Code that only fits one PC is chosen when the file loads: `if [[ -f /etc/arch-release ]]` selects the pacman version on JDESKTOP and the apt version on JSERVERPC, and `if [[ $HOSTNAME == arch7950x ]]` or `[[ $HOSTNAME == JSERVERPC ]]` guards code tied to one machine. After changing a file on one PC, copy it to the same path on the other with the transfer script and confirm both copies with `sha256sum`. Machine-specific functions are listed below.
+The function modules are shared by JDESKTOP and JSERVERPC. Code that only fits one PC is chosen when the file loads: `if [[ -f /etc/arch-release ]]` selects the pacman version on JDESKTOP and the apt version on JSERVERPC, and `if [[ $HOSTNAME == arch7950x ]]` or `[[ $HOSTNAME == JSERVERPC ]]` guards code tied to one machine. After changing a file on one PC, copy it to the same path on the other with the transfer script and confirm both copies with `sha256sum`. Machine-specific functions are listed below.
 
-`~/.bash_functions` is the loader for this directory, and it is identical on both PCs. `.bashrc` sources it once: after `.bash_aliases` on JSERVERPC, before `~/.bash_aliases.d` on JDESKTOP.
+`~/.bashrc` loads `~/.bash_functions.d/*.sh` directly. JDESKTOP loads functions before its alias scripts. JSERVERPC loads aliases first.
 
 - The loader disables alias expansion while the function files are parsed, sets the shared ANSI colors (`BLUE`, `CYAN`, `GREEN`, `RED`, `YELLOW`, `NC`), sources every first-level `*.sh` file in filename order, then restores the caller's alias-expansion setting.
 - Each numbered file groups functions by type, with a banner over each group: `01-gui-apps.sh`, `02-filesystem.sh`, `03-text-processing.sh`, `04-compression.sh`, `05-package-management.sh`, `06-system-admin.sh`, `07-process-management.sh`, `08-dev-tools.sh`, `09-file-analysis.sh`, `10-security.sh`, `11-networking.sh`, `12-multimedia.sh`, `13-ai-tools.sh`, `14-utilities.sh`. Nested helpers stay inside their parent function.
@@ -22,11 +22,7 @@ Functions that load on only one PC:
 - JSERVERPC: the apt helpers (`fix`, `fix_key`, `tkapt`, `dl`, `dL`, `dl_apt`, `rm_deb`, `health`, `showlist`, `showpkgs`, `list_pkgs`, `list_ppa`, `save_apt_dev`), `cuda_purge`, `adl` (a function there; on JDESKTOP `adl` is an alias for `aria2_download`), `hfl`, `hfrm`, `pw`, `sai`, `run-opencode`.
 - On both PCs but with a different body for pacman or apt: `update`, `list`, `listd`, `bat`, `update_icons`, `c_cmake`.
 
-Open a new Bash terminal after alias changes. To reload only the functions in the current terminal:
-
-```bash
-source ~/.bash_functions
-```
+Open a new Bash terminal or SSH session to reload functions and aliases. This also clears definitions removed from the files.
 
 `resetperms PATH...` (both PCs, in `02-filesystem.sh`) resets files and folders you own to the umask defaults: 644 for files; 755 for folders, scripts and programs. It skips symlinks, items owned by someone else and protected folders. `-r` also resets everything inside each folder, `-n` previews, and `resetperms --help` shows examples.
 

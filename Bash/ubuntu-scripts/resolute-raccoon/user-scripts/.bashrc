@@ -68,10 +68,35 @@ fi
 ## CUSTOM SECTION ##
 ####################
 
-if [[ -f "$HOME/.bash_functions" ]]; then
-    # shellcheck source=/home/jman/.bash_functions
-    source "$HOME/.bash_functions"
+# Keep aliases out of function bodies, including when reloading this file.
+__bash_functions_restore_alias_expansion=false
+if shopt -q expand_aliases; then
+    __bash_functions_restore_alias_expansion=true
+    shopt -u expand_aliases
 fi
+
+# ANSI colors used by the functions
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+GREEN='\033[0;32m'
+RED='\033[0;31m'
+YELLOW='\033[0;33m'
+NC='\033[0m' # No Color
+
+if [[ -d "$HOME/.bash_functions.d" ]]; then
+    for __bash_function_file in "$HOME/.bash_functions.d"/*.sh; do
+        if [[ -f "$__bash_function_file" && -r "$__bash_function_file" ]]; then
+            # shellcheck source=/dev/null
+            source "$__bash_function_file"
+        fi
+    done
+    unset __bash_function_file
+fi
+
+if [[ $__bash_functions_restore_alias_expansion == true ]]; then
+    shopt -s expand_aliases
+fi
+unset __bash_functions_restore_alias_expansion
 
 # Prompt: "(env) path [exit code]" on line 1, "user@host $ " on line 2.
 # __prompt_command draws the env name, so conda's own prefix is kept off.

@@ -11,13 +11,13 @@ alias clean='sudo apt -y autoremove; sudo apt autoclean'
 alias install='sudo apt -y install'
 
 alias nba='nano ~/.bash_aliases; cl'
-alias nbf='nano ~/.bash_functions; cl'
+alias nbf='nano ~/.bash_functions.d/*.sh; cl'
 alias nbrc='nano ~/.bashrc; cl'
 alias npro='nano ~/.profile; cl'
 
 alias g='gnome-text-editor'
 alias gba='g ~/.bash_aliases; cl'
-alias gbf='g ~/.bash_functions; cl'
+alias gbf='g ~/.bash_functions.d/*.sh; cl'
 alias gbrc='g ~/.bashrc; cl'
 alias gpro='g ~/.profile; cl'
 
@@ -30,7 +30,7 @@ alias cde='pushd ~/Desktop; cl'
 alias cdt='pushd ~/tmp; cl'
 
 alias cba='cat ~/.bash_aliases'
-alias cbf='cat ~/.bash_functions'
+alias cbf='cat ~/.bash_functions.d/*.sh'
 alias cbrc='cat ~/.bashrc'
 alias cpro='cat ~/.profile'
 
