@@ -252,7 +252,7 @@ mount_partitions() {
 }
 
 install_packages() {
-    # FIX: grub-customizer removed — it is AUR-only and causes pacstrap to fail
+    # FIX: grub-customizer removed: it is AUR-only and causes pacstrap to fail
     local base_packages=(
         base
         curl
@@ -325,7 +325,7 @@ echo 'en_US.UTF-8 UTF-8' > /etc/locale.gen
 locale-gen
 echo 'LANG=en_US.UTF-8' > /etc/locale.conf
 
-# FIX: Create /etc/vconsole.conf — prevents mkinitcpio consolefont warning
+# FIX: Create /etc/vconsole.conf, which prevents mkinitcpio consolefont warning
 echo "KEYMAP=${KEYMAP}" > /etc/vconsole.conf
 
 # Hostname and hosts

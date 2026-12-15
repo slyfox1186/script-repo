@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-# Color codes — disabled when output is not a terminal
+# Color codes, disabled when output is not a terminal
 if sys.stdout.isatty():
     RED = "\033[0;31m"
     GREEN = "\033[0;32m"
@@ -281,7 +281,7 @@ def main():
             else:
                 formatted_start_time = get_first_keyframe_time(input_file)
 
-            # Calculate end keyframe — snap to keyframe at or after the
+            # Calculate end keyframe: snap to keyframe at or after the
             # requested end point so stream copy produces clean frames.
             if trim_end > 0:
                 end_target = total_duration - trim_end

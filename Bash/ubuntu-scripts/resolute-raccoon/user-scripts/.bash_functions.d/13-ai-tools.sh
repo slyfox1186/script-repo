@@ -1558,13 +1558,13 @@ testapi() (
             printf '\n' >&2
         fi
         if [[ -z $token ]]; then
-            _ta_error "$title — \$$envname is missing or empty."
+            _ta_error "$title: \$$envname is missing or empty."
             if [[ $kind == credits ]]; then printf 'Account credits require a management API key. Use --env NAME to select another variable.\n' >&2; fi
             return 4
         fi
         # Bearer-token character set also prevents injection into curl's config.
         if [[ ! $token =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
-            _ta_error "$title — \$$envname contains unsupported characters or whitespace."; return 4
+            _ta_error "$title: \$$envname contains unsupported characters or whitespace."; return 4
         fi
         if [[ -n ${USER_AGENT-} ]]; then ua=(--user-agent "$USER_AGENT"); fi
         # Send the header via stdin, never through curl's argument list.
@@ -1577,7 +1577,7 @@ testapi() (
         curl_rc=$?
         if (( curl_rc != 0 )); then
             _ta_error \
-                "$title — network/transport failure (curl exit $curl_rc)."
+                "$title: network/transport failure (curl exit $curl_rc)."
             return 5
         fi
         http=${response##*$'\n'}; body=${response%$'\n'*}
@@ -1590,7 +1590,7 @@ testapi() (
                 5??) msg='Provider server error';;
                 *) msg='Unexpected HTTP status';;
             esac
-            _ta_msg "$red" "FAIL  $title — HTTP $http ($msg)"
+            _ta_msg "$red" "FAIL  $title: HTTP $http ($msg)"
             if [[ $kind == credits && ( $http == 401 || $http == 403 ) ]]; then
                 _ta_msg "$yellow" \
                     'Hint: the credits endpoint requires a management key.'
@@ -1608,10 +1608,10 @@ testapi() (
             return 6
         fi
         if ! jq -e "$expected" >/dev/null 2>&1 <<< "$body"; then
-            _ta_error "$title — HTTP $http but unexpected response schema."
+            _ta_error "$title: HTTP $http but unexpected response schema."
             return 6
         fi
-        _ta_msg "$green" "PASS  $title — HTTP $http (\$$envname)"
+        _ta_msg "$green" "PASS  $title: HTTP $http (\$$envname)"
         case "$mode" in
             json) jq "${jq_color[@]}" . <<< "$body" || return 6;;
             summary) jq "${jq_color[@]}" "$filter" <<< "$body" || return 6;;
@@ -1639,7 +1639,7 @@ testapi() (
             _ta_check credits || failures=$((failures + 1))
         else
             _ta_msg "$yellow" \
-                'SKIP  OpenRouter account credits — management key not set.'
+                'SKIP  OpenRouter account credits: management key not set.'
         fi
         if (( failures )); then _ta_msg "$red" \
             "Completed with $failures failed check(s)."; return 1; fi

@@ -32,7 +32,7 @@ from enum import Enum
 # Configuration & Constants
 # ────────────────────────────────────────────────────────────────
 
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 DEFAULT_TOP_N = 20
 MAX_WORKERS = min(os.cpu_count() or 4, 64)
 CHUNK_SIZE = 256
@@ -369,7 +369,7 @@ class ScanEngine:
 
         folder_entry = FolderEntry(path=root, depth=depth)
 
-        # Process subdirectories — only parallelize at shallow depths to avoid thread explosion
+        # Process subdirectories, but only parallelize at shallow depths to avoid thread explosion
         if self.args.recursive and dirs:
             should_parallelize = (
                 not self.args.no_parallel

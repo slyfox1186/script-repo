@@ -17,7 +17,7 @@ if ! type -P conda &>/dev/null; then
     [[ -f conda-install.sh ]] && bash conda-install.sh
 fi
 
-# Set CUDA environment variables — use system CUDA, not conda's
+# Set CUDA environment variables: use system CUDA, not conda's
 CC=$(which gcc)
 CXX=$(which g++)
 CUDA_HOME=/opt/cuda

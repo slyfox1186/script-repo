@@ -69,11 +69,11 @@ ROUND_ADVICE = """WRITING A ROUND (what the reviewers can do depends on what the
   Before sending, read the brief and attachments as a reviewer who cannot
   open the repository; supply or cut whatever they would have to guess.
 """
-SHIP = "Final line: SHIP — reason or HOLD — reason. Hold for material blockers or essential evidence gaps."
+SHIP = "Final line: SHIP or HOLD, then the reason. Hold for material blockers or essential evidence gaps."
 KINDS = {
     "review": "Report material findings by severity, with file/symbol, evidence, impact and necessary correction. Separate optional suggestions. No findings is valid. " + SHIP,
     "confirm": "For each requirement: MET, NOT MET or UNVERIFIED, with evidence. Flag material regressions. " + SHIP,
-    "design": "Assess material risks, tradeoffs, simpler viable alternatives and essential validation. Final line: APPROVE, CHANGE or REJECT — reason. Approve if no material issue remains.",
+    "design": "Assess material risks, tradeoffs, simpler viable alternatives and essential validation. Final line: APPROVE, CHANGE or REJECT, then the reason. Approve if no material issue remains.",
     "debug": "Rank plausible causes by evidence and identify the cheapest discriminating check. Final line: most likely cause or UNDETERMINED.",
     "question": "",
 }
@@ -392,7 +392,7 @@ def out_dir_of(args: argparse.Namespace) -> Path:
 
 def round_name(name: str | None) -> str:
     if not name or not ROUND_NAME.fullmatch(name):
-        fail("use -n NAME (1–81 characters: starts alphanumeric; letters, digits, dots, dashes, underscores)")
+        fail("use -n NAME (1 to 81 characters: starts alphanumeric; letters, digits, dots, dashes, underscores)")
     return name
 
 
