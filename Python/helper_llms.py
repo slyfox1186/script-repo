@@ -222,7 +222,7 @@ def selected_model(args: argparse.Namespace, *, check: bool = False) -> str | No
     # 'deepseek' was an alias for the OpenRouter transport when an explicit ID was supplied.
     if legacy == "openrouter" or (legacy == "deepseek" and args.model):
         legacy = None
-    if legacy in {"claude", "codex", "kimi", "glm", "deepseek"}:
+    if legacy in {"claude", "codex", "glm", "deepseek"}:
         fail(f"-m {legacy} previously selected a different reviewer or transport; "
              "use --model AUTHOR/MODEL or --model ALIAS to authorize an OpenRouter consultation")
     if legacy and args.model and legacy != args.model:
