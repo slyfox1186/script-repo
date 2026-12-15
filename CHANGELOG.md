@@ -2,6 +2,15 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-14 Scripts that needed a User-Agent now use `user-agent-lookup.sh`
+
+- `build-openssl.sh` 2.0 and `build-python3.sh` 3.17 stopped with "Set USER_AGENT in ~/.bashrc" for anyone without it. They now use `$USER_AGENT`, else a value exported by `~/.bashrc` (read between markers, so text `.bashrc` prints is never taken for it), else the lookup. An invalid `USER_AGENT` stops them with an explanation, and a lookup that prints nothing has its own message. This commit also publishes both rewrites.
+- `image_downloader.py`, `networking/web_scraper.py` and `update_yay_packages.py` sent stale hardcoded browser strings; with `install_llama_cpp.py` they share one `browser_user_agent()` that uses `$USER_AGENT` or the lookup and raises an error saying what went wrong and what to do. `web_scraper.py --user-agent` is validated.
+- `image_downloader.py` reported "No images found" when the page could not be fetched; it now says so and exits 1. Image downloads go to a `.part` file renamed when complete, connection drops and disk errors are reported instead of crashing, and a partial result exits 1.
+- `build-menu.sh` checks for curl first, sends the User-Agent to curl and git, and downloads each script to a file so a failed download is reported instead of running an empty script. `user-scripts-menu.sh` validates the User-Agent. Both say so and continue with curl's own when the lookup fails, since GitHub does not require one.
+- `user-scripts-menu.sh` follows the dependencies of the merged function library (archives need files; system, packages and development need processes; networking needs packages; utilities need networking and media) through every chain, and warns when a needed category is not offered on the system.
+- Not changed: `build-curl.sh` and `conda_env_updater.py` already follow `$USER_AGENT` and work without it; `domain_lookup.py` and `install_clang.py` identify themselves to APIs on purpose. 67 scripts still send no User-Agent at all.
+
 ## 2026-12-14 `user-agent-lookup.sh` no longer passes off an old answer as current
 
 - When neither Google release service answered, it printed the last cached Chrome version, however old, and exited 0, with only a warning on stderr that most callers discard; `--force` did the same. It now prints nothing and exits 1 unless it confirmed the version within the last 6 hours.

@@ -2,10 +2,15 @@
 
 import argparse
 import csv
+import functools
 import json
 import logging
 import multiprocessing
+import os
 import requests
+import shutil
+import subprocess
+import sys
 import time
 import warnings
 import re
@@ -22,8 +27,69 @@ warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
 logging.basicConfig(level=logging.INFO, format='%(levelname)s - %(name)s - %(message)s')
 logger = logging.getLogger(__name__)
 
-DEFAULT_USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64; rv:150.0) Gecko/20100101 Firefox/150.0'
 DEFAULT_POOL_SIZE = 100
+
+# The current Chrome User-Agent comes from this repository's lookup script.
+UA_LOOKUP_URL = (
+    "https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/"
+    "user-agent-lookup.sh"
+)
+# Printable ASCII on one line: anything else could break or inject an HTTP header.
+USER_AGENT_RE = re.compile(r"[\x20-\x7e]{8,512}")
+
+
+@functools.cache
+def browser_user_agent() -> str:
+    """
+    Return $USER_AGENT when it is set, otherwise the current Chrome User-Agent
+    from user-agent-lookup.sh. Raise RuntimeError saying what went wrong and
+    what to do when neither is available.
+    """
+    agent = os.environ.get("USER_AGENT", "").strip()
+    if agent:
+        if not USER_AGENT_RE.fullmatch(agent):
+            raise RuntimeError(
+                "USER_AGENT is set but is not a single line of printable text. "
+                "Set it to a browser User-Agent string, or unset it to look one up."
+            )
+        return agent
+    missing = [tool for tool in ("bash", "curl") if shutil.which(tool) is None]
+    if missing:
+        raise RuntimeError(
+            f"Cannot look up a browser User-Agent because {' and '.join(missing)} is not installed. "
+            "Install it, or set USER_AGENT to a browser User-Agent string, then run this again."
+        )
+    pipeline = 'set -o pipefail; curl -qfsS --connect-timeout 5 --max-time 20 -- "$1" | bash'
+    try:
+        result = subprocess.run(
+            ["bash", "-c", pipeline, "user-agent-lookup", UA_LOOKUP_URL],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(
+            "Looking up a browser User-Agent took longer than 60 seconds. "
+            "Check the internet connection, then run this again."
+        ) from None
+    lines = result.stdout.strip().splitlines()
+    if result.returncode == 0:
+        if lines and USER_AGENT_RE.fullmatch(lines[-1]):
+            return lines[-1]
+        raise RuntimeError(
+            "The User-Agent lookup finished but printed no valid User-Agent, so its download "
+            "may have been cut short. Run this again, or set USER_AGENT to a browser User-Agent string."
+        )
+    reason = result.stderr.strip() or f"the lookup exited with status {result.returncode}"
+    if reason.startswith("curl:"):
+        raise RuntimeError(
+            f"Could not download user-agent-lookup.sh from GitHub ({re.sub(r'^curl: (\(\d+\) )?', '', reason)}). "
+            "Check the internet connection, then run this again, "
+            "or set USER_AGENT to a browser User-Agent string."
+        )
+    raise RuntimeError(f"{reason}\nOr set USER_AGENT to a browser User-Agent string.")
+
 
 def create_session(user_agent, pool_size):
     session = requests.Session()
@@ -143,7 +209,7 @@ Examples:
     parser.add_argument('-w', '--max-workers', type=int, default=default_max_workers, 
                         help=f'Maximum number of worker threads (default: {default_max_workers})')
     parser.add_argument('-v', '--verbose', action='store_true', help='Increase output verbosity')
-    parser.add_argument('--user-agent', default=DEFAULT_USER_AGENT, help='Custom User-Agent string')
+    parser.add_argument('--user-agent', help='User-Agent string (default: $USER_AGENT, else the current Chrome one)')
     parser.add_argument('--pool-size', type=int, default=DEFAULT_POOL_SIZE, help='Connection pool size')
     parser.add_argument('-m', '--minimize', action='store_true', help='Minimize output file size')
     
@@ -158,6 +224,16 @@ Examples:
         urls = args.urls
     else:
         parser.error("Either provide URLs as arguments or use the --input-file option.")
+
+    if args.user_agent and not USER_AGENT_RE.fullmatch(args.user_agent):
+        parser.error("--user-agent must be one line of 8 to 512 printable ASCII characters. "
+                     "Omit it to use USER_AGENT or look one up.")
+    if not args.user_agent:
+        try:
+            args.user_agent = browser_user_agent()
+        except RuntimeError as exc:
+            print(f"{exc}\nOr pass one with --user-agent.", file=sys.stderr)
+            sys.exit(1)
 
     start_time = time.time()
     results = scrape_websites(urls, args.max_workers, args.user_agent, args.pool_size)

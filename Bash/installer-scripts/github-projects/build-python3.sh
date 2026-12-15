@@ -1,12 +1,31 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+chrome_user_agent() {
+    local source_path lookup_path script_text
+    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user-agent-lookup.sh"
+    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
+        bash "$lookup_path"
+    else
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh') || return 1
+        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        bash -c "$script_text" user-agent-lookup.sh
+    fi
+}
+
+# One line of 8 to 512 printable ASCII characters; anything else could break
+# or inject an HTTP header.
+valid_user_agent() {
+    [[ $1 =~ ^[[:print:]]{8,512}$ && $1 != *[![:ascii:]]* ]]
+}
+
 ## Github Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-python3.sh
 ## Purpose: Build native CPython releases on Debian, Ubuntu, Mint, Arch, CachyOS, Fedora and RHEL.
 ## Updated: 12.13.2026
-## Script version: 3.16
+## Script version: 3.17
 
-script_ver=3.16
+script_ver=3.17
 version_re='^3\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)$'
 cleanup=no
 set_default=no
@@ -80,7 +99,8 @@ usage() {
 
   ${heading}Installation${reset}
     Run as a regular user. The script calls sudo as needed.
-    Downloads use USER_AGENT from the environment or ~/.bashrc.
+    Downloads use USER_AGENT from the environment or ~/.bashrc, else the
+    current Chrome User-Agent from Bash/misc/user-agent-lookup.sh.
     Each release has its own directory. /usr/bin stays intact.
     Python files          /usr/local/programs/python3-VERSION
     Command links         /usr/local/bin
@@ -147,12 +167,9 @@ parse_arguments() {
 }
 
 prepare_download() {
-    if [[ -z ${USER_AGENT:-} ]]; then
-        USER_AGENT=$(bash -ic 'printf "%s" "${USER_AGENT:-}"')
-    fi
-    [[ -n $USER_AGENT ]] || fail "Set USER_AGENT in ~/.bashrc."
+    local bashrc_output from_bashrc
+    local -a missing=()
     if [[ $list_only == no ]]; then
-        local -a missing=()
         if ! command -v curl >/dev/null; then missing+=(curl ca-certificates); fi
         if ! command -v tar >/dev/null; then missing+=(tar); fi
         if ! command -v awk >/dev/null; then missing+=(gawk); fi
@@ -163,6 +180,30 @@ prepare_download() {
         require_commands tar xz awk
     fi
     require_commands curl sed sort
+    # A browser User-Agent: the user's own USER_AGENT, else the current Chrome one.
+    # The markers separate the value from anything ~/.bashrc itself prints.
+    if [[ -n ${USER_AGENT:-} ]]; then
+        valid_user_agent "$USER_AGENT" ||
+            fail "USER_AGENT is set but is not one line of 8 to 512 printable ASCII characters. Set it to a browser User-Agent string, or unset it to look one up, then run this again."
+    else
+        bashrc_output=$(timeout 15 bash -ic 'printf "\n__USER_AGENT__=%s\n__USER_AGENT_END__\n" "${USER_AGENT:-}"' </dev/null 2>/dev/null) || bashrc_output=""
+        USER_AGENT=""
+        if [[ $bashrc_output == *__USER_AGENT__=*$'\n'__USER_AGENT_END__* ]]; then
+            from_bashrc=${bashrc_output##*__USER_AGENT__=}
+            from_bashrc=${from_bashrc%%$'\n'__USER_AGENT_END__*}
+            if valid_user_agent "$from_bashrc"; then
+                USER_AGENT=$from_bashrc
+            elif [[ -n $from_bashrc ]]; then
+                printf '%s\n' >&2 "Ignoring USER_AGENT from ~/.bashrc: it is not one line of 8 to 512 printable ASCII characters. Looking one up instead."
+            fi
+        fi
+    fi
+    if [[ -z $USER_AGENT ]]; then
+        USER_AGENT=$(chrome_user_agent) ||
+            fail "Could not get a browser User-Agent for the downloads; the reason is above. For a network error, check the internet connection. Then run this again, or export USER_AGENT with a browser User-Agent string."
+        valid_user_agent "$USER_AGENT" ||
+            fail "The User-Agent lookup finished but printed no valid User-Agent, so the download may have been cut short. Run this again, or export USER_AGENT with a browser User-Agent string."
+    fi
 }
 
 fetch() {
@@ -377,32 +418,72 @@ compiler_supports() {
         "$workspace/cc-probe"
 }
 
-# CPython links static archives, so a direct compiler/linker probe alone is insufficient.
-probe_lto() {
-    local flag archive ar ranlib
-    local -a linker=()
-    flag=-flto
-    archive="$workspace/cc-probe.a"
-    if [[ $compiler == clang ]]; then
-        have_tools llvm-ar llvm-ranlib ld.lld || return 1
-        ar=llvm-ar ranlib=llvm-ranlib
-        if [[ $lto == thin ]]; then flag=-flto=thin; fi
-        linker=(-fuse-ld=lld)
-    elif have_tools gcc-ar gcc-ranlib; then
-        ar=gcc-ar ranlib=gcc-ranlib
-    else
-        ar=ar ranlib=ranlib
+# CPython profiles a static library and then recompiles it with the collected data.
+probe_toolchain() {
+    local ar ranlib pass dir mode
+    local -a compile=() link=() instrument=() profile=() passes=()
+    dir="$workspace/probe-$lto"
+    mkdir -p "$dir" || return 1
+    read -ra compile <<<"$CFLAGS $CPPFLAGS $CFLAGS_NODIST"
+    read -ra link <<<"$LDFLAGS"
+    compile+=(-std=c11 -Werror)
+    ar=ar ranlib=ranlib
+    if [[ $lto != no ]]; then
+        if [[ $compiler == clang ]]; then
+            have_tools llvm-ar llvm-ranlib ld.lld || return 1
+            ar=llvm-ar ranlib=llvm-ranlib
+            mode=$lto
+            if [[ $mode == yes ]]; then
+                if (( ${minor#3.} >= 12 )); then mode=thin; else mode=full; fi
+            fi
+            compile+=("-flto=$mode")
+            link+=("-flto=$mode" -fuse-ld=lld)
+        else
+            if have_tools gcc-ar gcc-ranlib; then ar=gcc-ar ranlib=gcc-ranlib; fi
+            compile+=(-flto -fuse-linker-plugin -ffat-lto-objects)
+            link+=(-flto -fuse-linker-plugin)
+        fi
     fi
-    "$CC" -Werror "$flag" -x c -c - -o "$workspace/cc-probe.o" \
-        <<<'int probe(void) { return 0; }' || return 1
-    "$ar" rc "$archive" "$workspace/cc-probe.o" || return 1
-    "$ranlib" "$archive" || return 1
-    "$CC" -Werror "$flag" "${linker[@]}" -x c - -x none "$archive" -o "$workspace/cc-probe" \
-        <<<'int probe(void); int main(void) { return probe(); }' || return 1
-    "$workspace/cc-probe" || return 1
-    AR=$ar RANLIB=$ranlib
-    export AR RANLIB
-    if [[ $compiler == clang ]]; then LDFLAGS+=" -fuse-ld=lld"; fi
+    passes=(build)
+    if [[ $pgo == yes ]]; then
+        passes=(generate use)
+        if [[ $compiler == clang ]]; then
+            instrument=(-fprofile-instr-generate)
+            profile=("-fprofile-instr-use=$dir/code.profdata")
+        else
+            instrument=(-fprofile-generate)
+            profile=(-fprofile-use -fprofile-correction)
+        fi
+    fi
+    # A fused multiply-subtract can change the imaginary part of z / z.
+    cat >"$dir/probe.c" <<'C'
+#include <stdio.h>
+static volatile double a = 3.0, b = 1.0;
+int probe(void) {
+    double x = a, y = b, q = y / x;
+    return (y - x * q) / (x + y * q) != 0.0;
+}
+C
+    for pass in "${passes[@]}"; do
+        if [[ $pass == use ]]; then
+            compile+=("${profile[@]}")
+            instrument=()
+        fi
+        "$CC" "${compile[@]}" "${instrument[@]}" -c "$dir/probe.c" -o "$dir/probe.o" || return 1
+        "$ar" rc "$dir/probe.a" "$dir/probe.o" || return 1
+        "$ranlib" "$dir/probe.a" || return 1
+        "$CC" "${link[@]}" "${instrument[@]}" -x c - -x none "$dir/probe.a" -o "$dir/run" \
+            <<<'int probe(void); int main(void) { return probe(); }' || return 1
+        LLVM_PROFILE_FILE="$dir/code.profraw" "$dir/run" || return 1
+        if [[ $pass == generate && $compiler == clang ]]; then
+            llvm-profdata merge -o "$dir/code.profdata" "$dir/code.profraw" || return 1
+        fi
+    done
+    if [[ $lto != no ]]; then
+        AR=$ar RANLIB=$ranlib
+        export AR RANLIB
+        if [[ $compiler == clang ]]; then LDFLAGS+=" -fuse-ld=lld"; fi
+    fi
 }
 
 select_optimizations() {
@@ -422,6 +503,10 @@ select_optimizations() {
             break
         fi
     done
+    CFLAGS_NODIST+=" -ffp-contract=off"
+    for flag in -fstack-clash-protection -fno-plt; do
+        if compiler_supports "$flag"; then CFLAGS_NODIST+=" $flag"; fi
+    done
     CFLAGS="-O3 -pipe -fstack-protector-strong -Wformat -Werror=format-security"
     CPPFLAGS="-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2"
     if compiler_supports -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3; then
@@ -436,15 +521,15 @@ select_optimizations() {
             lto=thin
         fi
     fi
-    if [[ $lto != no ]]; then
-        if ! probe_lto; then
-            [[ $requested == auto ]] || fail "$CC cannot link the requested LTO mode ($lto)."
-            printf 'LTO unavailable for %s. Continuing with PGO.\n' "$CC" >&2
-            lto=no
-        fi
+    if ! probe_toolchain; then
+        [[ $requested == auto && $lto != no ]] || fail "$CC failed the build probe (PGO $pgo, LTO $lto)."
+        printf 'Retrying the %s build probe without LTO.\n' "$CC" >&2
+        lto=no
+        probe_toolchain || fail "$CC failed the build probe without LTO."
     fi
     export CC CFLAGS CFLAGS_NODIST CPPFLAGS LDFLAGS
-    printf 'CPU %s (%s) | %s | PGO %s | LTO %s\n' "$arch" "${CFLAGS_NODIST:-compiler default}" "$CC" "$pgo" "$lto"
+    printf 'CPU %s | %s | PGO %s | LTO %s\n' "$arch" "$CC" "$pgo" "$lto"
+    printf 'CPython flags: %s\n' "$CFLAGS_NODIST"
 }
 
 build_python() {

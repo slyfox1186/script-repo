@@ -75,14 +75,14 @@ cd ffmpeg-build-script || exit 1
 python3 build-ffmpeg.py --build --enable-gpl-and-non-free --latest
 ```
 
-### Install [OpenSSL](https://www.openssl.org/source/) Latest Version
-Supports building different OpenSSL versions with various configuration options.
-- **Supported OS:** Debian 11/12, Ubuntu 20.04/22.04/23.04, and possibly other Debian-based distros.
+### Install [OpenSSL](https://openssl-library.org/source/) Latest Version
+Builds any OpenSSL release from 3.0.0 onward, tuned for the PC it runs on.
+- **Supported OS:** Debian, Ubuntu, Linux Mint, Fedora, RHEL and its rebuilds, Arch Linux, CachyOS and openSUSE.
 ```bash
 curl -LSso build-openssl.sh https://ossl.optimizethis.net
 bash build-openssl.sh
-or to set the version
-bash build-openssl.sh -v 18.0.6
+# or to set the version
+bash build-openssl.sh -v 3.5.10
 ```
 
 ### Install Essential Build Tools: [CMake](https://gitlab.kitware.com/cmake/cmake), [Ninja](https://github.com/ninja-build/ninja), [Meson](https://github.com/mesonbuild/meson), and [Golang](https://go.dev/dl/)
@@ -101,7 +101,7 @@ bash <(curl -fsSL https://aria2.optimizethis.net)
 ```
 
 ### Add Ready-Made Bash Functions
-Pick from 13 categories of over 200 Bash functions, such as archives, file search, disk usage, networking and FFmpeg shortcuts. It adds only the categories you choose, backs up your files first and leaves the rest of your setup alone. Afterwards, `funcs WORD` finds a function by name or purpose, and `--remove` undoes the install.
+Pick from 13 categories of about 180 Bash functions, such as archives, file search, disk usage, networking and FFmpeg shortcuts. It adds only the categories you choose, backs up your files first and leaves the rest of your setup alone. Afterwards, `funcs WORD` finds a function by name or purpose, and `--remove` undoes the install.
 - **Supported OS:** Debian, Ubuntu and Arch Linux. Other systems get every category except package management.
 ```bash
 bash <(curl -fsSL https://user-scripts.optimizethis.net)

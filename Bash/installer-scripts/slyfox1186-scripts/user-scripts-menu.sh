@@ -1,4 +1,23 @@
 #!/usr/bin/env bash
+
+chrome_user_agent() {
+    local source_path lookup_path script_text
+    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
+    lookup_path="${source_path%/Bash/*}/Bash/misc/user-agent-lookup.sh"
+    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
+        bash "$lookup_path"
+    else
+        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh') || return 1
+        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
+        bash -c "$script_text" user-agent-lookup.sh
+    fi
+}
+
+# One line of 8 to 512 printable ASCII characters; anything else could break
+# or inject an HTTP header.
+valid_user_agent() {
+    [[ $1 =~ ^[[:print:]]{8,512}$ && $1 != *[![:ascii:]]* ]]
+}
 # Purpose: pick categories of ready-made Bash functions and add them to your shell
 # GitHub:  https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/slyfox1186-scripts/user-scripts-menu.sh
 # Script version: 2.0
@@ -14,6 +33,7 @@ bashrc="$HOME/.bashrc"
 begin_mark="# >>> script-repo bash functions >>>"
 end_mark="# <<< script-repo bash functions <<<"
 work_dir=""
+curl_ua=()
 
 # 13-ai-tools.sh is left out: it drives the author's own AI command-line tools.
 categories=(
@@ -31,9 +51,9 @@ categories=(
     "12|12-multimedia.sh|Media: FFmpeg shortcuts, media info, images"
     "14|14-utilities.sh|Shell helpers: browse your functions, reload settings"
 )
-# Functions in these categories call helpers defined in another one.
+# Functions in these categories call functions defined in the listed ones.
 declare -A needs=()
-needs=([05]="07" [11]="07" [08]="14")
+needs=([04]="02" [05]="07" [06]="07" [08]="07 14" [11]="05 07" [14]="11 12")
 search_files=(function-search.sh function_summaries.txt)
 
 # Color only on a terminal, and honor NO_COLOR (https://no-color.org).
@@ -120,7 +140,8 @@ fetch_library() {
         if [[ -n "$source_dir" ]]; then
             cp -- "$source_dir/$library/$file" "$work_dir/$file" || fail "Not found: $source_dir/$library/$file"
         else
-            curl -fsSL --retry 2 -o "$work_dir/$file" "$raw_base/$library/$file" || fail "Download failed: $file"
+            curl -fsSL --retry 2 "${curl_ua[@]}" -o "$work_dir/$file" "$raw_base/$library/$file" ||
+                fail "Could not download $file from GitHub (curl's reason is above). Check the internet connection, then run this again."
         fi
     done
 }
@@ -174,7 +195,7 @@ remove_install() {
 }
 
 main() {
-    local selection list_only remove source_dir library packages_fit entry number file label stamp count dep
+    local selection list_only remove source_dir library packages_fit entry number file label stamp count dep user_agent changed
     local -a chosen=() wanted=() installed=() valid=()
     local -A known=() picked=()
     selection=""
@@ -225,7 +246,18 @@ main() {
     if [[ -n "$source_dir" ]]; then
         source_dir="$(realpath -- "$source_dir")"
     else
-        command -v curl >/dev/null || fail "curl not found. Install curl first."
+        command -v curl >/dev/null || fail "curl is not installed. Install it with your package manager, then run this again."
+        # GitHub serves these files without a browser User-Agent, so a failed
+        # lookup is shown and the download continues with curl's own.
+        if [[ -n ${USER_AGENT:-} ]]; then
+            valid_user_agent "$USER_AGENT" ||
+                fail "USER_AGENT is set but is not one line of 8 to 512 printable ASCII characters. Set it to a browser User-Agent string, or unset it to look one up, then run this again."
+            curl_ua=(-A "$USER_AGENT")
+        elif user_agent=$(chrome_user_agent) && valid_user_agent "$user_agent"; then
+            curl_ua=(-A "$user_agent")
+        else
+            warn "No browser User-Agent is available (see above), so downloads use curl's own, which GitHub accepts."
+        fi
     fi
 
     work_dir="$(mktemp -d -- "${TMPDIR:-/tmp}/bash-functions.XXXXXXXX")"
@@ -259,11 +291,25 @@ main() {
         printf -v number '%02d' "$((10#$number))"
         [[ -n "${known[$number]:-}" ]] || fail "No category $number. See the list above."
         picked["$number"]=1
-        dep="${needs[$number]:-}"
-        if [[ -n "$dep" && -z "${picked[$dep]:-}" ]]; then
-            picked["$dep"]=1
-            log "Category $number needs $dep, so $dep is included."
-        fi
+    done
+    # Follow dependencies until nothing new is added, since they chain.
+    changed=true
+    while [[ $changed == true ]]; do
+        changed=false
+        for number in "${!picked[@]}"; do
+            for dep in ${needs[$number]:-}; do
+                [[ -z "${picked[$dep]:-}" ]] || continue
+                if [[ -z "${known[$dep]:-}" ]]; then
+                    warn "Category $number uses category $dep, which this system does not offer; a few of its functions will not work."
+                    # Marked so the warning is not repeated; only offered categories are installed.
+                    picked["$dep"]=unavailable
+                    continue
+                fi
+                picked["$dep"]=1
+                changed=true
+                log "Category $number needs $dep, so $dep is included."
+            done
+        done
     done
 
     stamp="$(date +%Y%m%d-%H%M%S)"
