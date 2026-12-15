@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare, run and archive one coding consultation through openrouter-cli on Linux."""
+"""Prepare, run and archive one coding consultation with a peer CLI or DeepSeek on Linux."""
 from __future__ import annotations
 
 import argparse
@@ -26,7 +26,10 @@ from pathlib import Path
 from typing import NamedTuple, Never
 
 CLI = "openrouter-cli"
-CALLERS = ("claude", "codex")
+PEERS = {"claude": "codex", "codex": "claude"}
+CALLERS = tuple(PEERS)
+DEEPSEEK = "deepseek/deepseek-v4.1-flash-1214"
+CANONICAL = "deepseek/deepseek-v4.1-flash-20261214"
 REVIEWER_ENV = "HELPER_LLMS_REVIEWER"
 DEFAULT_TIMEOUT_SECONDS = 2400
 MAX_FILE_KB = 400
@@ -88,6 +91,8 @@ def ansi(text: str, code: str) -> str:
 class HelpParser(argparse.ArgumentParser):
     """Color the formatted help, preserving argparse's wrapping and plain text."""
 
+    help_color = "auto"
+
     def print_help(self, file=None) -> None:
         stream = sys.stdout if file is None else file
         help_text = self.format_help()
@@ -123,44 +128,38 @@ def positive_integer(value: str) -> int:
 
 def review_help() -> tuple[str, str]:
     return (
-        """Ask one model through openrouter-cli. Claude Code and Codex are callers.
-Select an exact model ID or saved CLI alias with --model. No built-in model list,
-automatic panel, retry, or model fallback. Use OPENROUTER_HELPERS.md to decide
-whether a second opinion is useful and which current model fits the question.
+        f"""Codex asks Claude Code. Claude Code asks Codex. Select DeepSeek explicitly
+with --model deepseek to use openrouter-cli ({DEEPSEEK}).
+One reviewer runs per round. No automatic retries or fallback.
 
-  helper_llms.py check --model AUTHOR/MODEL
-  helper_llms.py ask --caller codex --task audio-72 -n audio-72-r1 \\
-    --model AUTHOR/MODEL -k debug -q @brief.md -f src/voice.py --dry-run
+  helper_llms.py check --caller codex
+  helper_llms.py ask --caller claude -n review-1 -q @brief.md -f src/app.py --dry-run
+  helper_llms.py ask --model deepseek -n audio-72-r1 -k debug -q @brief.md --dry-run
   helper_llms.py wait --caller codex -n audio-72-r1
   helper_llms.py show --caller codex -n audio-72-r1 --full
 
-Drop --dry-run to dispatch one authorized question. check uses read-only CLI
-queries for funds and, if a model is supplied, provider availability and prices.
-It is safe to use 'openrouter-cli list' or 'openrouter-cli find NAME' for discovery.""",
-        """Paid calls use this CLI's configured authentication, one-shot stdin and UTF-8
-attachments. No session history is resent. For a follow-up, use a fresh round
+Drop --dry-run to dispatch. Use check to verify subscription login or
+check --model deepseek to inspect funds and eligible providers.""",
+        """Peer reviews use subscription authentication and receive the supplied files
+on stdin with tools disabled. For a follow-up, use a fresh round
 name, the same --task and attach relevant prior material with -P. Each dispatch
 counts once, including partial answers and timeouts. Use --task across both
 callers to share the attempt limit. The default is two attempts per task.
 
-Routing defaults to the original FP8 + ZDR policy. Use --quantization any when
-other precisions are authorized. The precision check uses current catalog rows
-and provider tags; the CLI cannot lock precision or prices on the paid request.
---provider passes documented provider tags; a provider prefix may match variants.
-The default output limit is 2,048 tokens for questions or 4,096 for other kinds,
-clamped to a lower configured CLI budget when it is published. Set a different
-limit explicitly when reasoning and the expected answer need more room.
+DeepSeek uses high effort, FP8 and zero data retention. Use --quantization any
+to allow other precisions. Provider prefixes may match multiple endpoints.
+The minimum output budget is 250,000 tokens including reasoning.
 
 --quote-max-rates INPUT,OUTPUT filters advertised USD rates per million tokens
 (e.g. 0.15,0.60), without setting a price ceiling on the inference request.
 A token limit, a price quote, and the $0.50 available-funds check are not dollar
-caps. openrouter-cli v0.1.20 exposes no request-dollar or token-price ceiling.
+caps. This helper exposes no request-dollar or token-price ceiling.
 If authorization requires a hard dollar cap, use check or --dry-run only unless
 an independent control enforces the remaining allowance. No automatic top-ups.
 
-Saved round: NAME_brief.txt, NAME_openrouter.md, NAME_openrouter.log and
+Saved round: NAME_brief.txt, NAME_REVIEWER.md, NAME_REVIEWER.log and
 NAME_status.json. Use the same --caller or --out-dir to read it. Historical
-multi-reviewer rounds remain readable. --caller only selects the output folder.
+multi-reviewer rounds remain readable.
 Codes: 0 success; 2 usage/configuration; 3 failed/skipped/partial; 4 wait timeout.""",
     )
 
@@ -168,7 +167,7 @@ Codes: 0 success; 2 usage/configuration; 3 failed/skipped/partial; 4 wait timeou
 def model_id(value: str) -> str:
     value = value.strip()
     if not value or value.startswith("-") or not value.isprintable():
-        raise argparse.ArgumentTypeError("expected a model ID or a saved model name")
+        raise argparse.ArgumentTypeError("expected a reviewer name or the approved DeepSeek ID")
     return value
 
 
@@ -181,11 +180,11 @@ def quote_rates(value: str) -> tuple[str, str]:
 
 
 def add_reviewer_options(parser: HelpParser, *, ask: bool) -> None:
-    group = parser.add_argument_group("OPENROUTER")
+    group = parser.add_argument_group("REVIEWER")
     group.add_argument("--model", "--openrouter-model", type=model_id, dest="model",
-                       help="exact OpenRouter ID or saved alias (or HELPER_LLMS_MODEL)")
+                       help="opposite CLI or deepseek for OpenRouter")
     group.add_argument("-m", "--models", dest="legacy_selector", metavar="MODEL",
-                       help="single model selector; older '-m openrouter --openrouter-model ID' also works")
+                       help="single reviewer, same as --model")
     group.add_argument("-p", "--provider", action="append", default=[], metavar="TAG",
                        help="limit routing to a CLI provider tag; repeat to allow several")
     group.add_argument("--quantization", choices=PRECISIONS, default=None,
@@ -207,28 +206,28 @@ def add_reviewer_options(parser: HelpParser, *, ask: bool) -> None:
         group.add_argument("--after", help=argparse.SUPPRESS)
 
 
-def selected_model(args: argparse.Namespace, *, check: bool = False) -> str | None:
-    legacy = args.legacy_selector
-    if legacy and "," in legacy:
-        fail("select one model per round with --model; use distinct round names and the same --task to compare")
-    # 'deepseek' was an alias for the OpenRouter transport when an explicit ID was supplied.
-    if legacy == "openrouter" or (legacy == "deepseek" and args.model):
-        legacy = None
-    if legacy in {"claude", "codex", "deepseek"}:
-        fail(f"-m {legacy} previously selected a different reviewer or transport; "
-             "use --model AUTHOR/MODEL or --model ALIAS to authorize an OpenRouter consultation")
-    if legacy and args.model and legacy != args.model:
-        fail("conflicting model selectors; supply a single --model")
-    selected = args.model or legacy or os.environ.get("HELPER_LLMS_MODEL")
-    if selected is not None:
-        try:
-            selected = model_id(selected)
-        except argparse.ArgumentTypeError as exc:
-            fail(str(exc))
-    elif not check:
-        fail("supply --model AUTHOR/MODEL or a saved openrouter-cli alias; no inference was submitted")
+def selected_model(args: argparse.Namespace, *, check: bool = False) -> str:
+    caller = caller_of(args)
+    peer = PEERS.get(caller) if caller else None
+    choices = {DEEPSEEK if value in ("deepseek", "openrouter") else value
+               for value in (args.model, args.legacy_selector) if value is not None}
+    if len(choices) > 1:
+        fail("conflicting model selectors")
+    selected = next(iter(choices), peer)
+    if selected is None:
+        fail("specify --caller claude or --caller codex for a peer review, or --model deepseek")
+    if selected != DEEPSEEK and selected != peer:
+        fail("only the opposite CLI or --model deepseek is allowed")
     if getattr(args, "after", None):
         fail("for a follow-up, attach the previous answer with -P, use a new -n and reuse --task")
+    if selected != DEEPSEEK:
+        if args.provider or args.quantization or args.openrouter_route or args.quote_max_rates or getattr(args, "max_output", None):
+            fail("OpenRouter options require --model deepseek")
+        if getattr(args, "effort", None) not in (None, "low", "medium", "high", "xhigh"):
+            fail("unsupported peer effort")
+        return selected
+    if not check and (args.effort not in (None, "high") or (args.max_output is not None and args.max_output < 250000)):
+        fail("DeepSeek requires high effort and at least 250000 output tokens")
     precisions = {args.quantization} if args.quantization else set()
     for option in args.openrouter_route:
         flag, sep, value = option.partition("=")
@@ -245,8 +244,6 @@ def selected_model(args: argparse.Namespace, *, check: bool = False) -> str | No
     args.quantization = next(iter(precisions), "fp8")
     if any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]*", p) for p in args.provider):
         fail("use each provider tag as printed by openrouter-cli show, one --provider per tag")
-    if check and not selected and (args.provider or precisions or args.quote_max_rates):
-        fail("route filters require --model")
     return selected
 
 
@@ -275,11 +272,11 @@ def add_evidence_options(parser: HelpParser) -> None:
 
 
 COMMAND_HELP = {
-    "ask": "Submit one consultation through openrouter-cli.",
+    "ask": "Ask the opposite CLI or explicitly select DeepSeek.",
     "status": "Show progress and diagnostics for a saved round.",
     "wait": "Wait for the selected round and report its result.",
     "show": "Print the last nonempty line of each available answer, or the complete answers with --full.",
-    "check": "Inspect the CLI, account funds, and optionally the model’s eligible routes. No inference.",
+    "check": "Check peer login or DeepSeek funds and routes without inference.",
 }
 
 
@@ -336,6 +333,11 @@ def parse_args(argv: list[str]) -> tuple[str, argparse.Namespace]:
         parser.add_argument("--dry-run", action="store_true", help="preview without model or account calls")
     elif command == "show":
         parser.add_argument("--full", action="store_true", help="print complete saved answers")
+    for token in argv:
+        if token == "--":
+            break
+        if re.match(r"^-[^-]=", token):
+            parser.error("separate a short option and its value with a space")
     return command, parser.parse_args(argv)
 
 
@@ -345,9 +347,10 @@ def paint(text: str, code: str, args: argparse.Namespace) -> str:
 
 def caller_of(args: argparse.Namespace) -> str | None:
     explicit = args.caller or os.environ.get("HELPER_LLMS_CALLER")
-    if explicit:
-        if explicit not in CALLERS:
-            fail("HELPER_LLMS_CALLER must be claude or codex")
+    if explicit and explicit not in CALLERS:
+        fail("HELPER_LLMS_CALLER must be claude or codex")
+    # Reading an archived round may require the other caller's directory.
+    if explicit and not hasattr(args, "legacy_selector"):
         return explicit
     found = []
     if os.environ.get("CLAUDECODE") == "1":
@@ -355,8 +358,10 @@ def caller_of(args: argparse.Namespace) -> str | None:
     if os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID"):
         found.append("codex")
     if len(found) > 1:
-        fail("ambiguous caller environment; specify --caller explicitly")
-    return found[0] if found else None
+        fail("ambiguous caller environment; clear the stale agent session variables")
+    if found and explicit and found[0] != explicit:
+        fail("caller conflicts with detected agent environment")
+    return found[0] if found else explicit
 
 
 def agent_home(agent: str) -> Path:
@@ -488,6 +493,8 @@ def git_diff(spec: str, maximum: int | None) -> bytes:
     in_patch = False
     with tempfile.TemporaryFile() as errors, subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errors) as proc:
         try:
+            if proc.stdout is None:
+                fail("missing git diff output pipe")
             with selectors.DefaultSelector() as readable:
                 readable.register(proc.stdout, selectors.EVENT_READ)
                 while True:
@@ -525,7 +532,7 @@ def git_diff(spec: str, maximum: int | None) -> bytes:
 
 def capture_evidence(args: argparse.Namespace, root: Path, tree: Path) -> list[dict]:
     """Private immutable-by-convention copies with unique transport names and hashes."""
-    found = []
+    found: list[tuple[str, Path]] = []
     for label, groups in (("change under review", args.diff), ("file", args.file), ("evidence", args.evidence), ("earlier answer", args.prior)):
         found.extend((label, Path(item)) for group in groups for item in group)
     for group in args.glob:
@@ -536,7 +543,8 @@ def capture_evidence(args: argparse.Namespace, root: Path, tree: Path) -> list[d
             found.extend(("file", p) for p in matches)
     folder = root / "evidence"
     folder.mkdir(mode=0o700)
-    manifest, seen, total = [], set(), 0
+    manifest: list[dict] = []
+    seen, total = set(), 0
     max_bytes = None if args.allow_large else MAX_FILE_KB * 1024
 
     def add(label: str, identity: str, basename: str, data: bytes, original: str | None, generated: bool = False) -> None:
@@ -633,11 +641,13 @@ def run_process(cmd: list[str], *, cwd: Path, env: dict, deadline: float, cancel
     if cancel.is_set() or time.monotonic() >= deadline:
         return None, "", "cancelled" if cancel.is_set() else "timed out"
     with contextlib.ExitStack() as stack:
-        source = subprocess.DEVNULL
         if stdin is not None:
-            source = stack.enter_context(tempfile.TemporaryFile(mode="w+b"))
-            source.write(stdin.encode("utf-8"))
-            source.seek(0)
+            stream = stack.enter_context(tempfile.TemporaryFile(mode="w+b"))
+            stream.write(stdin.encode("utf-8"))
+            stream.seek(0)
+            source = stream.fileno()
+        else:
+            source = subprocess.DEVNULL
         proc = stack.enter_context(subprocess.Popen(cmd, cwd=cwd, env=env, stdin=source,
                                    stdout=subprocess.PIPE, stderr=stderr, start_new_session=True))
         try:
@@ -682,7 +692,7 @@ def openrouter_money_left(exe: str, cwd: Path, deadline: float, cancel: threadin
         if code != 0 or stopped:
             return None
         output = ANSI.sub("", output)
-        if re.search(r"^[ \t]*(?:Key |Spending )?Limit:[ \t]*[+$\d.]", output, re.I | re.M):
+        if re.search(r"^[ \t]*(?:Key |Spending )?Limit:[ \t]*[+$\d.]", output, re.IGNORECASE | re.MULTILINE):
             has_key_cap = True
         for label, raw in MONEY.findall(output):
             if label == "Limit remaining" and raw.lower() in {"unlimited", "n/a"}:
@@ -704,6 +714,7 @@ class _RouterEndpoint(NamedTuple):
     tag: str
     precision: str
     tier: str
+    max_output: int
     input_price: tuple[Decimal, Decimal] | None
     output_price: tuple[Decimal, Decimal] | None
 
@@ -720,7 +731,7 @@ def _router_quote(exe, selector, quant, cwd, deadline, cancel, env):
     """Read a free ZDR-filtered catalog listing from the installed openrouter-cli."""
     command = [exe, "show", selector, "--zdr", "on"]
     if quant:
-        command += ["-q", quant]
+        command += ["--quant", quant]
     code, output, stopped = run_process(
         command, cwd=cwd, env=env, deadline=min(deadline, time.monotonic() + 60),
         cancel=cancel, stderr=subprocess.STDOUT,
@@ -729,16 +740,19 @@ def _router_quote(exe, selector, quant, cwd, deadline, cancel, env):
     if stopped or code != 0:
         detail = stopped or listing[-500:] or f"exit {code}"
         raise ReviewError(f"OpenRouter catalog lookup failed: {detail}")
-    identity = re.findall(r"^ID:[ \t]+(\S+)[ \t]*$", listing, re.M)
-    pins = re.findall(r"^Saved provider:[ \t]+([^\n]+)$", listing, re.M)
+    identity = re.findall(r"^ID:[ \t]+(\S+)[ \t]*$", listing, re.MULTILINE)
+    pins = re.findall(r"^Saved provider:[ \t]+([^\n]+)$", listing, re.MULTILINE)
     if (len(identity) != 1 or "/" not in identity[0] or identity[0].startswith("-")
-            or len(pins) != 1 or not re.search(r"^ZDR compatible:[ \t]+Yes[ \t]*$", listing, re.M)):
+            or len(pins) != 1 or not re.search(r"^ZDR compatible:[ \t]+Yes[ \t]*$", listing, re.MULTILINE)):
         raise ReviewError("unrecognized openrouter-cli show output; cannot verify the model, provider pins and ZDR")
+    canonical = re.findall(r"^Canonical slug:[ \t]*([^\n]*)$", listing, re.MULTILINE)
+    if identity != [DEEPSEEK] or any(value.strip() not in (DEEPSEEK, CANONICAL) for value in canonical):
+        raise ReviewError("catalog identity does not match the approved DeepSeek release")
     saved = [] if pins[0].strip() == "none" else [tag.strip() for tag in pins[0].split(",")]
-    if re.search(r"^No provider endpoints match\b", listing, re.M):
+    if re.search(r"^No provider endpoints match\b", listing, re.MULTILINE):
         raise ReviewError(f"no OpenRouter endpoints match ZDR{f' and {quant}' if quant else ''} for {identity[0]}")
 
-    header = "TAG PROVIDER INPUT OUTPUT CONTEXT MAX OUTPUT QUANTIZATION NOTES".split()
+    header = ["TAG", "PROVIDER", "INPUT", "OUTPUT", "CONTEXT", "MAX", "OUTPUT", "QUANTIZATION", "NOTES"]
     rows = []
     in_table = False
     for line in listing.splitlines():
@@ -756,7 +770,8 @@ def _router_quote(exe, selector, quant, cwd, deadline, cancel, env):
         if not tag or tag.startswith("-") or re.search(r"[\s:]", tag) or re.search(r"\s", precision):
             raise ReviewError("invalid provider tag or precision in the OpenRouter endpoint table")
         tier = cells[7].split(";", 1)[0].strip().lower() if len(cells) == 8 else ""
-        rows.append(_RouterEndpoint(tag, precision.lower(), tier, _router_price(cells[2]), _router_price(cells[3])))
+        capacity = cells[5].replace(",", "")
+        rows.append(_RouterEndpoint(tag, precision.lower(), tier, int(capacity) if capacity.isdecimal() else 0, _router_price(cells[2]), _router_price(cells[3])))
     if not rows:
         raise ReviewError(f"no readable OpenRouter endpoint rows for {identity[0]}")
     return identity[0], saved, rows, listing
@@ -782,15 +797,13 @@ def _scope_prices(scope):
     )
 
 
-def choose_routes(exe, selector, providers, quant, cwd, deadline, cancel, env, *, max_rates=None) -> tuple[str, list[str], str]:
+def choose_routes(exe, selector, providers, quant, cwd, deadline, cancel, env, *, max_rates=None, output_tokens=250000) -> tuple[str, list[str], str]:
     """Resolve the model and derive provider restrictions for one paid CLI request."""
     model, saved, rows, listing = _router_quote(exe, selector, None, cwd, deadline, cancel, env)
     allowed = list(dict.fromkeys(providers or saved))
     if allowed and not any(_router_tag_matches(p, r.tag) for p in allowed for r in rows):
         raise ReviewError(f"no ZDR endpoint matches the requested or saved providers for {model}")
     precision = None if quant in (None, "any") else quant
-    if not precision and max_rates is None:
-        return model, allowed, listing
 
     selected = rows
     if precision:
@@ -812,14 +825,15 @@ def choose_routes(exe, selector, providers, quant, cwd, deadline, cancel, env, *
         tag = row.tag
         if allowed and not any(_router_tag_matches(p, tag) for p in allowed):
             continue
-        if row.tier in opt_in_tiers or tag.rsplit("/", 1)[-1] in opt_in_tiers:
-            if not any(_router_tag_matches(p, tag) and _router_tag_matches(tag, p) for p in allowed):
-                continue
-        # -p constrains a tag scope, not quantization itself. An apparent fp8 row
-        # cannot authorize a paid call through a tag which also reaches bf16, etc.
+        if ((row.tier in opt_in_tiers or tag.rsplit("/", 1)[-1] in opt_in_tiers)
+                and not any(_router_tag_matches(p, tag) and _router_tag_matches(tag, p) for p in allowed)):
+            continue
+        # A provider prefix may match several endpoint rows.
         if not any(r.tag == tag for r in rows):
             continue
         scope = [r for r in all_rows if _router_tag_matches(tag, r.tag)]
+        if any(r.max_output < output_tokens for r in scope):
+            continue
         if precision and any(r.precision != precision for r in scope):
             continue
         prices = _scope_prices(scope)
@@ -827,7 +841,7 @@ def choose_routes(exe, selector, providers, quant, cwd, deadline, cancel, env, *
             continue
         candidates[tag] = prices
     if not candidates:
-        raise ReviewError(f"no ZDR provider tag satisfies the precision, provider and catalog-price filters for {model}")
+        raise ReviewError(f"no ZDR provider tag satisfies the output budget, precision, provider and catalog-price filters for {model}")
     if not allowed:
         # Without an input/output mix, eliminate a default scope only when another
         # costs no more on either published rate and strictly less on at least one.
@@ -853,11 +867,11 @@ def make_task_attempt(job: dict):
     charge = job["charge_id"]
     requested = job.get("task_attempts")
     if not isinstance(task, str) or not ROUND_NAME.fullmatch(task):
-        raise ReviewError("invalid OpenRouter task ID")
+        raise ReviewError("invalid review task ID")
     if not isinstance(charge, str) or not charge:
-        raise ReviewError("missing OpenRouter round identifier")
+        raise ReviewError("missing review round identifier")
     if requested is not None and (type(requested) is not int or requested < 1):
-        raise ReviewError("OpenRouter attempt limit must be a positive integer")
+        raise ReviewError("review attempt limit must be a positive integer")
     base = state_home() / "helper_llms"
     folder = base / "tasks" / task
     folder.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -865,30 +879,30 @@ def make_task_attempt(job: dict):
         info = directory.lstat()
         mask = 0o077 if directory == folder else 0o022
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & mask:
-            raise ReviewError(f"unsafe OpenRouter task directory: {directory}")
+            raise ReviewError(f"unsafe review task directory: {directory}")
 
     fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise ReviewError(f"another OpenRouter call is active for task {task}") from exc
+            raise ReviewError(f"another review is active for task {task}") from exc
         path = folder / "attempts.json"
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             record = {"limit": requested if requested is not None else 2, "rounds": []}
         if not isinstance(record, dict):
-            raise ReviewError(f"invalid OpenRouter task record: {path}")
+            raise ReviewError(f"invalid review task record: {path}")
         limit, rounds = record.get("limit"), record.get("rounds")
         if type(limit) is not int or limit < 1 or not isinstance(rounds, list) or not all(isinstance(r, str) for r in rounds):
-            raise ReviewError(f"invalid OpenRouter task record: {path}")
+            raise ReviewError(f"invalid review task record: {path}")
         if requested is not None and requested != limit:
-            raise ReviewError(f"OpenRouter task {task} already has attempt limit {limit}; requested {requested}")
+            raise ReviewError(f"review task {task} already has attempt limit {limit}; requested {requested}")
         if charge in rounds:
-            raise ReviewError(f"this round has already claimed an OpenRouter attempt for task {task}")
+            raise ReviewError(f"this round has already claimed a review attempt for task {task}")
         if len(rounds) >= limit:
-            raise ReviewError(f"OpenRouter task {task} has exhausted its {limit} attempts")
+            raise ReviewError(f"review task {task} has exhausted its {limit} attempts")
         rounds.append(charge)
         atomic_text(path, json.dumps(record) + "\n")
         with path.open("rb") as handle:
@@ -905,7 +919,7 @@ def record_openrouter_cost(job: dict, diagnostics: str, cwd: Path) -> None:
     if job.get("reported_cost", "").startswith("$"):
         job["reported_cost"] += " (rounded CLI display)"
     # An interrupt or a persistence warning can follow this receipt.
-    receipts = re.findall(r"^openrouter-cli: answer file: ([^\n]+)\nopenrouter-cli: cost ", diagnostics, re.M)
+    receipts = re.findall(r"^openrouter-cli: answer file: ([^\n]+)\nopenrouter-cli: cost ", diagnostics, re.MULTILINE)
     if len(receipts) != 1:
         return
     answer = Path(receipts[0])
@@ -955,7 +969,7 @@ def record_openrouter_cost(job: dict, diagnostics: str, cwd: Path) -> None:
             amount = record.get("total_cost")
         else:
             continue
-        if type(amount) not in (int, Decimal) or not Decimal(amount).is_finite() or amount < 0:
+        if not isinstance(amount, (int, Decimal)) or isinstance(amount, bool) or not Decimal(amount).is_finite() or amount < 0:
             continue
         if kind == "result":
             result_cost = amount
@@ -967,7 +981,7 @@ def record_openrouter_cost(job: dict, diagnostics: str, cwd: Path) -> None:
         job["reported_cost"] = f"${amount} (OpenRouter CLI cost log)"
 
 
-def reviewer_env() -> dict[str, str]:
+def reviewer_env(reviewer: str = "openrouter") -> dict[str, str]:
     """Keep the CLI's configured authentication, settings, proxy and credential locations."""
     env = os.environ.copy()
     for key in list(env):
@@ -975,7 +989,12 @@ def reviewer_env() -> dict[str, str]:
             env.pop(key)
     env.pop("CLAUDECODE", None)
     env["PATH"] = os.pathsep.join(os.path.abspath(p or ".") for p in os.get_exec_path(env))
-    env[REVIEWER_ENV] = "openrouter"
+    if reviewer in PEERS:
+        for key in list(env):
+            if key.startswith(("OPENROUTER_", "HELPER_LLMS_")):
+                env.pop(key)
+        env["CODEX_HOME" if reviewer == "codex" else "CLAUDE_CONFIG_DIR"] = str(agent_home(reviewer))
+    env[REVIEWER_ENV] = reviewer
     return env
 
 
@@ -989,14 +1008,15 @@ def make_plan(args, root: Path, out_dir: Path, caller: str | None, selector: str
         decode_text(evidence_bytes(root, item), item["identity"])
     brief = build_brief(args, manifest, texts)
     (root / "brief.txt").write_text(brief, encoding="utf-8")
-    executable = shutil.which(CLI)
+    reviewer = "openrouter" if selector == DEEPSEEK else selector
+    executable = shutil.which(CLI if reviewer == "openrouter" else reviewer)
     task = round_name(args.task or os.environ.get("HELPER_LLMS_TASK") or args.name)
     job = {
-        "state": "pending", "answer": str(out_dir / f"{args.name}_openrouter.md"),
-        "log": str(out_dir / f"{args.name}_openrouter.log"),
+        "state": "pending", "answer": str(out_dir / f"{args.name}_{reviewer}.md"),
+        "log": str(out_dir / f"{args.name}_{reviewer}.log"),
         "executable": str(Path(executable).absolute()) if executable else None,
-        "requested_model": selector, "requested_effort": args.effort or "CLI default",
-        "max_output_tokens": args.max_output or (2048 if args.kind == "question" else 4096),
+        "reviewer": reviewer, "requested_model": selector, "requested_effort": args.effort or "high",
+        "max_output_tokens": args.max_output or 250000,
         "quote_max_rates": args.quote_max_rates, "explicit_output": args.max_output is not None, "providers": args.provider, "quantization": args.quantization,
         "reported_models": [], "reported_effort": None, "model_verification": "not reported",
         "task_id": task, "task_attempts": args.attempt_limit, "charge_id": str(out_dir / args.name),
@@ -1004,14 +1024,27 @@ def make_plan(args, root: Path, out_dir: Path, caller: str | None, selector: str
     return {"name": args.name, "caller": caller, "out_dir": str(out_dir),
             "brief": str(out_dir / f"{args.name}_brief.txt"), "brief_sha256": hashlib.sha256(brief.encode()).hexdigest(),
             "tree": str(tree), "attachments": manifest, "timeout": args.timeout,
-            "created": time.time(), "run_dir": str(root), "jobs": {"openrouter": job}}
+            "created": time.time(), "run_dir": str(root), "jobs": {reviewer: job}}
 
 
 def question_command(job: dict, root: Path, manifest: list[dict]) -> list[str]:
+    reviewer = job["reviewer"]
+    if reviewer == "claude":
+        return [job["executable"] or reviewer, "-p", "--safe-mode", "--tools", "", "--permission-mode", "dontAsk",
+                "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--no-session-persistence",
+                "--effort", job["requested_effort"], "--output-format", "text"]
+    if reviewer == "codex":
+        return [job["executable"] or reviewer, "exec", "--ephemeral", "--ignore-user-config",
+                "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never",
+                "-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"',
+                "-c", 'web_search="disabled"', "-c", "project_doc_max_bytes=0",
+                "-c", "features.shell_tool=false", "-c", "features.multi_agent=false",
+                "-c", f'model_reasoning_effort="{job["requested_effort"]}"', "-"]
     cmd = [job["executable"] or CLI, "-m", job.get("resolved_model", job["requested_model"]), "--role", "plain",
            "--privacy", "zdr", "--max-output-tokens", str(job["max_output_tokens"])]
-    if job["requested_effort"] != "CLI default":
-        cmd += ["-e", job["requested_effort"]]
+    cmd += ["-e", job["requested_effort"]]
+    if job["quantization"] != "any":
+        cmd += ["--quant", job["quantization"]]
     for tag in job.get("selected_providers", job["providers"]):
         cmd += ["-p", tag]
     for item in manifest:
@@ -1020,10 +1053,10 @@ def question_command(job: dict, root: Path, manifest: list[dict]) -> list[str]:
 
 
 def read_answer_metadata(job: dict, diagnostic: str) -> None:
-    asking = re.findall(r"^openrouter-cli: asking (\S+) \([^\n]*?\beffort ([\w-]+)", diagnostic, re.M)
+    asking = re.findall(r"^openrouter-cli: asking (\S+) \([^\n]*?\beffort ([\w-]+)", diagnostic, re.MULTILINE)
     if asking:
         job["reported_effort"] = asking[-1][1]
-    receipts = re.findall(r"^openrouter-cli: cost ([^|\n]+?) \| (\S+) via ([^|\n]+?) \|", diagnostic, re.M)
+    receipts = re.findall(r"^openrouter-cli: cost ([^|\n]+?) \| (\S+) via ([^|\n]+?) \|", diagnostic, re.MULTILINE)
     if receipts:
         charge, model, provider = receipts[-1]
         job["reported_cost"] = charge.strip()
@@ -1037,42 +1070,84 @@ def read_answer_metadata(job: dict, diagnostic: str) -> None:
         job["reported_cost"] = "unknown"
 
 
+def claude_auth(exe: str, cwd: Path, env: dict, deadline: float, cancel: threading.Event) -> str:
+    code, output, stopped = run_process([exe, "auth", "status"], cwd=cwd, env=env,
+                                         deadline=min(deadline, time.monotonic() + 30), cancel=cancel, stderr=subprocess.DEVNULL)
+    try:
+        auth = json.loads(output)
+        method = auth.get("authMethod")
+        if code == 0 and not stopped and auth.get("loggedIn") is True and method in {"claude.ai", "oauth_token"}:
+            return method
+    except (ValueError, AttributeError):
+        pass
+    if stopped:
+        raise ReviewError(f"Claude authentication check {stopped}; no model call made")
+    raise ReviewError("Claude subscription authentication could not be verified; use the existing Claude login, not API/gateway credentials")
+
+
+def codex_auth(exe: str, cwd: Path, env: dict, deadline: float, cancel: threading.Event) -> str:
+    code, output, stopped = run_process(
+        [exe, "login", "status"],
+        cwd=cwd, env=env, deadline=min(deadline, time.monotonic() + 30),
+        cancel=cancel, stderr=subprocess.STDOUT,
+    )
+    if code == 0 and not stopped and "logged in using chatgpt" in output.lower():
+        return "ChatGPT"
+    raise ReviewError("Codex ChatGPT authentication not verified; no model call made")
+
+
+def check_peer(reviewer, exe, cwd, env, deadline, cancel):
+    authenticate = claude_auth if reviewer == "claude" else codex_auth
+    return authenticate(exe, cwd, env, deadline, cancel)
+
+
 def run_consultation(status: dict, path: Path, cancel: threading.Event) -> None:
-    job = status["jobs"]["openrouter"]
+    (job,) = status["jobs"].values()
     root = Path(status["run_dir"])
-    cwd = root / "openrouter"
+    reviewer = job["reviewer"]
+    if reviewer == "openrouter":
+        if job["requested_model"] != DEEPSEEK:
+            raise ReviewError("unapproved OpenRouter model")
+    elif reviewer not in PEERS or PEERS[reviewer] != status["caller"]:
+        raise ReviewError("invalid peer for this caller")
+    cwd = root / reviewer
     cwd.mkdir(mode=0o700)
     deadline = time.monotonic() + status["timeout"]
     with Path(job["log"]).open("x", encoding="utf-8") as log:
         exe = job["executable"]
         if not exe:
-            raise ReviewError(f"{CLI} is not on PATH; no model call made")
-        env = reviewer_env()
-        funds = openrouter_money_left(exe, cwd, deadline, cancel)
-        if funds is None or funds < MIN_OPENROUTER_FUNDS:
-            job.update(state="skipped", error="account credits or key allowance unknown or below $0.50; no model call made")
-            log.write(job["error"] + "\n")
-            return
-        job["money_left_before"] = funds
-        resolved, providers, quote = choose_routes(
-            exe, job["requested_model"], job["providers"], job["quantization"], cwd, deadline, cancel, env,
-            max_rates=tuple(map(Decimal, job["quote_max_rates"])) if job.get("quote_max_rates") else None)
-        job.update(resolved_model=resolved, selected_providers=providers)
-        canonical = re.search(r"^Canonical slug:[ \t]+(\S+)", quote, re.M)
-        if canonical:
-            job["canonical_model"] = canonical[1]
-        budget = re.search(r"^Output budget:[ \t]+([\d,]+) tokens", quote, re.M)
-        if budget and not job["explicit_output"]:
-            job["max_output_tokens"] = min(int(budget[1].replace(",", "")), job["max_output_tokens"])
-        log.write("OpenRouter catalog before dispatch:\n" + quote + "\n")
+            raise ReviewError(f"{reviewer} is not on PATH; no model call made")
+        env = reviewer_env(reviewer)
+        if reviewer in PEERS:
+            job["auth"] = check_peer(reviewer, exe, cwd, env, deadline, cancel)
+        else:
+            funds = openrouter_money_left(exe, cwd, deadline, cancel)
+            if funds is None or funds < MIN_OPENROUTER_FUNDS:
+                job.update(state="skipped", error="account credits or key allowance unknown or below $0.50; no model call made")
+                log.write(job["error"] + "\n")
+                return
+            job["money_left_before"] = funds
+            resolved, providers, quote = choose_routes(
+                exe, job["requested_model"], job["providers"], job["quantization"], cwd, deadline, cancel, env,
+                output_tokens=job["max_output_tokens"], max_rates=tuple(map(Decimal, job["quote_max_rates"])) if job.get("quote_max_rates") else None)
+            job.update(resolved_model=resolved, selected_providers=providers)
+            canonical = re.search(r"^Canonical slug:[ \t]+(\S+)", quote, re.MULTILINE)
+            if canonical:
+                job["canonical_model"] = canonical[1]
+            log.write("OpenRouter catalog before dispatch:\n" + quote + "\n")
         log.flush()
         diagnostic_start = log.tell()
         manifest = status["attachments"]
-        for item in manifest:
-            evidence_bytes(root, item)
         brief = (root / "brief.txt").read_bytes()
         if hashlib.sha256(brief).hexdigest() != status["brief_sha256"]:
             raise ReviewError("brief changed before dispatch")
+        parts = [brief.decode("utf-8")]
+        if reviewer in PEERS:
+            parts.insert(0, "You are the peer reviewer, not the lead agent. Review only; do not modify anything or invoke another agent. Return your findings to the lead agent.")
+        for item in manifest:
+            data = evidence_bytes(root, item)
+            if reviewer in PEERS:
+                parts.append(f"--- {item['name']} ---\n{decode_text(data, item['identity'])}")
         command = question_command(job, root, manifest)
         if cancel.is_set() or time.monotonic() >= deadline:
             raise ReviewError("stopped during preflight; no model call made")
@@ -1082,7 +1157,7 @@ def run_consultation(status: dict, path: Path, cancel: threading.Event) -> None:
             job["dispatch_started"] = True
             save_status(status, path)
             code, output, stopped = run_process(command, cwd=cwd, env=env, deadline=deadline, cancel=cancel,
-                                              stdin=brief.decode("utf-8"), stderr=log)
+                                              stdin="\n\n".join(parts), stderr=log)
         job["exit"] = code
         answer = ANSI.sub("", output).strip()
         if answer:
@@ -1092,29 +1167,31 @@ def run_consultation(status: dict, path: Path, cancel: threading.Event) -> None:
         with Path(job["log"]).open("rb") as recorded:
             recorded.seek(diagnostic_start)
             diagnostics = ANSI.sub("", recorded.read().decode("utf-8", errors="replace"))
-        read_answer_metadata(job, diagnostics)
-        record_openrouter_cost(job, diagnostics, cwd)
+        if reviewer == "openrouter":
+            read_answer_metadata(job, diagnostics)
+            record_openrouter_cost(job, diagnostics, cwd)
         if stopped:
             job.update(state=stopped, error=f"request {stopped}; inspect saved output and billing before retrying")
         elif code == 0 and answer and job["model_verification"] != "different model ID on CLI receipt":
             job["state"] = "done"
         else:
-            reasons = {0: "empty reply or unexpected model ID", 6: "incomplete reply",
+            reasons: dict[int | None, str] = {0: "empty reply or unexpected model ID", 6: "incomplete reply",
                        8: "CLI interrupted", 9: "CLI could not finish saving the answer or billing records"}
-            job.update(state="failed", error=f"openrouter-cli exit {code}: {reasons.get(code, 'see CLI diagnostics')}")
+            detail = reasons.get(code, "see CLI diagnostics") if reviewer == "openrouter" else "empty reply or CLI failure"
+            job.update(state="failed", error=f"{reviewer} exit {code}: {detail}")
         job["partial"] = bool(answer and job["state"] != "done")
 
 
 def run_round(status: dict, path: Path) -> None:
     cancel = threading.Event()
-    job = status["jobs"]["openrouter"]
+    (job,) = status["jobs"].values()
     started = time.monotonic()
     previous = {sig: signal.signal(sig, lambda *_: cancel.set()) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
         job.update(state="running", started=time.time())
         save_status(status, path)
         run_consultation(status, path, cancel)
-    except Exception as exc:
+    except (InputError, ReviewError, OSError, ValueError, subprocess.SubprocessError, ArithmeticError) as exc:
         state = "cancelled" if cancel.is_set() else "failed"
         if not cancel.is_set() and time.monotonic() - started >= status["timeout"]:
             state = "timed out"
@@ -1131,12 +1208,12 @@ def run_round(status: dict, path: Path) -> None:
 
 def preview(status: dict) -> int:
     root = Path(status["run_dir"])
-    job = status["jobs"]["openrouter"]
-    print(f"Model: {job['requested_model']}; task: {job['task_id']}; requested precision: {job['quantization']}")
+    (job,) = status["jobs"].values()
+    print(f"Reviewer: {job['requested_model']}  Task: {job['task_id']}")
     print((root / "brief.txt").read_text(encoding="utf-8"))
     for item in status["attachments"]:
         print(f"{item['name']} ← {item['identity']} ({item['bytes']} bytes, sha256 {item['sha256']})")
-    print("Question template (model, provider tags and default output cap are finalized by free catalog checks):")
+    print("Command preview:")
     print(shlex.join(question_command(job, root, status["attachments"])))
     packet_advice(status)
     print("Dry run: no CLI, account, or inference calls; no round or attempt recorded.")
@@ -1145,8 +1222,9 @@ def preview(status: dict) -> int:
 
 def command_check(args: argparse.Namespace) -> int:
     selected = selected_model(args, check=True)
-    exe = shutil.which(CLI)
-    print(f"{CLI}: {exe or 'MISSING'}")
+    tool = CLI if selected == DEEPSEEK else selected
+    exe = shutil.which(tool)
+    print(f"{tool}: {exe or 'MISSING'}")
     if not exe:
         return 3
     exe = str(Path(exe).absolute())
@@ -1154,6 +1232,14 @@ def command_check(args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(prefix="helper-check-") as tmp:
         cwd = Path(tmp)
         deadline = time.monotonic() + min(args.timeout, 120)
+        if selected in PEERS:
+            try:
+                method = check_peer(selected, exe, cwd, reviewer_env(selected), deadline, cancel)
+            except (ReviewError, OSError) as exc:
+                print(f"Login check failed: {exc}", file=sys.stderr)
+                return 3
+            print(f"Subscription login verified ({method}). No inference submitted.")
+            return 0
         funds = openrouter_money_left(exe, cwd, deadline, cancel)
         print("Spendable funds: " + ("unknown" if funds is None else f"${funds:.4f}"))
         if selected:
