@@ -1,4 +1,5 @@
-"""Run `claude -p` with stream-json output and show its progress live.
+"""
+Run `claude -p` with stream-json output and show its progress live.
 
 Usage: claudecmd_progress.py [--quiet] claude [ARGS...]
 
@@ -577,9 +578,16 @@ def main(argv: list[str]) -> int:
     except BrokenPipeError:
         # Point stdout at /dev/null so the interpreter's final flush cannot raise again.
         devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, sys.stdout.fileno())
+        try:
+            os.dup2(devnull, sys.stdout.fileno())
+        finally:
+            os.close(devnull)
         stop_child(process, signal.SIGTERM)
         return 141
+    finally:
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                stream.close()
 
 
 if __name__ == "__main__":

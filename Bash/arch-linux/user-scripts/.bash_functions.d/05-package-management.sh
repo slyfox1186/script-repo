@@ -265,8 +265,8 @@ fix_key() {
             "$file" >&2
         return 1
     fi
-    if [[ ! "$url" =~ ^https?:// ]]; then
-        printf 'The key URL must start with http:// or https://: %s\n' \
+    if [[ ! "$url" =~ ^https:// ]]; then
+        printf 'The key URL must start with https://: %s\n' \
             "$url" >&2
         return 1
     fi
@@ -274,7 +274,7 @@ fix_key() {
     [[ -n ${USER_AGENT:-} ]] || { echo "USER_AGENT is unset." >&2; return 1; }
     downloaded=$(mktemp) || return
     key=$(mktemp) || { rm -f -- "$downloaded"; return 1; }
-    if ! curl -qfsSL --user-agent "$USER_AGENT" -o "$downloaded" -- "$url" || [[ ! -s "$downloaded" ]]; then
+    if ! curl -qfsSL --proto "=https" --proto-redir "=https" --user-agent "$USER_AGENT" -o "$downloaded" -- "$url" || [[ ! -s "$downloaded" ]]; then
         printf 'The key download failed or was empty: %s\n' "$url" >&2
         rm -f -- "$downloaded" "$key"
         return 1
@@ -377,36 +377,37 @@ dL() {
 # for installing on a machine without network access. Resolving against an
 # empty dpkg status makes APT include dependencies that are already installed
 # here.
-dl_apt() {
-    local package empty_status target listing
-    local -a urls=()
-    package="${1-}"
-
-    if [[ -z "$package" ]]; then
+dl_apt() (
+    local package work target
+    local -a packages=()
+    package=${1-}
+    if [[ ! $package =~ ^[a-z0-9][a-z0-9+.-]*(:[a-z0-9-]+)?$ ]]; then
         printf 'Usage: dl_apt PACKAGE\n' >&2
-        return 1
+        return 2
     fi
-
     [[ -n ${USER_AGENT:-} ]] || { echo "USER_AGENT is unset." >&2; return 1; }
-    empty_status=$(mktemp) || return
-    if ! listing=$(apt -o Dir::State::status="$empty_status" \
-        --print-uris -qq install -- "$package"); then
-        rm -f -- "$empty_status"
-        return 1
-    fi
-    rm -f -- "$empty_status"
-    # apt includes its human-readable summary before the quoted URIs.
-    mapfile -t urls < <(awk -F"'" '/^\047https?:\/\// {print $2}' <<< "$listing")
-    if ((${#urls[@]} == 0)); then
+    work=$(mktemp -d) || return
+    trap 'rm -rf -- "$work"' EXIT
+    mkdir -p "$work/archives/partial" || return
+    : > "$work/status" || return
+    apt -o Dir::State::status="$work/status" \
+        -o Dir::Cache::archives="$work/archives/" \
+        -o Dir::Cache::pkgcache="" -o Dir::Cache::srcpkgcache="" \
+        -o Acquire::http::User-Agent="$USER_AGENT" \
+        -o Acquire::https::User-Agent="$USER_AGENT" \
+        --download-only -y install -- "$package" || return
+    shopt -s nullglob
+    packages=("$work"/archives/*.deb)
+    if (( ${#packages[@]} == 0 )); then
         printf 'APT found nothing to download for: %s\n' "$package" >&2
         return 1
     fi
-
     target="$PWD/$package-debs"
+    [[ ! -L $target ]] || return 1
     mkdir -p -- "$target" || return
-    wget --user-agent="$USER_AGENT" --show-progress -cq -P "$target" -- "${urls[@]}" || return
-    printf '%d package files saved in %s\n' "${#urls[@]}" "$target"
-}
+    mv -t "$target" -- "${packages[@]}" || return
+    printf '%d package files saved in %s\n' "${#packages[@]}" "$target"
+)
 
 rm_deb() {
     local fname package
@@ -499,10 +500,12 @@ list_ppa() {
         done
         for file in /etc/apt/sources.list.d/*.sources; do
             [[ -f "$file" ]] || continue
-            gawk 'BEGIN { RS = "" }
+            awk 'BEGIN { RS = "" }
             {
                 types = uris = suites = comps = ""
                 enabled = 1
+                gsub(/\n#[^\n]*/, "")
+                gsub(/\n[ \t]+/, " ")
                 count = split($0, lines, "\n")
                 for (i = 1; i <= count; i++) {
                     line = lines[i]
@@ -516,7 +519,7 @@ list_ppa() {
                     else if (key == "components") comps = value
                     else if (key == "enabled" && tolower(value) == "no") enabled = 0
                 }
-                if (!enabled || (" " types " ") !~ / deb /) next
+                if (!enabled || types !~ /(^|[ \t])deb([ \t]|$)/) next
                 uri_count = split(uris, uri_list, /[ \t]+/)
                 suite_count = split(suites, suite_list, /[ \t]+/)
                 for (i = 1; i <= uri_count; i++)

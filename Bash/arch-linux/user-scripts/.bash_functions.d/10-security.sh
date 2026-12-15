@@ -73,15 +73,14 @@ keytopub() {
         read -r -p "Public key (blank for PRIVATE_KEY.pub): " opub || return 1
         echo
     fi
-    if [[ ! -f "$okey" ]]; then
-        printf 'Private key not found: %s\n' "$okey" >&2
+    if [[ ! -f "$okey" || -L $okey ]]; then
+        printf 'Expected a regular private key and no symlinks: %s\n' "$okey" >&2
         return 1
     fi
     opub=${opub:-$okey.pub}
 
-    # ssh-keygen refuses to read a private key that other users can access.
-    chmod 600 -- "$okey" || return
     pub_line=$(ssh-keygen -y -f "$okey") || return
+    [[ ! -L $opub && ( ! -e $opub || -f $opub ) ]] || return 1
     if [[ -f "$opub" ]] &&
         [[ $(cut -d' ' -f1,2 < "$opub") \
             != "$(cut -d' ' -f1,2 <<< "$pub_line")" ]]; then
@@ -142,7 +141,7 @@ fix_up() {
 # Show whether ufw is running and what it has blocked today. Uses the loader's
 # shared colors.
 fwa() (
-    local bold log count fw_ok
+    local bold log count fw_ok state
     bold='\033[1m'
     if [[ ! -t 1 || -v NO_COLOR || ${TERM:-dumb} == dumb ]]; then
         bold='' GREEN='' RED='' YELLOW='' NC=''
@@ -151,12 +150,18 @@ fwa() (
     echo -e "${bold}Firewall report for $(date '+%A, %B %-d, %Y')${NC}"
     echo
 
-    if [[ "$(systemctl is-active ufw)" == "active" ]]; then
-        echo -e "  Firewall:  ${GREEN}ON${NC}"
-    else
-        fw_ok=0
-        echo -e "  Firewall:  ${RED}OFF${NC}   turn it on with: sudo systemctl enable --now ufw"
-    fi
+    state=$(sudo -n LC_ALL=C ufw status 2>/dev/null) || state=''
+    case ${state%%$'\n'*} in
+        'Status: active') echo -e "  Firewall:  ${GREEN}ON${NC}" ;;
+        'Status: inactive')
+            fw_ok=0
+            echo -e "  Firewall:  ${RED}OFF${NC}"
+            ;;
+        *)
+            echo "  Firewall:  UNKNOWN (could not read UFW status without prompting)" >&2
+            return 2
+            ;;
+    esac
 
     # journalctl -g also returns failure for no matches. Filter a successful
     # read instead.

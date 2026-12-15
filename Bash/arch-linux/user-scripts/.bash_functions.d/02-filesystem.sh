@@ -92,7 +92,9 @@ mf_enhanced() {
         echo "Created empty file: $file"
     fi
 
-    chmod 755 -- "$file" || return
+    if [[ $template == bash || $template == python ]]; then
+        chmod u+x -- "$file" || return
+    fi
     clear; ls -1AhFv --color --group-directories-first
 }
 
@@ -224,7 +226,8 @@ ffind_enhanced() {
     [[ $fpath != -* ]] || fpath=./$fpath
     find_args=("$fpath")
 
-    if [[ -n "$max_depth" && "$max_depth" =~ ^[0-9]+$ ]]; then
+    if [[ -n $max_depth ]]; then
+        [[ $max_depth =~ ^[0-9]+$ ]] || { echo "Invalid maximum depth." >&2; return 2; }
         find_args+=(-maxdepth "$max_depth")
     fi
 
@@ -238,6 +241,8 @@ ffind_enhanced() {
         f|file) find_args+=(-type f) ;;
         d|dir|directory) find_args+=(-type d) ;;
         l|link) find_args+=(-type l) ;;
+        ''|any) ;;
+        *) echo "Invalid type: $ftype" >&2; return 2 ;;
     esac
 
     echo "Searching for '$fname' in $fpath..."
@@ -431,6 +436,10 @@ fs_info() {
     done
     shift $((OPTIND - 1))
 
+    if [[ ! $threshold =~ ^([0-9]{1,2}|100)$ ]]; then
+        echo "fs_info: threshold must be an integer from 0 to 100." >&2
+        return 2
+    fi
     if [[ -n "$specific_dir" && "$specific_dir" == -* ]]; then
         echo "Error: The -d option requires a valid directory argument, not '$specific_dir'."
         return 1
@@ -445,7 +454,9 @@ fs_info() {
     echo -e "Filesystem\tSize\tUsed\tAvail\tUse%\tMounted on"
     while read -r source size used avail pcent mount; do
         usage=${pcent%\%}
-        if [[ "$usage" -ge "$threshold" ]]; then
+        if [[ ! $usage =~ ^[0-9]+$ ]]; then
+            color=""
+        elif (( 10#$usage >= 10#$threshold )); then
             color="\033[0;31m"
         else
             color="\033[0;32m"
@@ -459,14 +470,16 @@ fs_info() {
         echo -e "Filesystem\tInodes\tIUsed\tIFree\tIUse%\tMounted on"
         while read -r source inodes iused ifree pcent mount; do
             usage=${pcent%\%}
-            if [[ "$usage" -ge "$threshold" ]]; then
+            if [[ ! $usage =~ ^[0-9]+$ ]]; then
+                color=""
+            elif (( 10#$usage >= 10#$threshold )); then
                 color="\033[0;31m"
             else
                 color="\033[0;32m"
             fi
             echo -e \
                 "$source\t$inodes\t$iused\t$ifree\t${color}${pcent}\033[0m\t$mount"
-        done < <(df -ih --output=source,inodes,iused,ifree,pcent,target |
+        done < <(df -h --output=source,itotal,iused,iavail,ipcent,target |
             tail -n +2)
     fi
 
@@ -523,14 +536,14 @@ Options:
   -h              Show this help and exit
 
 Examples:
-  # Copy only .sh from this script's dir into 'out/', excluding nothing:
-  copy_this -i '*.sh' -d out/
+  # Copy only .sh from this script's dir into '../out/', excluding nothing:
+  copy_this -i '*.sh' -d ../out/
 
   # Copy everything except .py:
-  copy_this -e '*.py' -d out/
+  copy_this -e '*.py' -d ../out/
 
   # Dry-run: include .txt, exclude .log
-  copy_this -i '*.txt' -e '*.log' -d out/ -n
+  copy_this -i '*.txt' -e '*.log' -d ../out/ -n
 EOF
   }
 
@@ -575,6 +588,7 @@ EOF
     return 1
   fi
 
+  _check_copy_destination "$src" "$dest" contents || return
   cmd=(rsync -a)
   $QUIET || cmd+=(-v)
   $DRY_RUN && cmd+=(--dry-run)
@@ -622,13 +636,16 @@ _confirm_delete() {
 }
 
 rmf() {
+    local path
     local -a files=()
 
     if (($# == 0)); then
         clear
         ls -1AvhF --color --group-directories-first
         echo
-        read -r -a files -p "Enter the file path(s) to delete: "
+        while IFS= read -r -p "File path (blank to finish): " path && [[ -n $path ]]; do
+            files+=("$path")
+        done
     else
         files=("$@")
     fi
@@ -648,7 +665,9 @@ rmd() {
         clear
         ls -1AvhF --color --group-directories-first
         echo
-        read -r -a dirs -p "Enter the directory path(s) to delete: "
+        while IFS= read -r -p "Directory path (blank to finish): " path && [[ -n $path ]]; do
+            dirs+=("$path")
+        done
     else
         dirs=("$@")
     fi
@@ -702,7 +721,6 @@ town() {
             echo "Cannot take ownership of: $file"
             return 1
         fi
-        chmod 755 -- "$file" || return 1
     done
     clear
     ls -1AvhF --color --group-directories-first
@@ -858,6 +876,17 @@ resetperms() (
 # RSYNC
 # ==============================================================================
 
+_check_copy_destination() {
+    local src dest
+    [[ -n $2 ]] || return 1
+    src=$(realpath -e -- "$1") || return
+    dest=$(realpath -m -- "$2") || return
+    if [[ $src == / || $dest/ == "$src/"* || ( $3 == relative && ${dest%/}/${src##*/} == "$src" ) ]]; then
+        printf 'Choose a destination that avoids copying the source into itself.\n' >&2
+        return 1
+    fi
+}
+
 # rsync -R copies the path after "/./", so inserting it before the last
 # component recreates only the source folder itself inside the destination, not
 # its full absolute path.
@@ -875,6 +904,7 @@ rsr() {
     echo
     read -r -p "Enter the source path: " source || return 1
     read -r -p "Enter the destination path: " destination || return 1
+    _check_copy_destination "$source" "$destination" relative || return
     modified_source=$(_rsync_relative_source "$source") || return
     echo
 
@@ -890,6 +920,7 @@ rsrd() {
     echo
     read -r -p "Enter the source path: " source || return 1
     read -r -p "Enter the destination path: " destination || return 1
+    _check_copy_destination "$source" "$destination" relative || return
     modified_source=$(_rsync_relative_source "$source") || return
     source=${modified_source/\/.\//\/}
     if _is_protected_path "$source"; then

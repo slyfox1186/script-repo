@@ -404,7 +404,12 @@ perf_snapshot() {
 
     # CPU usage
     echo "CPU Usage:"
-    top -bn1 | grep "Cpu(s)" | awk '{printf "  %s\n", $2}'
+    LC_ALL=C top -bn1 | LC_ALL=C awk -F'[ ,]+' '/Cpu\(s\)/ {
+            for (i=2; i<=NF; i++) if ($i == "id") {
+                printf "  %.1f%%\n", 100 - $(i-1)
+                found=1
+            }
+        } END { if (!found) print "  CPU usage unavailable" }'
 
     # Memory usage
     echo

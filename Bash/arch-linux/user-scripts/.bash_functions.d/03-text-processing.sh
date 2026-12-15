@@ -32,21 +32,25 @@ dedupe_lines() {
 }
 
 # Remove trailing spaces and duplicate lines in place, then open the result.
-dedupe_trimmed_file() {
+_dedupe_trimmed() {
+    local file
     if (( $# != 1 )) || [[ ! -f ${1-} ]]; then
-        printf 'Usage: dedupe_trimmed_file FILE\n' >&2
+        printf 'Usage: %s FILE\n' "${FUNCNAME[1]}" >&2
         return 1
     fi
-    local file
     file=$1
     [[ $file == /* ]] || file="./$file"
-    perl -i -lne 's/\s*$//; print if ! $x{$_}++' -- "$file" || return
-    if command -v gnome-text-editor &>/dev/null; then
-        gnome-text-editor -- "$file" &>/dev/null &
-    else
+    perl -i -ne 'my $end = s/(\r?\n)\z// ? $1 : ""; s/[ \t]+\z//; print $_, $end unless $seen{$_}++' -- "$file" || return
+    if ! command -v gnome-text-editor &>/dev/null; then
         printf 'File updated: %s (gnome-text-editor is not installed)\n' "$1"
+    elif [[ ${FUNCNAME[1]} == rmdl ]]; then
+        gnome-text-editor -- "$file"
+    else
+        gnome-text-editor -- "$file" &>/dev/null &
     fi
 }
+
+dedupe_trimmed_file() { _dedupe_trimmed "$@"; }
 
 # Remove consecutive duplicate lines: outputs to terminal
 rmdc() { dedupe_consecutive_lines "$@"; }
@@ -54,23 +58,7 @@ rmdc() { dedupe_consecutive_lines "$@"; }
 # Remove all duplicate lines: outputs to terminal
 rmd_lines() { dedupe_lines "$@"; }
 
-# Remove all duplicate lines and removes trailing spaces before comparing:
-# replaces the file
-rmdl() {
-    if (( $# != 1 )) || [[ ! -f ${1-} ]]; then
-        printf 'Usage: rmdl FILE\n' >&2
-        return 1
-    fi
-    local file
-    file=$1
-    [[ $file == /* ]] || file="./$file"
-    perl -i -lne 's/\s*$//; print if ! $x{$_}++' -- "$file" || return
-    if command -v gnome-text-editor &>/dev/null; then
-        gnome-text-editor -- "$file"
-    else
-        printf 'File updated: %s (gnome-text-editor is not installed)\n' "$1"
-    fi
-}
+rmdl() { _dedupe_trimmed "$@"; }
 
 
 # ==============================================================================
@@ -542,6 +530,7 @@ HELP
     for pattern in "${patterns[@]}"; do
         printf '=== Searching for: %s ===\n' "$pattern"
         if command rg -n --with-filename --heading --hidden --no-ignore-vcs \
+            --glob '!.git' --glob '!.hg' --glob '!.svn' \
             --glob '!node_modules' --glob '!dist' --glob '!.next' \
             "${rg_options[@]}" -e "$pattern" -- .; then
             result=0
@@ -554,6 +543,7 @@ HELP
     for file in "${pattern_files[@]}"; do
         printf '=== Searching using pattern file: %s ===\n' "$file"
         if command rg -n --with-filename --heading --hidden --no-ignore-vcs \
+            --glob '!.git' --glob '!.hg' --glob '!.svn' \
             --glob '!node_modules' --glob '!dist' --glob '!.next' \
             "${rg_options[@]}" -f "$file" -- .; then
             result=0
@@ -598,7 +588,7 @@ findtext() {
       -*)
         # If an unknown option is encountered, warn the user.
         echo "Unknown option: $arg"
-        echo "Usage: findtext [options] \"<search string>\""
+        echo "Usage: findtext [-w|--word] [-c|--case] (ts, tsx, js, py files) \"<search string>\""
         return 1
         ;;
       *)
@@ -607,7 +597,7 @@ findtext() {
           pattern="$arg"
         else
           echo "Unexpected argument: $arg"
-          echo "Usage: findtext [options] \"<search string>\""
+          echo "Usage: findtext [-w|--word] [-c|--case] (ts, tsx, js, py files) \"<search string>\""
           return 1
         fi
         ;;
@@ -616,7 +606,7 @@ findtext() {
 
   # Make sure a pattern was provided
   if [[ -z "$pattern" ]]; then
-    echo "Usage: findtext [options] \"<search string>\""
+    echo "Usage: findtext [-w|--word] [-c|--case] (ts, tsx, js, py files) \"<search string>\""
     return 1
   fi
 
@@ -684,8 +674,8 @@ Arguments:
     printf "%s\n" "$usage"; return 0
   fi
 
-  local a avoid_str case_sensitive e exclude_str extensions included pattern x
-  local -a args=() avoids=() excls=() exts=() statuses=() vopts=()
+  local avoid_str case_sensitive e exclude_str extensions included pattern x
+  local -a args=() excls=() exts=() statuses=()
   case_sensitive=false
   if [[ ${1-} == --case ]]; then
     case_sensitive=true
@@ -704,7 +694,8 @@ Arguments:
   avoid_str=${2-}
   extensions=${3-}
   exclude_str=${4-}
-  args=(-rn --color=auto -w)
+  args=(-rn)
+  if [[ -t 1 && ! -v NO_COLOR ]]; then args+=(--color=always); else args+=(--color=never); fi
 
   if ! $case_sensitive; then
     args+=(-i)
@@ -734,15 +725,19 @@ Arguments:
   fi
 
   if [[ -n $avoid_str ]]; then
-    IFS=';' read -ra avoids <<< "$avoid_str"
-    for a in "${avoids[@]}"; do
-      [[ -n $a ]] && vopts+=(-e "$a")
-    done
-  fi
-
-  if (( ${#vopts[@]} )); then
+    # Compare plain text so an ANSI sequence cannot split an excluded string.
     if command grep "${args[@]}" -- "$pattern" . |
-        command grep --color=auto -vF "${vopts[@]}"; then
+        SST_AVOID="$avoid_str" awk '
+          BEGIN { n = split(ENVIRON["SST_AVOID"], avoid, ";") }
+          {
+            plain = $0
+            gsub(/\033\[[0-9;]*[mK]/, "", plain)
+            for (i = 1; i <= n; i++)
+              if (length(avoid[i]) && index(plain, avoid[i])) next
+            print
+            found = 1
+          }
+          END { exit !found }'; then
       statuses=("${PIPESTATUS[@]}")
     else
       statuses=("${PIPESTATUS[@]}")

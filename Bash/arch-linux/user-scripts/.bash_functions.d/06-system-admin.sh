@@ -90,7 +90,12 @@ sys_monitor() {
         echo
 
         echo "CPU USAGE:"
-        top -bn1 | grep "Cpu(s)" | awk '{printf "  CPU: %s\n", $2}'
+        LC_ALL=C top -bn1 | LC_ALL=C awk -F'[ ,]+' '/Cpu\(s\)/ {
+            for (i=2; i<=NF; i++) if ($i == "id") {
+                printf "  CPU: %.1f%%\n", 100 - $(i-1)
+                found=1
+            }
+        } END { if (!found) print "  CPU usage unavailable" }'
         echo
 
         echo "MEMORY USAGE:"
@@ -742,7 +747,7 @@ sys_cleanup() {
             printf 'Refusing redirected cache: %s\n' "$cache" >&2
             return 1
         }
-        rm -rf -- "${cache:?}"/* || return
+        find "$cache" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + || return
     done
     df -h / | awk 'NR==2{print "Available on /: " $4}'
 }

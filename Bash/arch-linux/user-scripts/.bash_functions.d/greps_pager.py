@@ -8,7 +8,7 @@ import signal
 import subprocess
 import sys
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from fnmatch import fnmatchcase
 from itertools import batched
@@ -173,6 +173,8 @@ def show_results(
         elif data:
             pending += data
         done = status is not None
+        if done and not lines and not pending:
+            return status
         if pending and (done or b"\n" in pending):
             batch = pending.split(b"\n")
             pending = batch.pop()
@@ -267,11 +269,9 @@ def files(
     maximum: int | None,
     included: list[str],
     excluded: list[str],
+    onerror: Callable[[OSError], None],
 ) -> Iterator[str]:
-    def fail(error: OSError) -> None:
-        raise error
-
-    for directory, dirs, names in os.walk(root, onerror=fail):
+    for directory, dirs, names in os.walk(root, onerror=onerror):
         relative = directory.removeprefix(root).lstrip(os.sep)
         parts = relative.split(os.sep) if relative else []
         depth = len(parts)
@@ -293,12 +293,17 @@ def files(
             continue
         for name in names:
             path = os.path.join(directory, name)
-            if not os.path.islink(path):
+            if not os.path.islink(path) and os.path.isfile(path):
                 # GNU grep treats a bare "-" as standard input, even after --.
                 yield path if path == "./-" else path.removeprefix("./")
 
 
-def commands(args: list[str], minimum: int, maximum: int | None) -> Iterator[list[str]]:
+def commands(
+    args: list[str],
+    minimum: int,
+    maximum: int | None,
+    onerror: Callable[[OSError], None],
+) -> Iterator[list[str]]:
     if "--recursive" in args:
         yield ["grep", *args]
         return
@@ -317,7 +322,8 @@ def commands(args: list[str], minimum: int, maximum: int | None) -> Iterator[lis
     ]
     # Keep command lines bounded even with long absolute filenames.
     found = False
-    for batch in batched(files(root, minimum, maximum, included, excluded), 128):
+    paths = files(root, minimum, maximum, included, excluded, onerror)
+    for batch in batched(paths, 128):
         found = True
         yield ["grep", *options, *batch]
     if not found:
@@ -330,10 +336,15 @@ def results(
 ) -> Iterator[bytes | int]:
     """Stream output followed by the combined grep status. Empty bytes mean idle."""
     status = 1
-    started = False
+
+    def report(error: OSError) -> None:
+        nonlocal status
+        print(f"greps: {error}", file=sys.stderr)
+        status = 2
+
     if page:
         args = ["--line-buffered", *args]
-    for command in commands(args, minimum, maximum):
+    for command in commands(args, minimum, maximum, report):
         with subprocess.Popen(
             command,
             stdout=subprocess.PIPE if page else None,
@@ -342,13 +353,12 @@ def results(
             try:
                 if search.stdout:
                     while True:
-                        if started and not select.select([search.stdout], [], [], 0)[0]:
+                        if not select.select([search.stdout], [], [], 0.02)[0]:
                             yield b""
                             continue
                         data = os.read(search.stdout.fileno(), 65536)
                         if not data:
                             break
-                        started = True
                         yield data
                 code = search.wait()
             finally:
@@ -359,13 +369,17 @@ def results(
                     except subprocess.TimeoutExpired:
                         search.kill()
                         search.wait()
-        if code not in (0, 1):
-            yield 130 if code == -signal.SIGINT else 2
+        if code == -signal.SIGINT:
+            yield 130
             return
-        if code == 0:
-            status = 0
+        if code not in (0, 1):
+            status = 2
+        elif code == 0:
             if "--quiet" in args:
-                break
+                yield 0
+                return
+            if status != 2:
+                status = 0
     yield status
 
 

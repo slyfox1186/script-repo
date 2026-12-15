@@ -66,7 +66,14 @@ untar() (
 zipr() {
     clear
     find . -type f -iname '*.zip' \
-        -exec sh -c 'for archive do unzip -o -d "${archive%.*}" "$archive" && trash-put "$archive"; done' sh {} +
+        -exec sh -c 'status=0
+            for archive do
+                if ! unzip -o -d "${archive%.*}" "$archive" || ! trash-put "$archive"; then
+                    printf "zipr: failed to extract or trash %s\n" "$archive" >&2
+                    status=1
+                fi
+            done
+            exit "$status"' sh {} +
 }
 
 
@@ -226,7 +233,7 @@ _7z_tarball() (
     while [[ "$source" != / && "$source" == */ ]]; do
         source=${source%/}
     done
-    if [[ "$source" == / || ! -e "$source" ]]; then
+    if [[ "$source" == / || -L $source || ! -e "$source" ]]; then
         printf 'Invalid source: %s\n' "$source" >&2
         return 1
     fi
@@ -270,7 +277,8 @@ _7z_tarball() (
 # ZIP
 # ==============================================================================
 
-zip_compress() { _7z_archive zip "$@"; }
+zip_c() { _7z_archive zip "$@"; }
+zip_compress() { zip_c "$@"; }
 zip_1() { zip_compress 1 "$@"; }
 zip_2() { zip_compress 2 "$@"; }
 zip_3() { zip_compress 3 "$@"; }
