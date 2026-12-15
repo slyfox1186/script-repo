@@ -34,6 +34,9 @@ rmf Delete files after confirmation
 rmd Delete directories after confirmation
 toa Take ownership of the entire current tree
 town Take ownership of selected paths
+resetperms Reset files and folders to default permissions
+_resetperms_help Print the resetperms help
+_resetperms_one Reset one item for resetperms
 _rsync_relative_source Prepare a relative source path for rsync
 rsr Copy a tree with rsync and keep the source
 rsrd Move a tree and delete copied source files

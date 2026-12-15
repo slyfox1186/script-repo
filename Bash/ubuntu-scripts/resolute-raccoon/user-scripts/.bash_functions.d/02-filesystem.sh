@@ -748,6 +748,142 @@ town() {
     ls -1AvhF --color --group-directories-first
 }
 
+# Defaults come from the umask, as if the item had just been created. Scripts and programs
+# keep execute so they still run. Only items you own are changed, because a system file's
+# correct mode (such as 600 on a secret) cannot be inferred from the umask.
+resetperms() {
+    local recursive dry_run arg target item mask file_mode exec_mode dir_mode
+    local want current magic b status changed same skipped
+    local -a targets=()
+    recursive=0
+    dry_run=0
+    status=0
+    changed=0
+    same=0
+    skipped=0
+
+    _resetperms_help() {
+        local b c n
+        b=''
+        c=''
+        n=''
+        if [[ -t 1 && ! -v NO_COLOR ]]; then
+            b=$'\033[1m'
+            c=$'\033[36m'
+            n=$'\033[0m'
+        fi
+        printf '%sresetperms%s  Reset files and folders to their default permissions\n\n' "$b" "$n"
+        printf '%sUSAGE%s\n' "$b" "$n"
+        printf '  resetperms [OPTIONS] PATH...\n\n'
+        printf '%sOPTIONS%s\n' "$b" "$n"
+        printf '  %s-r%s, %s--recursive%s   Also reset everything inside each folder\n' "$c" "$n" "$c" "$n"
+        printf '  %s-n%s, %s--dry-run%s     Show what would change without changing it\n' "$c" "$n" "$c" "$n"
+        printf '  %s-h%s, %s--help%s        Show this help\n\n' "$c" "$n" "$c" "$n"
+        printf '%sDEFAULTS%s (umask %s)\n' "$b" "$n" "$(umask)"
+        printf '  Files                    %03o\n' "$(( 0666 & ~8#$(umask) ))"
+        printf '  Scripts (#!) and ELF     %03o\n' "$(( 0777 & ~8#$(umask) ))"
+        printf '  Folders                  %03o\n\n' "$(( 0777 & ~8#$(umask) ))"
+        printf '%sSKIPPED%s\n' "$b" "$n"
+        printf '  Symlinks, items owned by someone else (run town first), your home folder\n'
+        printf '  and top-level system folders.\n\n'
+        printf '%sEXAMPLES%s\n' "$b" "$n"
+        printf '  resetperms notes.txt ~/tmp/report.pdf   Named files, relative or full paths\n'
+        printf '  resetperms *.jpg                         Every .jpg in this folder\n'
+        printf '  resetperms -r ~/tmp/project              A folder and everything in it\n'
+        printf '  resetperms -n -r .                       Preview this folder tree\n'
+    }
+
+    # One item: work out its default mode, then change it or report it.
+    _resetperms_one() {
+        item=$1
+        if [[ -L $item ]]; then
+            skipped=$((skipped + 1))
+            return 0
+        fi
+        if [[ ! -O $item ]]; then
+            printf 'Not yours, skipped: %s\n' "$item" >&2
+            skipped=$((skipped + 1))
+            return 0
+        fi
+        if [[ -d $item ]]; then
+            want=$dir_mode
+        else
+            want=$file_mode
+            magic=''
+            LC_ALL=C IFS= read -r -n 4 -d '' magic < "$item" 2>/dev/null
+            if [[ $magic == '#!'* || $magic == $'\x7fELF' ]]; then
+                want=$exec_mode
+            fi
+        fi
+        current=$(stat -c %a -- "$item") || { status=1; return 0; }
+        if (( 8#$current == 8#$want )); then
+            same=$((same + 1))
+            return 0
+        fi
+        # Five digits make GNU chmod also clear setuid and setgid on folders.
+        if (( dry_run == 0 )) && ! chmod "00$want" -- "$item"; then
+            status=1
+            return 0
+        fi
+        printf '  %s -> %s  %s\n' "$current" "$want" "$item"
+        changed=$((changed + 1))
+    }
+
+    while (($# > 0)); do
+        arg=$1
+        case "$arg" in
+            -r|--recursive) recursive=1 ;;
+            -n|--dry-run) dry_run=1 ;;
+            -h|--help) _resetperms_help; return 0 ;;
+            --recursive=*|--dry-run=*|--help=*)
+                printf 'resetperms: %s takes no value\n' "${arg%%=*}" >&2
+                return 2 ;;
+            --) shift; targets+=("$@"); break ;;
+            -?*)
+                printf 'resetperms: unknown option %s (see resetperms --help)\n' "$arg" >&2
+                return 2 ;;
+            *) targets+=("$arg") ;;
+        esac
+        shift
+    done
+    if ((${#targets[@]} == 0)); then
+        printf 'Usage: resetperms [-r] [-n] PATH...  (resetperms --help for more)\n' >&2
+        return 2
+    fi
+
+    mask=$(umask)
+    printf -v file_mode '%03o' "$(( 0666 & ~8#$mask ))"
+    printf -v exec_mode '%03o' "$(( 0777 & ~8#$mask ))"
+    dir_mode=$exec_mode
+
+    for target in "${targets[@]}"; do
+        if [[ ! -e $target && ! -L $target ]]; then
+            printf 'Not found: %s\n' "$target" >&2
+            status=1
+            continue
+        fi
+        if _is_protected_path "$target"; then
+            printf 'Refusing to change %s\n' "$target" >&2
+            status=1
+            continue
+        fi
+        if (( recursive == 1 )) && [[ -d $target && ! -L $target ]]; then
+            while IFS= read -r -d '' item; do
+                _resetperms_one "$item"
+            done < <(find -P "$target" -print0)
+        else
+            _resetperms_one "$target"
+        fi
+    done
+
+    b='Would change'
+    (( dry_run == 1 )) || b='Changed'
+    printf '%s %d, already default %d, skipped %d\n' "$b" "$changed" "$same" "$skipped"
+    unset -f _resetperms_help _resetperms_one
+    return "$status"
+}
+
+
 
 # ==============================================================================
 # RSYNC

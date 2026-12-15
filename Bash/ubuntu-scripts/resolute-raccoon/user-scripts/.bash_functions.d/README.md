@@ -30,6 +30,8 @@ source ~/.bash_functions
 
 `run-opencode` in `13-ai-tools.sh` opens the current directory on JSERVERPC. Give it a relative or absolute path to open another directory. Use `run-opencode -c` to continue here or `run-opencode --continue "../another project"` to resume elsewhere. The launcher enables automatic approval unless denied. Use `--no-auto` to ask.
 
+`resetperms PATH...` (both PCs, in `02_filesystem.sh`) resets files and folders you own to the umask defaults: 644 for files; 755 for folders, scripts and programs. It skips symlinks, items owned by someone else and protected folders. `-r` also resets everything inside each folder, `-n` previews, and `resetperms --help` shows examples.
+
 `hfl` (JSERVERPC) lists the Hub cache. Use `hfl --sort month` for most recently accessed first or `hfl --sort size` for largest first. It also accepts the options from `hf cache ls`.
 
 `hfrm OWNER/MODEL` removes the whole local cache entry, including revisions and refs. Pass several model IDs on the same line for one confirmation, or paste their full `model/OWNER/MODEL` IDs from `hfl`. With one model, a filename or quoted pattern such as `'FOLDER_01/*'` selects only matching files. If a bare second argument matches both a file and a cached model ID, the file takes precedence. Use `model/OWNER/MODEL` to select the model or `./path/to/file` to explicitly select a file. Add `--dry-run` before the IDs to preview.
