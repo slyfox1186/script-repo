@@ -15,7 +15,7 @@ Everything is in `user-scripts/` and belongs in your home directory:
 | `.bash_aliases.d/` | Aliases grouped by topic, including APT, Docker, navigation, and editors |
 | `.bash_functions.d/` | Functions grouped by topic, `01-gui-apps.sh` to `14-utilities.sh` |
 | `.bash_functions.d/startup/` | `pip.sh` uses `~/.local/bin/pip-aria2` for installs when executable. `reminders.sh` displays due entries from `~/.config/reminders.tsv`. |
-| `.local/bin/pip-aria2` | Lets pip select packages, downloads them in parallel with aria2c and checks cached files against the SHA-256 hashes in pip’s report. Falls back to regular pip if acceleration fails. |
+| `.local/bin/pip-aria2` | Lets pip select packages, downloads them in parallel with aria2c and checks each file against the SHA-256 hash in pip’s report. Only the files selected for that install are offered from the shared cache. The explicit `--dry-run` flag goes straight to pip. Falls back to regular pip if acceleration fails. |
 | `.bash_functions.d/claudecmd_progress.py` | Live progress display used by `claudecmd` |
 | `.bash_profile`, `.profile`, `.bash_logout` | Login shell files |
 | `.inputrc`, `.nanorc` | Readline and nano settings |
@@ -24,38 +24,28 @@ Everything is in `user-scripts/` and belongs in your home directory:
 
 ## Installation
 
-This is a personal snapshot, so review the paths in each file before installing. Run these commands from this folder. The first block backs up every file the copy replaces and stops if anything fails:
+Review the paths in this personal snapshot and run the following block from this folder. It saves the previous files in a private backup directory and replaces the two module directories as units. Copying each entry separately preserves the permissions of your home directory, `~/.local` and `~/.local/bin`.
 
 ```bash
 (
     set -e
-    backup=~/dotfiles-backup-$(date +%Y%m%d-%H%M%S)
-    mkdir -m 700 "$backup"
-    for name in .bashrc .bash_aliases .bash_aliases.d .bash_functions.d \
-                .bash_profile .profile .bash_logout .inputrc .nanorc; do
-        if [[ -e ~/$name ]]; then
-            cp -a ~/"$name" "$backup"/
-        fi
+    files=(.bash_aliases .bash_aliases.d .bash_functions.d .bash_profile .profile
+           .bash_logout .inputrc .nanorc .local/bin/pip-aria2 .bashrc)
+    for name in "${files[@]}"; do
+        [[ -r "user-scripts/$name" ]] || { printf 'Missing user-scripts/%s\n' "$name" >&2; exit 1; }
     done
-    if [[ -e ~/.local/bin/pip-aria2 || -L ~/.local/bin/pip-aria2 ]]; then
-        mkdir -p "$backup/.local/bin"
-        cp -a ~/.local/bin/pip-aria2 "$backup/.local/bin/"
-    fi
-    echo "Backup saved in $backup"
+    backup=$(mktemp -d "$HOME/dotfiles-backup.XXXXXXXX")
+    printf 'Backup directory: %s\n' "$backup"
+    command mkdir -p "$backup/.local/bin" "$HOME/.local/bin"
+    for name in "${files[@]}"; do
+        if [[ -e "$HOME/$name" || -L "$HOME/$name" ]]; then
+            command mv -T -- "$HOME/$name" "$backup/$name"
+        fi
+        command cp -aT -- "user-scripts/$name" "$HOME/$name"
+    done
+    printf 'Installed. Open a new Bash session.\n'
 )
 ```
-
-Continue only if it printed `Backup saved in ...`. The parentheses run it in a subshell, so a failure stops the backup without closing your terminal.
-
-Then install. Replace both module directories so older files cannot override the new definitions:
-
-```bash
-rm -rf ~/.bash_aliases.d ~/.bash_functions.d
-cp -a user-scripts/. ~/
-exec bash -l
-```
-
-`exec bash -l` starts a fresh shell, so functions from the old files do not stay defined.
 
 ## Requirements
 

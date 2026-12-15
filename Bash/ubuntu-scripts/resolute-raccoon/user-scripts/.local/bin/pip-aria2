@@ -78,17 +78,17 @@ def artifact_name(url: str) -> str | None:
     return name
 
 
-def report_artifacts(report: object) -> dict[str, tuple[str, str | None]]:
+def report_artifacts(report: object) -> dict[str, tuple[str, str]]:
     if not isinstance(report, dict) or report.get("version") != "1":
         raise ValueError("unsupported pip installation report version")
     install = report.get("install")
     if not isinstance(install, list):
-        raise ValueError("pip installation report has no install list")
+        raise TypeError("pip installation report has no install list")
 
-    artifacts: dict[str, tuple[str, str | None]] = {}
+    artifacts: dict[str, tuple[str, str]] = {}
     for item in install:
         if not isinstance(item, dict):
-            raise ValueError("pip installation report contains an invalid item")
+            raise TypeError("pip installation report contains an invalid item")
         download = item.get("download_info")
         if not isinstance(download, dict):
             continue
@@ -117,9 +117,9 @@ def report_artifacts(report: object) -> dict[str, tuple[str, str | None]]:
 
 
 def pending_artifacts(
-    artifacts: dict[str, tuple[str, str | None]],
-) -> dict[str, tuple[str, str | None]]:
-    pending: dict[str, tuple[str, str | None]] = {}
+    artifacts: dict[str, tuple[str, str]],
+) -> dict[str, tuple[str, str]]:
+    pending: dict[str, tuple[str, str]] = {}
     for filename, (url, expected) in artifacts.items():
         path = CACHE_DIR / filename
         control_path = path.with_name(f"{path.name}.aria2")
@@ -127,7 +127,7 @@ def pending_artifacts(
             pending[filename] = (url, expected)
             continue
         if path.is_file() and path.stat().st_size > 0:
-            if expected is None or sha256(path) == expected:
+            if sha256(path) == expected:
                 continue
             path.unlink()
         pending[filename] = (url, expected)
@@ -136,13 +136,15 @@ def pending_artifacts(
 
 def download_with_aria2(
     aria2_executable: str,
-    artifacts: dict[str, tuple[str, str | None]],
+    artifacts: dict[str, tuple[str, str]],
 ) -> bool:
     pending = pending_artifacts(artifacts)
     if not pending:
         return True
     try:
-        aria2_arguments = shlex.split(os.environ.get("PIP_ARIA2_ARGS", DEFAULT_ARIA2_ARGS))
+        aria2_arguments = shlex.split(
+            os.environ.get("PIP_ARIA2_ARGS", DEFAULT_ARIA2_ARGS)
+        )
     except ValueError as error:
         sys.stderr.write(f"[pip-aria2] invalid PIP_ARIA2_ARGS: {error}\n")
         return False
@@ -160,10 +162,11 @@ def download_with_aria2(
             input_path = Path(input_file.name)
             for filename, (url, expected) in pending.items():
                 input_file.write(f"{url}\n  out={filename}\n")
-                if expected:
-                    input_file.write(f"  checksum=sha-256={expected}\n")
+                input_file.write(f"  checksum=sha-256={expected}\n")
 
-        sys.stderr.write(f"[pip-aria2] fetching {len(pending)} package file(s) via aria2c...\n")
+        sys.stderr.write(
+            f"[pip-aria2] fetching {len(pending)} package file(s) via aria2c...\n"
+        )
         command = [
             aria2_executable,
             "--dir",
@@ -221,25 +224,25 @@ def accelerated_install(pip_executable: str, arguments: list[str]) -> int:
             if not download_with_aria2(aria2_executable, artifacts):
                 raise AccelerationError("aria2c download or checksum validation failed")
 
-            # --no-index guarantees the accelerated attempt consumes verified local artifacts.
-            # Source builds can discover extra build-time dependencies after the dry run; retrying
-            # the untouched command preserves pip's behavior if that offline attempt cannot finish.
-            local_arguments = [
-                "install",
-                "--no-index",
-                "--find-links",
-                str(CACHE_DIR),
-                *arguments[1:],
-            ]
-            local_result = run_real_pip(pip_executable, local_arguments)
+            # A shared --find-links directory can let an unrelated cached version
+            # win over the one pip selected. Hard links avoid copying large wheels.
+            with tempfile.TemporaryDirectory(dir=CACHE_DIR) as selected:
+                for filename in artifacts:
+                    (Path(selected) / filename).hardlink_to(CACHE_DIR / filename)
+                local_arguments = [
+                    "install",
+                    "--no-index",
+                    "--find-links",
+                    selected,
+                    *arguments[1:],
+                ]
+                local_result = run_real_pip(pip_executable, local_arguments)
             if local_result == 0:
                 return 0
-            raise AccelerationError(
-                "the verified-cache install could not satisfy a late build dependency"
-            )
+            raise AccelerationError("pip could not install from the selected files")
     except AccelerationError as error:
         return fallback(pip_executable, arguments, str(error))
-    except (OSError, UnicodeError, ValueError, json.JSONDecodeError) as error:
+    except (OSError, TypeError, ValueError) as error:
         return fallback(pip_executable, arguments, f"accelerated path failed ({error})")
 
 
@@ -249,7 +252,12 @@ def main() -> int:
     if pip_executable is None:
         sys.stderr.write("pip is not available on PATH\n")
         return 127
-    if not arguments or arguments[0] != "install" or os.environ.get("PIP_ARIA2_DISABLE"):
+    if (
+        not arguments
+        or arguments[0] != "install"
+        or "--dry-run" in arguments
+        or os.environ.get("PIP_ARIA2_DISABLE")
+    ):
         return run_real_pip(pip_executable, arguments)
     return accelerated_install(pip_executable, arguments)
 
