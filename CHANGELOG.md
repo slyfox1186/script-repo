@@ -9,6 +9,11 @@ Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: recor
 - Both `.bash_functions.d/CLEANUP.md` files are untracked and ignored: they record one local cleanup session rather than any part of the scripts. The two READMEs, `Bash/arch-linux/README.md` and the download list in `arch-scripts.sh` no longer reference them. This reverses the earlier "kept after review" decision below.
 - `fs_info` (`02-filesystem.sh`) uses 4-space indentation throughout instead of 5, 9 and 14, and drops two comments that only named the colors. `start_service`'s help (`06-system-admin.sh`) calls `systemctl enable --now` the same thing instead of "the powerful" one.
 
+## 2026-12-14 Take-ownership registry files and noble's `adt`
+
+- `take-ownership-add.reg` and `take-ownership-add-hidden.reg`: removed a stray `Maximized` from the "Change to SYSTEM" command (`2>NUL Maximized& PAUSE`) and a stray `Maximized` line between two registry keys, which regedit would reject.
+- Noble's `adt()` downloaded `add-video-to-json.py` and `batch-downloader.py`, which do not exist (HTTP 404); it now downloads `add_video_to_json.py` and `batch_downloader.py`. That file's `local` declarations now declare and assign on separate lines.
+
 ## 2026-12-14 Browser User-Agent for the public entry points
 
 - The seven scripts that short links serve and that downloaded with no User-Agent now send `$USER_AGENT`, else the current Chrome one from `user-agent-lookup.sh`: `arch-scripts.sh`, `bookworm-scripts.sh`, `raspi-scripts.sh`, `build-all-git.sh`, `download-ffmpeg-scripts.sh`, `install-gentoo.sh` and `download_master.py`. Their servers (GitHub, the short links, Gentoo's mirrors) also accept wget's and requests' own, so a failed lookup is reported and the downloads continue; an invalid `USER_AGENT` stops them with an explanation.

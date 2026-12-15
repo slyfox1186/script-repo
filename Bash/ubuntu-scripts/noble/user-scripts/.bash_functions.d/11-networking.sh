@@ -104,9 +104,10 @@ padl() {
 
 # Aria2c batch downloader
 adt() {
-    local json_script="add-video-to-json.py"
-    local run_script="batch-downloader.py"
-    local repo_base="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/aria2"
+    local json_script run_script repo_base
+    json_script="add_video_to_json.py"
+    run_script="batch_downloader.py"
+    repo_base="https://raw.githubusercontent.com/slyfox1186/script-repo/main/Python/aria2"
 
     # Check and download Python scripts if they don't exist
     for script in "$json_script" "$run_script"; do
@@ -167,7 +168,8 @@ dlu() {
 # Check Port Numbers
 check_port() {
     local choice key name pid port protocol
-    local process_found=false
+    local process_found
+    process_found=false
     local -A pid_protocol_map=()
 
     if (($# > 0)); then
@@ -224,13 +226,15 @@ check_port() {
 }
 
 port_manager() (
-    local action=""
-    local port_number=""
-    local verbose=false
+    local action port_number verbose
+    action=""
+    port_number=""
+    verbose=false
 
     # Display Help Menu
     display_help() {
-        local function_name="port_manager"
+        local function_name
+        function_name="port_manager"
         echo "Usage: $function_name [options] <action> [port]"
         echo
         echo "Options:"
@@ -262,7 +266,8 @@ port_manager() (
 
     # Log function
     log_action() {
-        local log_file="/var/log/port_manager.log"
+        local log_file
+        log_file="/var/log/port_manager.log"
         echo "$(date): $1" | sudo tee -a $log_file > /dev/null
     }
 
@@ -627,7 +632,10 @@ port_manager() (
 
 # Mount Network Drive
 mnd() (
-    local drive_ip="${WINDOWS_SHARE_HOST:-}" drive_name="${WINDOWS_SHARE_NAME:-}" mount_point="m"
+    local drive_ip drive_name mount_point
+    drive_ip="${WINDOWS_SHARE_HOST:-}"
+    drive_name="${WINDOWS_SHARE_NAME:-}"
+    mount_point="m"
     local user_choice
 
     is_mounted() {

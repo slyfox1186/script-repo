@@ -36,13 +36,13 @@ Windows Registry Editor Version 5.00
 "Icon"="imageres.dll,143"
 
 [HKEY_CLASSES_ROOT\AllFilesystemObjects\shell\Take_Ownership\shell\04Set_SYSTEM\command]
-@="powershell.exe -NoP -W Hidden -C \"Start-Process cmd.exe -WindowStyle Maximized -Args '/T:0A /D /C icacls.exe \\\"%1\\\" /setowner \\\"SYSTEM\\\" /T /C /L 2>NUL Maximized& PAUSE' -Verb RunAs\""
+@="powershell.exe -NoP -W Hidden -C \"Start-Process cmd.exe -WindowStyle Maximized -Args '/T:0A /D /C icacls.exe \\\"%1\\\" /setowner \\\"SYSTEM\\\" /T /C /L 2>NUL & PAUSE' -Verb RunAs\""
 "IsolatedCommand"="powershell.exe -NoP -W Hidden -C \"Start-Process cmd.exe -WindowStyle Maximized -Args '/T:0A /D /C icacls.exe \\\"%1\\\" /setowner \\\"SYSTEM\\\" /T /C /L 2>NUL & PAUSE' -Verb RunAs\""
 
 [HKEY_CLASSES_ROOT\AllFilesystemObjects\shell\Take_Ownership\shell\05Set_TrustedInstaller]
 @="Change to TrustedInstaller"
 "Icon"="imageres.dll,-5356"
-Maximized
+
 [HKEY_CLASSES_ROOT\AllFilesystemObjects\shell\Take_Ownership\shell\05Set_TrustedInstaller\command]
 @="powershell.exe -NoP -W Hidden -C \"Start-Process cmd.exe -WindowStyle Maximized -Args '/T:0A /D /C icacls.exe \\\"%1\\\" /setowner \\\"NT Service\\TrustedInstaller\\\" /T /C /L 2>NUL & PAUSE' -Verb RunAs\""
 "IsolatedCommand"="powershell.exe -NoP -W Hidden -C \"Start-Process cmd.exe -WindowStyle Maximized -Args '/T:0A /D /C icacls.exe \\\"%1\\\" /setowner \\\"NT Service\\TrustedInstaller\\\" /T /C /L 2>NUL & PAUSE' -Verb RunAs\""
