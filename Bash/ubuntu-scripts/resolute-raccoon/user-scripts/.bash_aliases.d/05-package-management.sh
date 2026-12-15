@@ -12,7 +12,7 @@
 alias install='c; sudo apt -y install'
 alias remove='c; sudo apt -y purge --autoremove'
 alias search='c; apt search'
-alias clean='c; sudo apt -y autoremove; sudo apt autoclean'
+alias clean='c; sudo apt -y autoremove && sudo apt autoclean'
 
 
 # ==============================================================================
@@ -28,4 +28,4 @@ alias ffc='c; ./configure --help'
 # INSTALLER SCRIPTS
 # ==============================================================================
 
-alias gus="bash <(curl -fsSL https://user-scripts.optimizethis.net)"
+alias gus='_run_download https://user-scripts.optimizethis.net --'

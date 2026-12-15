@@ -178,18 +178,22 @@ else
 # Update OS, then confirm the upgrade did not leave the box in a state that only
 # breaks at the next boot. apt exits 0 for both failures that `health` guards.
 update() {
+    local status
+    status=0
     if ! sudo apt update; then
+        status=1
         echo
         echo -e "${YELLOW}Note: 'apt update' reported an error above (usually one unreachable repo).${NC}"
         echo -e "${YELLOW}Package lists may be stale, so a new version could be missed.${NC}"
         echo -e "${YELLOW}Upgrading anyway from the lists already on disk.${NC}"
         echo
     fi
-    sudo apt -y full-upgrade
+    sudo apt -y full-upgrade || status=$?
     echo
-    showlist
+    showlist || status=1
     echo
-    health
+    health || status=1
+    return "$status"
 }
 
 
@@ -267,9 +271,10 @@ fix_key() {
         return 1
     fi
 
+    [[ -n ${USER_AGENT:-} ]] || { echo "USER_AGENT is unset." >&2; return 1; }
     downloaded=$(mktemp) || return
     key=$(mktemp) || { rm -f -- "$downloaded"; return 1; }
-    if ! curl -fsSL "$url" -o "$downloaded" || [[ ! -s "$downloaded" ]]; then
+    if ! curl -qfsSL --user-agent "$USER_AGENT" -o "$downloaded" -- "$url" || [[ ! -s "$downloaded" ]]; then
         printf 'The key download failed or was empty: %s\n' "$url" >&2
         rm -f -- "$downloaded" "$key"
         return 1
@@ -278,7 +283,7 @@ fix_key() {
         gpg --dearmor < "$downloaded" > "$key"
     else
         cp -- "$downloaded" "$key"
-    fi
+    fi || { rm -f -- "$downloaded" "$key"; return 1; }
     if ! gpg --show-keys -- "$key" > /dev/null 2>&1; then
         printf 'The download is not a valid OpenPGP key: %s\n' "$url" >&2
         rm -f -- "$downloaded" "$key"
@@ -373,7 +378,7 @@ dL() {
 # empty dpkg status makes APT include dependencies that are already installed
 # here.
 dl_apt() {
-    local package empty_status target
+    local package empty_status target listing
     local -a urls=()
     package="${1-}"
 
@@ -382,12 +387,16 @@ dl_apt() {
         return 1
     fi
 
+    [[ -n ${USER_AGENT:-} ]] || { echo "USER_AGENT is unset." >&2; return 1; }
     empty_status=$(mktemp) || return
-    # apt-get, not apt: apt prints an install summary on stdout even with -qq,
-    # which would corrupt the URI list.
-    mapfile -t urls < <(apt-get -o Dir::State::status="$empty_status" \
-        --print-uris -qq install -- "$package" | cut -d"'" -f2)
+    if ! listing=$(apt -o Dir::State::status="$empty_status" \
+        --print-uris -qq install -- "$package"); then
+        rm -f -- "$empty_status"
+        return 1
+    fi
     rm -f -- "$empty_status"
+    # apt includes its human-readable summary before the quoted URIs.
+    mapfile -t urls < <(awk -F"'" '/^\047https?:\/\// {print $2}' <<< "$listing")
     if ((${#urls[@]} == 0)); then
         printf 'APT found nothing to download for: %s\n' "$package" >&2
         return 1
@@ -395,20 +404,19 @@ dl_apt() {
 
     target="$PWD/$package-debs"
     mkdir -p -- "$target" || return
-    wget --show-progress -cq -P "$target" -- "${urls[@]}" || return
+    wget --user-agent="$USER_AGENT" --show-progress -cq -P "$target" -- "${urls[@]}" || return
     printf '%d package files saved in %s\n' "${#urls[@]}" "$target"
 }
 
 rm_deb() {
-    local fname
-
-    if [[ -n "$1" ]]; then
-        sudo dpkg -r "$(dpkg -f "$1" Package)"
-    else
-        read -r -p "Please enter the Debian FILE name: " fname
-        clear
-        sudo dpkg -r "$(dpkg -f "$fname" Package)"
+    local fname package
+    fname=${1-}
+    if [[ -z $fname ]]; then
+        read -r -p "Please enter the Debian FILE name: " fname || return 1
     fi
+    package=$(dpkg -f -- "$fname" Package) || return
+    [[ -n $package ]] || return 1
+    sudo dpkg -r -- "$package"
 }
 
 

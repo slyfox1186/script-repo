@@ -234,49 +234,41 @@ git_quick_commit() {
 }
 
 # Git status for all repositories in current directory
-git_status_all() {
-    local found_repos dir unpushed _nullglob_state
-    echo "Git Status for All Repositories"
-    echo "=================================="
-    echo
-
+git_status_all() (
+    local found_repos dir unpushed changes status
+    printf 'Git Status for All Repositories\n==================================\n\n'
     found_repos=0
-    _nullglob_state=$(shopt -p nullglob)
+    status=0
     shopt -s nullglob
 
     for dir in */; do
-        if [[ -d "$dir/.git" ]]; then
-            ((found_repos++))
-            echo "Repository: $dir"
-            printf '%40s\n' '' | tr ' ' '='
-
-            (
-                cd "$dir" || exit 1
-
-                if git diff-index --quiet HEAD --; then
-                    echo "Clean working directory"
-                else
-                    echo "Uncommitted changes:"
-                    git status --porcelain | head -n 5
-                fi
-
-                unpushed=$(git log --oneline '@{u}..' 2>/dev/null | wc -l)
-                if [[ $unpushed -gt 0 ]]; then
-                    echo "Unpushed commits: $unpushed"
-                fi
-            )
-            echo
+        [[ -d $dir/.git || -f $dir/.git ]] || continue
+        ((++found_repos))
+        printf 'Repository: %s\n========================================\n' "$dir"
+        if ! changes=$(git -C "$dir" status --porcelain); then
+            status=1
+            continue
         fi
+        if [[ -z $changes ]]; then
+            echo "Clean working directory"
+        else
+            echo "Uncommitted changes:"
+            head -n 5 <<< "$changes"
+        fi
+        if unpushed=$(git -C "$dir" rev-list --count '@{u}..HEAD' 2>/dev/null) &&
+            (( unpushed > 0 )); then
+            printf 'Unpushed commits: %d\n' "$unpushed"
+        fi
+        echo
     done
 
-    eval "$_nullglob_state"
-
-    if [[ $found_repos -eq 0 ]]; then
+    if (( found_repos == 0 )); then
         echo "No Git repositories found in current directory"
     else
         echo "Checked $found_repos repositories"
     fi
-}
+    return "$status"
+)
 
 # Enhanced Git utilities
 git_utils() {

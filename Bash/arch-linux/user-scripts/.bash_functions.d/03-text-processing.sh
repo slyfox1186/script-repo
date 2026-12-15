@@ -254,7 +254,7 @@ rpt() {
     done
     if [[ -n $exclude_regex ]]; then
       rc=0
-      [[ '' =~ $exclude_regex ]] || rc=$?
+      [[ '' =~ $exclude_regex ]] || rc=${PIPESTATUS[0]}
       if (( rc == 2 )); then
         printf 'Error: Invalid exclusion regular expression.\n' >&2
         return 1

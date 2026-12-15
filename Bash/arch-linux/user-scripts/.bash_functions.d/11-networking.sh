@@ -396,6 +396,10 @@ _run_download() (
     fi
     _review_download "$1" "$script" "$action" || return
     bash -n -- "$script" || return
+    if [[ ${2-} == -- ]]; then
+        bash "$script" "${@:3}"
+        return
+    fi
     if [[ ${3-} == clang ]]; then
         "${command[@]}" bash "$script" --help || return
     fi
@@ -977,14 +981,11 @@ speed_test() {
 # Print the current Chrome user agent from the same remote lookup ~/.bashrc
 # uses to set USER_AGENT.
 getua() {
-    local ua
-    ua=$(curl -qfsS --max-time 10 \
+    local ua script
+    script=$(curl -qfsS --max-time 10 \
         --user-agent "${USER_AGENT:?USER_AGENT is not set}" \
-        "https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh" |
-        timeout 15 bash -s -- "$@")
-
-    # When curl fails, bash reads an empty script and still exits 0, so test
-    # the output.
+        "https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh") || return
+    ua=$(timeout 15 bash -s -- "$@" <<< "$script") || return
     if [[ "$ua" != Mozilla/* ]]; then
         printf 'Error: the user agent lookup failed.\n' >&2
         return 1

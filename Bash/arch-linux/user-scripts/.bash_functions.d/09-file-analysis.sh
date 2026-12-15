@@ -69,7 +69,7 @@ large_files() {
 # The big_file and media shortcuts keep their own output formats.
 find_large() (
     set -o pipefail
-    local count min_size type_filter search_mode opt
+    local count min_size type_filter search_mode option
     count=10
     min_size=""
     type_filter=""
@@ -83,12 +83,12 @@ find_large() (
         esac
         case $1 in
             -c|--count|-s|--min-size|-t|--type)
-                opt=$1
+                option=$1
                 if [[ -z ${2-} || $2 == -* ]]; then
-                    printf 'find_large: %s needs a value\n' "$opt" >&2
+                    printf 'find_large: %s needs a value\n' "$option" >&2
                     return 2
                 fi
-                case $opt in
+                case $option in
                     -c|--count) count=$2 ;;
                     -s|--min-size) min_size=$2 ;;
                     -t|--type) type_filter=$2 ;;

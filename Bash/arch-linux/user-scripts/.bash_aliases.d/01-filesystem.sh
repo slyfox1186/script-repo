@@ -24,10 +24,10 @@ alias vdir='vdir --color=auto'
 # ==============================================================================
 
 # Navigate upward through parent directories.
-alias cd..='cd .. && cl'
-alias cd...='cd ../.. && cl'
-alias cd....='cd ../../.. && cl'
-alias cd.....='cd ../../../.. && cl'
+alias cd..='cd ..'
+alias cd...='cd ../..'
+alias cd....='cd ../../..'
+alias cd.....='cd ../../../..'
 
 
 # ==============================================================================
@@ -43,7 +43,9 @@ alias cde='pushd /etc && cl'
 # AI development tools
 # ------------------------------------------------------------------------------
 alias cdclaude='pushd ~/.claude && cl'
+alias ccmd='pushd ~/.claude/commands/ && cl'
 alias cdcodex='pushd ~/.codex && cl'
+alias cskills='pushd ~/.codex/skills/ && cl'
 
 # Application projects
 # ------------------------------------------------------------------------------

@@ -28,7 +28,7 @@ alias ffc='c; ./configure --help'
 # INSTALLER SCRIPTS
 # ==============================================================================
 
-alias gus="bash <(curl -fsSL https://user-scripts.optimizethis.net)"
+alias gus="_run_download https://user-scripts.optimizethis.net --"
 
 
 # ==============================================================================

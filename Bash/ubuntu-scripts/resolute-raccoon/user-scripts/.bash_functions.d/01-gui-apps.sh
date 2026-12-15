@@ -71,9 +71,9 @@ www() {
 
     if [[ ${input,,} =~ $url_regex ]]; then
         url=$input
-        [[ $url =~ ^https?:// ]] || url="https://$url"
+        [[ ${url,,} =~ ^https?:// ]] || url="https://$url"
     else
-        url="https://www.google.com/search?q=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote_plus(sys.argv[1]))' "$input")" || return 1
+        url="https://www.google.com/search?q=$("$HOME/miniconda3/bin/python" -c 'import sys, urllib.parse; print(urllib.parse.quote_plus(sys.argv[1]))' "$input")" || return 1
     fi
     nohup "$browser" --new-tab "$url" &>/dev/null &
 }
@@ -102,7 +102,7 @@ tkan() {
 # ==============================================================================
 
 rftn() {
-    rm -rf -- "$HOME/.cache/thumbnails"
+    rm -rf -- "$HOME/.cache/thumbnails" || return
     echo "Thumbnail cache cleared."
 }
 

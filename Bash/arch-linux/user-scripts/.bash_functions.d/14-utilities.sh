@@ -88,10 +88,12 @@ func_cat() {
 
 sbrc() {
     # Sourcing ~/.bashrc can cd to $HOME, so put the cwd back afterwards.
-    local _pwd
+    local _pwd status
+    status=0
     _pwd="$PWD"
-    source "$HOME/.bashrc"
-    [[ "$PWD" != "$_pwd" && -d "$_pwd" ]] && { cd "$_pwd" || return; }
+    source "$HOME/.bashrc" || status=$?
+    if [[ $PWD != "$_pwd" ]]; then builtin cd -- "$_pwd" || return; fi
+    (( status == 0 )) || return "$status"
     clear; ls -1AhFv --color --group-directories-first
 }
 
@@ -152,7 +154,8 @@ cfp() {
         pipe="$*"
     fi
 
-    readlink -fn "$pipe" | xclip -i -selection clipboard
+    IFS= read -r -d '' pipe < <(readlink -fz -- "$pipe") || return 1
+    printf '%s' "$pipe" | xclip -i -selection clipboard || return
     clear
 }
 
@@ -170,7 +173,7 @@ ct() {
     else
         pipe="$*"
     fi
-    echo "$pipe" | xclip -i -rmlastnl -selection clipboard
+    printf '%s' "$pipe" | xclip -i -selection clipboard
 }
 
 
@@ -183,39 +186,23 @@ st() {
     date +%r
 }
 
-# Add this to ~/.bashrc or ~/.bash_aliases, then run `source ~/.bashrc`
 gettime() {
-  # Color setup
-  local CYAN RESET
-  CYAN=$(tput setaf 6)
-  RESET=$(tput sgr0)
-
-  # Time & date
-  local local_time date_full utc_time epoch
-  local_time=$(date +"%H:%M:%S")
-  date_full=$(date +"%A, %d %B %Y")
-  utc_time=$(date -u +"%H:%M:%S")
-  epoch=$(date +%s)
-
-  # Day-of-year and ISO week
-  local day_year week_num
-  day_year=$(date +"%j")
-  week_num=$(date +"%V")
-
-  # Timezone detection
-  if command -v timedatectl &>/dev/null; then
-    local tz_name
-    tz_name=$(timedatectl show -p Timezone --value)
-  else
-    local tz_name
-    tz_name=$(date +"%Z")
+  local CYAN RESET local_time date_full utc_time epoch day_year week_num tz_name tz_offset up fields
+  CYAN='' RESET=''
+  if [[ -t 1 && ! -v NO_COLOR && ${TERM:-dumb} != dumb ]]; then
+    CYAN=$'\e[36m' RESET=$'\e[0m'
   fi
-  local tz_offset
-  tz_offset=$(date +"%:::z")
-
-  # Uptime
-  local up
-  up=$(uptime -p | sed 's/up //')
+  printf -v epoch '%(%s)T' -1
+  fields=$(date -d "@$epoch" '+%T|%A, %d %B %Y|%j|%V|%Z|%:::z') || return
+  IFS='|' read -r local_time date_full day_year week_num tz_name tz_offset <<< "$fields"
+  utc_time=$(date -u -d "@$epoch" +%T) || return
+  if [[ -z ${TZ-} ]] && command -v timedatectl >/dev/null; then
+    if fields=$(timedatectl show -p Timezone --value 2>/dev/null) && [[ -n $fields ]]; then
+      tz_name=$fields
+    fi
+  fi
+  up=$(uptime -p) || return
+  up=${up#up }
 
   # Output
   echo -e "${CYAN}Local Time:${RESET}    ${local_time}"
@@ -281,7 +268,7 @@ if [[ -f /etc/arch-release ]]; then
                 trap 'rm -rf -- "$dir"' EXIT
                 _review_download https://gcc.optimizethis.net \
                     "$dir/install_gcc.py" 'Run this script as your user' || exit
-                python3 "$dir/install_gcc.py"
+                "$HOME/miniconda3/bin/python" "$dir/install_gcc.py"
             ) ;;
           5) _run_download https://build-clang.optimizethis.net user clang ;;
           6) _run_download https://7zip.optimizethis.net ;;
@@ -297,7 +284,7 @@ if [[ -f /etc/arch-release ]]; then
                 ffs
             fi ;;
           9) _run_download https://ossl.optimizethis.net user openssl ;;
-          10) curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh ;;
+          10) _run_download https://sh.rustup.rs ;;
           11) _run_download https://build-tools.optimizethis.net sudo ;;
           12) _run_download https://aria2.optimizethis.net ;;
           13) sudo reflector --latest 20 --sort rate \

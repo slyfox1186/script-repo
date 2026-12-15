@@ -74,6 +74,10 @@ mf_enhanced() {
         read -rp "Enter template type (or press Enter for none): " template
     fi
 
+    if [[ -L $file || ( -e $file && ! -f $file ) ]]; then
+        printf 'Expected a regular file: %s\n' "$file" >&2
+        return 1
+    fi
     if [[ -f "$file" ]]; then
         echo "File already exists: $file"
         read -rp "Overwrite? (y/N): " confirm
@@ -81,14 +85,14 @@ mf_enhanced() {
     fi
 
     if [[ -n "$template" && -n "${templates[$template]}" ]]; then
-        echo -e "${templates[$template]}" > "$file"
+        printf '%b\n' "${templates[$template]}" > "$file" || return
         echo "Created $file with $template template"
     else
-        touch "$file"
+        touch -- "$file" || return
         echo "Created empty file: $file"
     fi
 
-    chmod 755 "$file"
+    chmod 755 -- "$file" || return
     clear; ls -1AhFv --color --group-directories-first
 }
 
@@ -109,15 +113,18 @@ mdir_enhanced() {
         [[ "$confirm" != "y" ]] && return 1
     fi
 
-    mkdir -p "$dir"
-    cd "$dir" || return 1
+    mkdir -p -- "$dir" || return
+    cd -- "$dir" || return
 
     if [[ "$init_git" == "y" ]]; then
-        git init
-        echo "# $(basename "$PWD")" > README.md
-        echo "Created README.md"
+        git init -b main || return
+        if [[ ! -e README.md && ! -L README.md ]]; then
+            printf '# %s\n' "${PWD##*/}" > README.md || return
+            echo "Created README.md"
+        fi
 
-        cat > .gitignore << 'EOF'
+        if [[ ! -e .gitignore && ! -L .gitignore ]]; then
+            cat > .gitignore << 'EOF' || return
 # OS generated files
 .DS_Store
 .DS_Store?
@@ -139,7 +146,8 @@ Thumbs.db
 *.tmp
 *.temp
 EOF
-        echo "Created .gitignore"
+            echo "Created .gitignore"
+        fi
     fi
 
     echo "Created directory: $dir"
@@ -170,6 +178,7 @@ ffind() {
     fi
     fpath=${fpath:-.}
 
+    [[ $fpath != -* ]] || fpath=./$fpath
     find_args=("$fpath" -iname "$fname")
     if [[ -n "$ftype" ]]; then
         case "$ftype" in
@@ -186,7 +195,7 @@ ffind() {
 
 # Improved find with better error handling and features
 ffind_enhanced() {
-    local fname ftype fpath max_depth case_sensitive results size modified items
+    local fname ftype fpath max_depth case_sensitive results result size modified items
     local -a find_args=()
     fname="$1"
     ftype="$2"
@@ -212,6 +221,7 @@ ffind_enhanced() {
         return 1
     fi
 
+    [[ $fpath != -* ]] || fpath=./$fpath
     find_args=("$fpath")
 
     if [[ -n "$max_depth" && "$max_depth" =~ ^[0-9]+$ ]]; then
@@ -235,8 +245,8 @@ ffind_enhanced() {
     echo
 
     results=0
-    while IFS= read -r result; do
-        ((results++))
+    while IFS= read -r -d '' result; do
+        ((++results))
 
         if [[ -f "$result" ]]; then
             size=$(du -h "$result" 2>/dev/null | cut -f1)
@@ -244,12 +254,13 @@ ffind_enhanced() {
                 xargs -I {} date -d '@{}' '+%Y-%m-%d %H:%M')
             echo "$result ($size, modified: $modified)"
         elif [[ -d "$result" ]]; then
-            items=$(find "$result" -maxdepth 1 2>/dev/null | wc -l)
-            echo "$result ($((items-1)) items)"
+            items=$(find "$result" -mindepth 1 -maxdepth 1 -printf . | wc -c)
+            echo "$result ($items items)"
         else
             echo "$result"
         fi
-    done < <(find "${find_args[@]}" 2>/dev/null)
+    done < <(find "${find_args[@]}" -print0)
+    wait "$!" || return 1
 
     echo
     if [[ $results -eq 0 ]]; then
@@ -261,7 +272,7 @@ ffind_enhanced() {
 
 # Smart file search with content preview
 search_files() {
-    local search_term file_pattern search_path show_content results matches
+    local search_term file_pattern search_path show_content results matches file status
     search_term="$1"
     file_pattern="${2:-*}"
     search_path="${3:-.}"
@@ -278,20 +289,27 @@ search_files() {
     echo "=================================================="
     echo
 
+    [[ $search_path != -* ]] || search_path=./$search_path
     results=0
-    while IFS= read -r file; do
-        ((results++))
-        matches=$(grep -c "$search_term" "$file" 2>/dev/null)
-        echo "$file ($matches matches)"
-
-        if [[ "$show_content" == "y" ]]; then
+    status=0
+    while IFS= read -r -d '' file; do
+        if matches=$(grep -c -- "$search_term" "$file"); then
+            ((++results))
+        else
+            case $? in
+                1) continue ;;
+                *) status=1; continue ;;
+            esac
+        fi
+        printf '%s (%s matches)\n' "$file" "$matches"
+        if [[ $show_content == y ]]; then
             echo "   Preview:"
-            grep -n "$search_term" "$file" 2>/dev/null | head -n 3 |
-                sed 's/^/   /'
+            grep -nm 3 -- "$search_term" "$file" | sed 's/^/   /'
             echo
         fi
-    done < <(find "$search_path" -name "$file_pattern" -type f \
-        -exec grep -l "$search_term" {} \; 2>/dev/null)
+    done < <(find "$search_path" -name "$file_pattern" -type f -print0)
+    wait "$!" || return 1
+    (( status == 0 )) || return 1
 
     if [[ $results -eq 0 ]]; then
         echo "No files found containing '$search_term'"
@@ -354,7 +372,7 @@ countf() {
 
 count_dir() {
     local keep_count
-    keep_count=$(find . -maxdepth 1 -type f | wc -l)
+    keep_count=$(find . -maxdepth 1 -type f -printf . | wc -c)
     echo "The total directory file count is (non-recursive): $keep_count"
     echo
 }
@@ -362,40 +380,32 @@ count_dir() {
 count_dirr() {
     local keep_count
     clear
-    keep_count=$(find . -type f | wc -l)
+    keep_count=$(find . -type f -printf . | wc -c)
     echo "The total directory file count is (recursive): $keep_count"
     echo
 }
 
-count_lines() {
-    local FILENAME
-    if [[ -z "$1" ]]; then
-        echo "Usage: count_lines \"<filename>\""
+count_lines() (
+    set -o pipefail
+    if [[ -z ${1-} ]]; then
+        printf 'Usage: count_lines "filename"\n' >&2
         return 1
     fi
+    find . -type f -name "$1" -exec wc -l --total=never -- {} + |
+        sort -nr |
+        awk '{n=$1; sub(/^[[:space:]]*[0-9]+[[:space:]]+/, ""); sub(/^\.\//, ""); print NR ". " $0 ": " n " lines"}'
+)
 
-    FILENAME="$1"
-
-    find ./ -type f -name "$FILENAME" -exec wc -l {} + 2>/dev/null |
-    grep -v total |
-    sort -nr |
-    awk '{sub(/^\.\//, "", $2); print NR ". " $2 ": " $1 " lines"}'
-}
-
-count_chars() {
-    local FILENAME
-    if [[ -z "$1" ]]; then
-        echo "Usage: count_chars \"<filename>\""
+count_chars() (
+    set -o pipefail
+    if [[ -z ${1-} ]]; then
+        printf 'Usage: count_chars "filename"\n' >&2
         return 1
     fi
-
-    FILENAME="$1"
-
-    find ./ -type f -name "$FILENAME" -exec wc -m {} + 2>/dev/null |
-    grep -v total |
-    sort -nr |
-    awk '{sub(/^\.\//, "", $2); print NR ". " $2 ": " $1 " chars"}'
-}
+    find . -type f -name "$1" -exec wc -m --total=never -- {} + |
+        sort -nr |
+        awk '{n=$1; sub(/^[[:space:]]*[0-9]+[[:space:]]+/, ""); sub(/^\.\//, ""); print NR ". " $0 ": " n " chars"}'
+)
 
 # Get system space specs
 fs_info() {
@@ -702,9 +712,9 @@ town() {
 # and programs keep execute so they still run. Only items you own are changed,
 # because a system file's correct mode (such as 600 on a secret) cannot be
 # inferred from the umask.
-resetperms() {
-    local recursive dry_run arg target item mask file_mode exec_mode dir_mode
-    local want current magic b status changed same skipped
+resetperms() (
+    local recursive dry_run arg target item mask file_mode exec_mode dir_mode \
+        want current magic b status changed same skipped
     local -a targets=()
     recursive=0
     dry_run=0
@@ -826,9 +836,11 @@ resetperms() {
             continue
         fi
         if (( recursive == 1 )) && [[ -d $target && ! -L $target ]]; then
+            [[ $target != -* ]] || target=./$target
             while IFS= read -r -d '' item; do
                 _resetperms_one "$item"
             done < <(find -P "$target" -print0)
+            wait "$!" || status=1
         else
             _resetperms_one "$target"
         fi
@@ -838,9 +850,8 @@ resetperms() {
     (( dry_run == 1 )) || b='Changed'
     printf '%s %d, already default %d, skipped %d\n' \
         "$b" "$changed" "$same" "$skipped"
-    unset -f _resetperms_help _resetperms_one
     return "$status"
-}
+)
 
 
 # ==============================================================================
@@ -901,9 +912,9 @@ rsrd() {
 # ==============================================================================
 
 # Quick backup utility
-quick_backup() {
-    local source_path backup_name backup_dir backup_size
-    source_path="$1"
+quick_backup() (
+    local source_path backup_name backup_dir backup_size archive temp
+    source_path="${1-}"
     backup_name="${2:-backup_$(date +%Y%m%d_%H%M%S)}"
     backup_dir="$HOME/backups"
 
@@ -918,7 +929,25 @@ quick_backup() {
         return 1
     fi
 
-    [[ ! -d "$backup_dir" ]] && mkdir -p "$backup_dir"
+    if [[ -d $source_path && ! -L $source_path ]]; then
+        source_path=$(realpath -e -- "$source_path") || return
+        if [[ $(realpath -m -- "$backup_dir")/ == "${source_path%/}/"* ]]; then
+            printf 'Backup destination is inside the source: %s\n' "$backup_dir" >&2
+            return 1
+        fi
+    fi
+    if [[ $backup_name == */* ]]; then
+        printf 'Expected a backup name without a path.\n' >&2
+        return 1
+    fi
+    mkdir -p -- "$backup_dir" || return
+    archive=$backup_dir/$backup_name.tar.gz
+    if [[ -e $archive || -L $archive ]]; then
+        printf 'Backup already exists: %s\n' "$archive" >&2
+        return 1
+    fi
+    temp=$(mktemp -- "$backup_dir/.backup.XXXXXXXX") || return
+    trap 'rm -f -- "$temp"' EXIT
 
     echo "Creating backup: $backup_name"
     echo "================================="
@@ -926,19 +955,12 @@ quick_backup() {
     echo "Destination: $backup_dir/$backup_name.tar.gz"
     echo
 
-    if tar -czf "$backup_dir/$backup_name.tar.gz" \
-        -C "$(dirname "$source_path")" "$(basename "$source_path")"; then
-        backup_size=$(du -h "$backup_dir/$backup_name.tar.gz" | cut -f1)
-        echo "Backup created successfully!"
-        echo "Size: $backup_size"
-        echo "Location: $backup_dir/$backup_name.tar.gz"
-    else
-        echo "Backup failed!"
-        return 1
-    fi
-}
+    tar -czf "$temp" -C "$(dirname -- "$source_path")" -- "$(basename -- "$source_path")" || return
+    ln -T -- "$temp" "$archive" || return
+    backup_size=$(du -h -- "$archive" | cut -f1)
+    printf 'Backup created successfully!\nSize: %s\nLocation: %s\n' "$backup_size" "$archive"
+)
 
-# List all backups
 list_backups() {
     local backup_dir
     backup_dir="$HOME/backups"
