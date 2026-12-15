@@ -8836,7 +8836,8 @@ def parse_args():
             "Updates and repairs run without confirmation by default. Repairs may "
             "upgrade packages, downgrade them when only an older release fits, or "
             "remove an unused package whose requirements cannot be satisfied. "
-            "Conda updates its own Python packages first, including pip. "
+            "If pip is missing, Conda installs it before the scan. "
+            "Conda updates its own Python packages first. "
             "Python and Conda itself stay in place. Packages already on a prerelease "
             "may advance within their release stage. Each run saves a private log in /tmp."
         ),
@@ -8854,8 +8855,8 @@ def parse_args():
         "--all",
         action="store_true",
         help=(
-            "Update all eligible packages without menus. Conda installs missing "
-            "pip first. Omit ENV to update each environment in sequence, ending with base"
+            "Update all eligible packages without menus. Omit ENV to update each "
+            "environment in sequence, ending with base"
         ),
     )
     choice.add_argument(
@@ -9458,7 +9459,7 @@ def _check_environment(target, root_prefix):
             prefix,
             dry_run=dry_run,
             repair=None if dry_run else functools.partial(repair_conda_damage, target),
-            allow_missing_pip=target.args.all,
+            allow_missing_pip=True,
         )
     if baseline.get("missing_pip"):
         if not _install_missing_pip(target):
