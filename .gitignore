@@ -148,6 +148,9 @@ dist/
 *.pid.lock
 .history/
 
+# Local GNU installer launcher
+/Bash/installer-scripts/gnu-software/a.sh
+
 # Local project notes and handoffs at any depth
 JEFF_*.md
 **/.bash_functions.d/CLEANUP.md
