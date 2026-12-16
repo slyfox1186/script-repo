@@ -26,6 +26,8 @@ Functions that load on only one PC:
 
 Open a new Bash terminal or SSH session to reload functions and aliases. This also clears definitions removed from the files.
 
+`driveinfo PATH` in `drive-info.sh` reports the disk behind a file, folder, mount point, partition or whole device. For example, use `driveinfo /home` or `driveinfo /dev/sdb`. It shows capacity, volumes, USB or PCIe link details, unpartitioned space, SMART logs and NVMe identification where available. Hardware queries use noninteractive sudo when needed. A missing health reading means the drive could not be assessed. Reports include serial numbers and filesystem IDs.
+
 `resetperms PATH...` (both PCs, in `02-filesystem.sh`) resets files and folders you own to the umask defaults: 644 for files; 755 for folders, scripts and programs. It skips symlinks, items owned by someone else and protected folders. `-r` also resets everything inside each folder, `-n` previews, and `resetperms --help` shows examples.
 
 `run-opencode` in `13-ai-tools.sh` opens the current directory on JSERVERPC. Give it a relative or absolute path to open another directory. Use `run-opencode -c` to continue here or `run-opencode --continue "../another project"` to resume elsewhere. The launcher enables automatic approval unless denied. Use `--no-auto` to ask.

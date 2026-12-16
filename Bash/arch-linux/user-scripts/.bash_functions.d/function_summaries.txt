@@ -175,6 +175,7 @@ large_files Rank files by size for one extension
 find_large Find large files or directories with filters
 file_size Count and sort file lines, words or bytes
 dsize Show disk usage by path with size filters
+driveinfo Show USB, SSD and hard drive specifications, partitions, usage and SMART health for a path or device
 size_kib Convert a size threshold to KiB
 _jpg_files_over_size Find JPEG files above a size threshold
 big_img List large JPEG images
