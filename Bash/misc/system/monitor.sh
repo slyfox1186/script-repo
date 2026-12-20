@@ -2,12 +2,12 @@
 
 # Live, color-coded view of filesystem events under a directory tree.
 # Based on: https://github.com/slyfox1186/script-repo/blob/main/Bash/misc/system/monitor.sh
-# Script version: 2.5
+# Script version: 2.6
 # Last update: 12-20-26
 #
 # Arguments take priority over the defaults below.
 
-VERSION="2.5"
+VERSION="2.6"
 PROG="${0##*/}"
 readonly VERSION PROG
 
@@ -319,13 +319,35 @@ relay_stderr() {
     done >&2
 }
 
+# Prints each pattern quoted, wrapping between patterns so that none is split across lines.
+print_patterns() {
+    local label re width used sep
+    label=$1
+    shift
+    width=$(tput cols 2>/dev/null) || width=80
+    printf '%s%-9s%s' "$C_NOTE" "$label" "$R"
+    used=9
+    sep=""
+    for re in "$@"; do
+        if [[ -n $sep ]] && (( used + ${#sep} + ${#re} + 2 > width )); then
+            printf '\n%9s' ''
+            used=9
+            sep=""
+        fi
+        printf "%s%s'%s%s%s'%s" "$sep" "$C_NOTE" "$C_ARG" "$re" "$C_NOTE" "$R"
+        (( used += ${#sep} + ${#re} + 2 ))
+        sep="  "
+    done
+    printf '\n'
+}
+
 print_header() {
     printf '%s%s%s %sv%s%s  watching %s%s%s\n' "$B" "$PROG" "$R" "$C_DEF" "$VERSION" "$R" "$C_DIR" "$monitor_dir" "$R"
-    printf '%sevents:%s %s' "$C_NOTE" "$R" "$events"
-    (( ${#exclude_res[@]} )) && printf '   %sexclude:%s %s' "$C_NOTE" "$R" "${exclude_res[*]}"
-    (( ${#include_res[@]} )) && printf '   %sinclude:%s %s' "$C_NOTE" "$R" "${include_res[*]}"
-    [[ -n $log_file ]]   && printf '   %slog:%s %s' "$C_NOTE" "$R" "$log_file"
-    printf '   %sCtrl-C to stop%s\n' "$C_NOTE" "$R"
+    printf '%s%-9s%s%s\n' "$C_NOTE" events: "$R" "$events"
+    (( ${#exclude_res[@]} )) && print_patterns exclude: "${exclude_res[@]}"
+    (( ${#include_res[@]} )) && print_patterns include: "${include_res[@]}"
+    [[ -n $log_file ]] && printf '%s%-9s%s%s\n' "$C_NOTE" log: "$R" "$log_file"
+    printf '%sCtrl-C to stop%s\n' "$C_NOTE" "$R"
 }
 
 print_summary() {
