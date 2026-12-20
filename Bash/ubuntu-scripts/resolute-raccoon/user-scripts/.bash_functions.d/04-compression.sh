@@ -10,55 +10,65 @@
 # EXTRACT
 # ==============================================================================
 
-# Extracts every supported archive in the current folder. Multi-file archives go
-# into a folder named after the archive; when an archive holds a single
-# top-level folder, its contents are placed there directly. Single-file .gz,
-# .bz2, .xz and .lz files are decompressed beside the original, which is kept.
-# Returns 1 if any archive failed.
+# Stage beside the destination so publication needs only a no-clobber rename.
 untar() (
-    local archive dirname lower source_dir staging status
-    local -a items=()
+    local archive lower dest decoder status
     status=0
+    unset GLOBIGNORE
+    shopt -u failglob
+    shopt -s dotglob nullglob
 
-    shopt -s nullglob dotglob
+    _untar_one() (
+        local staging output
+        local -a items=()
+
+        staging=$(mktemp -d ./.untar.XXXXXX) || return 1
+        trap 'rm -rf -- "$staging"' EXIT
+        if [[ -n $decoder ]]; then
+            output=$staging/data
+            umask 077
+            "$decoder" -dc -- "$archive" > "$output" || return 1
+            touch -r "$archive" -- "$output" || return 1
+        else
+            case $lower in
+                *.zip|*.7z) 7z x -spd -y -bd -o"$staging" -- "$archive" >/dev/null ;;
+                *.tar.lz) tar -I xz -xf "$archive" -C "$staging" ;;
+                *) tar -xf "$archive" -C "$staging" ;;
+            esac || return 1
+
+            # Flatten a single enclosing directory, never a symlink.
+            items=("$staging"/*)
+            output=$staging
+            if ((${#items[@]} == 1)) && [[ -d ${items[0]} && ! -L ${items[0]} ]]; then
+                output=${items[0]}
+            fi
+        fi
+        mv -T --update=none-fail -- "$output" "$dest" || return 1
+        if [[ $output == "$staging" ]]; then trap - EXIT; fi
+        printf 'Extracted: %s -> %s\n' "$archive" "$dest"
+    )
+
     for archive in *; do
-        [[ -f "$archive" ]] || continue
+        [[ -f $archive ]] || continue
         lower=${archive,,}
-        case "$lower" in
-            *.tar.gz|*.tar.bz2|*.tar.xz|*.tar.lz|*.tar.zst)
-                dirname=${archive%.*}; dirname=${dirname%.*} ;;
-            *.tgz|*.tbz2|*.txz|*.tar|*.zip|*.7z) dirname=${archive%.*} ;;
-            *.gz) gzip -dk -- "$archive" || status=1; continue ;;
-            *.bz2) bzip2 -dk -- "$archive" || status=1; continue ;;
-            *.xz) xz -dk -- "$archive" || status=1; continue ;;
-            *.lz) lzip -dk -- "$archive" || status=1; continue ;;
+        dest=${archive%.*}
+        decoder=
+        case $lower in
+            *.tar.gz|*.tar.bz2|*.tar.xz|*.tar.lz|*.tar.zst) dest=${dest%.*} ;;
+            *.tgz|*.tbz|*.tbz2|*.txz|*.tzst|*.tar|*.zip|*.7z) ;;
+            *.gz) decoder=gzip ;;
+            *.bz2) decoder=bzip2 ;;
+            *.xz|*.lz) decoder=xz ;;
+            *.zst) decoder=zstd ;;
             *) continue ;;
         esac
-
-        staging=$(mktemp -d "./.untar.XXXXXX") || { status=1; continue; }
-        case "$lower" in
-            *.zip) unzip -q -o -- "$archive" -d "$staging" ;;
-            *.7z) 7z x -y -bd -o"$staging" -- "$archive" > /dev/null ;;
-            *) tar -xf "$archive" -C "$staging" ;;
-        esac || {
-            printf 'Extraction failed: %s\n' "$archive" >&2
-            rm -rf -- "$staging"
+        if [[ -z $dest || -e $dest || -L $dest ]]; then
+            printf 'Skipping %q (existing or invalid destination %q)\n' "$archive" "$dest" >&2
             status=1
-            continue
-        }
-
-        items=("$staging"/*)
-        source_dir=$staging
-        if ((${#items[@]} == 1)) &&
-            [[ -d "${items[0]}" && ! -L "${items[0]}" ]]; then
-            source_dir=${items[0]}
-        fi
-        if mkdir -p -- "$dirname" && cp -a -- "$source_dir/." "$dirname/"; then
-            printf 'Extracted: %s -> %s/\n' "$archive" "$dirname"
-        else
+        elif ! _untar_one; then
+            printf 'Extraction failed: %q\n' "$archive" >&2
             status=1
         fi
-        rm -rf -- "$staging"
     done
     return "$status"
 )
@@ -214,8 +224,7 @@ _7z_archive() (
 7z_9() { 7z_compress 9 "$@"; }
 
 # Usage: _7z_tarball FORMAT EXTENSION [SOURCE [DESTINATION_BASE]]
-# Streams SOURCE through 7-Zip's tar writer into SOURCE.tar.EXTENSION at maximum
-# compression.
+# Streams SOURCE through 7-Zip's tar writer into SOURCE.tar.EXTENSION at maximum compression.
 _7z_tarball() (
     local format extension source output source_real output_real staging
     format="$1"
@@ -277,7 +286,8 @@ _7z_tarball() (
 # ZIP
 # ==============================================================================
 
-zip_compress() { _7z_archive zip "$@"; }
+zip_c() { _7z_archive zip "$@"; }
+zip_compress() { zip_c "$@"; }
 zip_1() { zip_compress 1 "$@"; }
 zip_2() { zip_compress 2 "$@"; }
 zip_3() { zip_compress 3 "$@"; }

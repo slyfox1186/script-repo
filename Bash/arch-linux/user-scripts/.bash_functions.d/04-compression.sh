@@ -32,7 +32,7 @@ untar() (
         else
             case $lower in
                 *.zip|*.7z) 7z x -spd -y -bd -o"$staging" -- "$archive" >/dev/null ;;
-                *.tar.lz) bsdtar -xf "$archive" -C "$staging" ;;
+                *.tar.lz) tar -I xz -xf "$archive" -C "$staging" ;;
                 *) tar -xf "$archive" -C "$staging" ;;
             esac || return 1
 
