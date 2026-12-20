@@ -2,30 +2,33 @@
 
 # Live, color-coded view of filesystem events under a directory tree.
 # Based on: https://github.com/slyfox1186/script-repo/blob/main/Bash/misc/system/monitor.sh
-# Script version: 2.0
-# Last update: 09-29-26
+# Script version: 2.3
+# Last update: 12-20-26
 #
 # Arguments take priority over the defaults below.
 
-readonly VERSION="2.0"
-readonly PROG="${0##*/}"
+VERSION="2.3"
+PROG="${0##*/}"
+readonly VERSION PROG
 
 monitor_dir="$PWD"
 events="create,delete,modify,move"
 include_access=false
 log_file=""
-exclude_re=""
-include_re=""
+exclude_res=()
+include_res=()
 full_paths=false
 show_date=false
 collapse=true
 use_color=true
 
-readonly KNOWN_EVENTS=(access modify attrib close_write close_nowrite close open
-                       moved_to moved_from move move_self create delete delete_self unmount)
+KNOWN_EVENTS=(access modify attrib close_write close_nowrite close open
+              moved_to moved_from move move_self create delete delete_self unmount)
+readonly KNOWN_EVENTS
 # Display order for the help legend and the exit summary.
-readonly EVENT_ORDER=(CREATE DELETE MODIFY CLOSE_WRITE ATTRIB MOVED_FROM MOVED_TO
-                      ACCESS OPEN CLOSE_NOWRITE DELETE_SELF MOVE_SELF UNMOUNT)
+EVENT_ORDER=(CREATE DELETE MODIFY CLOSE_WRITE ATTRIB MOVED_FROM MOVED_TO
+             ACCESS OPEN CLOSE_NOWRITE DELETE_SELF MOVE_SELF UNMOUNT)
+readonly EVENT_ORDER
 
 init_colors() {
     if [[ $use_color == true ]]; then
@@ -37,6 +40,13 @@ init_colors() {
     else
         R='' B='' C_HEAD='' C_FLAG='' C_ARG='' C_DEF='' C_TIME='' C_PATH=''
         C_FILE='' C_DIR='' C_OBJ='' C_TMP='' C_COUNT='' C_ERR='' C_OK='' C_NOTE=''
+    fi
+
+    # Messages on stderr stay plain when stderr goes to a file or pipe.
+    E_NOTE=$C_NOTE
+    E_R=$R
+    if [[ ! -t 2 ]]; then
+        C_ERR='' C_OK='' E_NOTE='' E_R=''
     fi
 
     MARK=x
@@ -56,14 +66,19 @@ init_colors() {
 }
 
 die() {
-    printf '%s%s:%s %s\n' "$C_ERR" "error" "$R" "$1" >&2
-    [[ -n ${2:-} ]] && printf '%s%s%s\n' "$C_NOTE" "$2" "$R" >&2
+    printf '%s%s:%s %s\n' "$C_ERR" "error" "$E_R" "$1" >&2
+    [[ -n ${2:-} ]] && printf '%s%s%s\n' "$E_NOTE" "$2" "$E_R" >&2
     exit 1
 }
 
 # Prints one aligned option row; widths are measured on the uncolored text.
 help_opt() {
-    local short=$1 long=$2 arg=$3 desc=$4 note=${5:-} plain colored
+    local short long arg desc note plain colored
+    short=$1
+    long=$2
+    arg=$3
+    desc=$4
+    note=${5:-}
     if [[ -n $short ]]; then
         plain="$short, $long"
         colored="$C_FLAG$short$R, $C_FLAG$long$R"
@@ -81,7 +96,11 @@ help_opt() {
 }
 
 display_help() {
-    local f=$C_FLAG a=$C_ARG d=$C_DEF h=$C_HEAD ev
+    local f a d h ev
+    f=$C_FLAG
+    a=$C_ARG
+    d=$C_DEF
+    h=$C_HEAD
 
     printf '%s%s%s %sv%s%s\n' "$B" "$PROG" "$R" "$d" "$VERSION" "$R"
     printf 'Watch a directory tree and print each file event as one colored line.\n\n'
@@ -93,8 +112,10 @@ display_help() {
     help_opt -d --directory PATH  "Directory to watch" "(default: current directory)"
     help_opt -a --access    ""    "Also show ACCESS (file reads)" "(very noisy during builds)"
     help_opt -e --events    LIST  "Comma list of events, or all" "(default: $events)"
-    help_opt -x --exclude   REGEX "Ignore paths matching REGEX"
-    help_opt -i --include   REGEX "Only show paths matching REGEX"
+    help_opt -x --exclude   REGEX "Ignore paths matching REGEX" "(repeat -x for each pattern)"
+    help_opt -i --include   REGEX "Only show paths matching REGEX" "(repeat -i for each pattern)"
+    printf '  %sREGEX is an extended regular expression, matched below the watched directory.%s\n' "$d" "$R"
+    printf '  %sStart it with ^ for the top of that directory, or ^/ for an absolute path.%s\n' "$d" "$R"
     printf '\n%sOUTPUT%s\n' "$h" "$R"
     help_opt -l --log         FILE "Append every event to FILE as plain text"
     help_opt -f --full-paths  ""   "Show absolute paths" "(default: relative to the watched dir)"
@@ -125,11 +146,14 @@ display_help() {
     printf '  %s\n\n' "$PROG"
     printf '  %s# Watch a build tree with reads, skipping object files%s\n' "$d" "$R"
     printf '  %s %s-a -x%s %s%s%s %s~/src/project/build%s\n\n' "$PROG" "$f" "$R" "$a" "'\.o\$'" "$R" "$a" "$R"
+    printf '  %s# Skip several things: one -x each%s\n' "$d" "$R"
+    printf '  %s %s-x%s %s%s%s %s-x%s %s%s%s\n\n' "$PROG" "$f" "$R" "$a" "'^\.ruff_cache'" "$R" "$f" "$R" "$a" "'tests'" "$R"
     printf '  %s# Only finished writes, creates and deletes, logged to disk%s\n' "$d" "$R"
     printf '  %s %s-e%s %sclose_write,create,delete%s %s-l%s %s~/monitor.log%s %s/srv/uploads%s\n\n' \
         "$PROG" "$f" "$R" "$a" "$R" "$f" "$R" "$a" "$R" "$a" "$R"
     printf '  %s# Everything that happens%s\n' "$d" "$R"
     printf '  %s %s-e%s %sall%s %s/tmp%s\n\n' "$PROG" "$f" "$R" "$a" "$R" "$a" "$R"
+    printf '%sIf inotify-tools is missing, it is installed with pacman or apt on first run.%s\n' "$d" "$R"
     printf '%sCtrl-C stops watching and prints a count of each event type.%s\n' "$d" "$R"
 }
 
@@ -156,88 +180,139 @@ need_arg() {
 }
 
 parse_arguments() {
-    local want_help=false dir_set=false
-    while (( $# )); do
-        # Accept --opt=value as well as --opt value.
-        if [[ $1 == --*=* ]]; then
-            set -- "${1%%=*}" "${1#*=}" "${@:2}"
-        fi
-        case $1 in
-            -a|--access)      include_access=true; shift ;;
-            -d|--directory)   need_arg "$1" "${2:-}"; monitor_dir=$2; dir_set=true; shift 2 ;;
-            -e|--events)      need_arg "$1" "${2:-}"; events=${2,,}; shift 2 ;;
-            -x|--exclude)     need_arg "$1" "${2:-}"; exclude_re=$2; shift 2 ;;
-            -i|--include)     need_arg "$1" "${2:-}"; include_re=$2; shift 2 ;;
-            -l|--log)         need_arg "$1" "${2:-}"; log_file=$2; shift 2 ;;
-            -f|--full-paths)  full_paths=true; shift ;;
-            -D|--date)        show_date=true; shift ;;
-            -C|--no-collapse) collapse=false; shift ;;
-            --no-color)       use_color=false; shift ;;
-            -h|--help)        want_help=true; shift ;;
-            -V|--version)     echo "$PROG $VERSION"; exit 0 ;;
-            --)               shift; break ;;
-            -*)               init_colors; die "unknown option: $1" "Run '$PROG --help' for usage." ;;
-            *)
-                [[ $dir_set == true ]] && { init_colors; die "more than one directory given: $1"; }
-                monitor_dir=$1; dir_set=true; shift ;;
-        esac
-    done
-    if (( $# )); then
-        [[ $dir_set == true || $# -gt 1 ]] && { init_colors; die "more than one directory given"; }
-        monitor_dir=$1
-    fi
+    local want_help dir_set chosen_events
+    want_help=false
+    dir_set=false
+    chosen_events=""
 
     [[ -n ${NO_COLOR:-} || ! -t 1 ]] && use_color=false
     [[ -t 1 ]] || collapse=false
     init_colors
 
+    while (( $# )); do
+        # Accept --opt=value as well as --opt value.
+        case $1 in
+            --directory=*|--events=*|--exclude=*|--include=*|--log=*)
+                set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
+            --access=*|--full-paths=*|--date=*|--no-collapse=*|--no-color=*|--help=*|--version=*)
+                die "option ${1%%=*} does not take a value" "Run '$PROG --help' for usage." ;;
+        esac
+        case $1 in
+            -a|--access)      include_access=true; shift ;;
+            -d|--directory)   need_arg "$1" "${2:-}"
+                              [[ $dir_set == true ]] && die "more than one directory given: $2"
+                              monitor_dir=$2; dir_set=true; shift 2 ;;
+            -e|--events)      need_arg "$1" "${2:-}"; chosen_events+=",${2,,}"; shift 2 ;;
+            -x|--exclude)     need_arg "$1" "${2:-}"; exclude_res+=("$2"); shift 2 ;;
+            -i|--include)     need_arg "$1" "${2:-}"; include_res+=("$2"); shift 2 ;;
+            -l|--log)         need_arg "$1" "${2:-}"; log_file=$2; shift 2 ;;
+            -f|--full-paths)  full_paths=true; shift ;;
+            -D|--date)        show_date=true; shift ;;
+            -C|--no-collapse) collapse=false; shift ;;
+            --no-color)       use_color=false; init_colors; shift ;;
+            -h|--help)        want_help=true; shift ;;
+            -V|--version)     echo "$PROG $VERSION"; exit 0 ;;
+            --)               shift; break ;;
+            -*)               die "unknown option: $1" "Run '$PROG --help' for usage." ;;
+            *)
+                [[ $dir_set == true ]] && die "more than one directory given: $1"
+                monitor_dir=$1; dir_set=true; shift ;;
+        esac
+    done
+    if (( $# )); then
+        [[ $dir_set == true || $# -gt 1 ]] && die "more than one directory given"
+        monitor_dir=$1
+    fi
+
     if [[ $want_help == true ]]; then
         display_help
         exit 0
     fi
+    [[ -z $chosen_events ]] || events=$chosen_events
 }
 
 validate() {
-    command -v inotifywait &>/dev/null ||
-        die "inotifywait is not installed." "Install the inotify-tools package (Arch: sudo pacman -S inotify-tools)."
-
     [[ -d $monitor_dir ]] || die "not a directory: $monitor_dir"
     [[ -r $monitor_dir && -x $monitor_dir ]] || die "no permission to read: $monitor_dir"
-    monitor_dir=$(cd -- "$monitor_dir" && pwd) || die "cannot open: $monitor_dir"
+    monitor_dir=$(CDPATH='' cd -- "$monitor_dir" && pwd) || die "cannot open: $monitor_dir"
 
-    events=${events// /}
-    if [[ $events != all ]]; then
-        local ev list=() bad=()
-        IFS=, read -ra list <<< "$events"
-        for ev in "${list[@]}"; do
-            [[ -z $ev ]] && continue
-            [[ " ${KNOWN_EVENTS[*]} " == *" $ev "* ]] || bad+=("$ev")
-        done
-        (( ${#bad[@]} )) && die "unknown event(s): ${bad[*]}" "Valid: ${KNOWN_EVENTS[*]} all"
-        if [[ $include_access == true && ,$events, != *,access,* ]]; then
-            events+=",access"
-        fi
+    local ev re status
+    local -a list=() bad=() wanted=()
+    IFS=, read -ra list <<< "${events//[[:space:]]/}"
+    for ev in "${list[@]}"; do
+        [[ -z $ev ]] && continue
+        if [[ " ${KNOWN_EVENTS[*]} all " == *" $ev "* ]]; then wanted+=("$ev"); else bad+=("$ev"); fi
+    done
+    (( ${#bad[@]} )) && die "unknown event(s): ${bad[*]}" "Valid: ${KNOWN_EVENTS[*]} all"
+    (( ${#wanted[@]} )) || die "no events given" "Valid: ${KNOWN_EVENTS[*]} all"
+    [[ $include_access == true && " ${wanted[*]} " != *" access "* ]] && wanted+=(access)
+    if [[ " ${wanted[*]} " == *" all "* ]]; then
+        events=all
+    else
+        events=$(IFS=,; printf '%s' "${wanted[*]}")
     fi
+
+    for re in "${exclude_res[@]}" "${include_res[@]}"; do
+        status=0
+        [[ '' =~ $re ]] 2>/dev/null || status=$?
+        (( status == 2 )) && die "not a valid regular expression: $re"
+    done
 
     if [[ -n $log_file ]]; then
         { exec {log_fd}>>"$log_file"; } 2>/dev/null || die "cannot write to log file: $log_file"
     fi
 }
 
+# Installs inotify-tools with the distribution's package manager when inotifywait is missing.
+ensure_inotifywait() {
+    local distro
+    local -a as_root=()
+    command -v inotifywait &>/dev/null && return 0
+
+    # Debian also packages a game called pacman, so the distribution decides, not the command name.
+    distro=$(sed -nE 's/^ID(_LIKE)?=//p' /etc/os-release 2>/dev/null | tr "\"'\n" ' ')
+
+    if (( EUID != 0 )); then
+        command -v sudo &>/dev/null || die "inotify-tools is not installed, and installing it needs root." "Run '$PROG' once as root."
+        as_root=(sudo)
+    fi
+
+    # Package manager output goes to stderr so that piped event output stays clean.
+    case " $distro " in
+        *" arch "*)
+            printf '%sinotify-tools is not installed; installing it with pacman%s\n' "$E_NOTE" "$E_R" >&2
+            "${as_root[@]}" pacman -S --needed --noconfirm inotify-tools >&2 ||
+                die "pacman could not install inotify-tools." "If the package lists are out of date, run: sudo pacman -Syu" ;;
+        *" debian "*|*" ubuntu "*)
+            printf '%sinotify-tools is not installed; installing it with apt%s\n' "$E_NOTE" "$E_R" >&2
+            # A broken third-party repository fails the update without blocking this install.
+            "${as_root[@]}" apt update >&2
+            "${as_root[@]}" apt install -y inotify-tools >&2 ||
+                die "apt could not install inotify-tools." ;;
+        *)
+            die "inotify-tools is not installed." "This system is not Arch or Debian based; install the package that provides inotifywait." ;;
+    esac
+
+    command -v inotifywait &>/dev/null || die "inotify-tools was installed, but inotifywait is not on PATH."
+    # The exit summary reports watching time, which excludes the install.
+    SECONDS=0
+}
+
 # Tints inotifywait's own status and error lines so they stand apart from events.
 relay_stderr() {
-    local line
+    local line limit
     while IFS= read -r line; do
         case $line in
-            *"upper limit"*|*"max_user_watches"*)
-                printf '%s%s%s\n' "$C_ERR" "$line" "$R"
-                printf '%sRaise the limit with: sudo sysctl fs.inotify.max_user_watches=524288%s\n' "$C_NOTE" "$R" ;;
-            *[Ff]ailed*|*[Ee]rror*|*"Couldn't"*|*"No such"*)
-                printf '%s%s%s\n' "$C_ERR" "$line" "$R" ;;
+            *"upper limit"*)
+                limit=$(cat /proc/sys/fs/inotify/max_user_watches)
+                printf '%s%s%s\n' "$C_ERR" "$line" "$E_R"
+                printf '%sRaise the limit with: sudo sysctl fs.inotify.max_user_watches=%d%s\n' "$E_NOTE" $((limit * 2)) "$E_R" ;;
+            *max_user_watches*|*[Ff]ailed*|*[Ee]rror*|*"Couldn't"*|*"No such"*)
+                printf '%s%s%s\n' "$C_ERR" "$line" "$E_R" ;;
             "Watches established.")
-                printf '%s%s%s\n' "$C_OK" "$line" "$R" ;;
+                printf '%s%s%s\n' "$C_OK" "$line" "$E_R" ;;
             *)
-                printf '%s%s%s\n' "$C_NOTE" "$line" "$R" ;;
+                printf '%s%s%s\n' "$E_NOTE" "$line" "$E_R" ;;
         esac
     done >&2
 }
@@ -245,14 +320,16 @@ relay_stderr() {
 print_header() {
     printf '%s%s%s %sv%s%s  watching %s%s%s\n' "$B" "$PROG" "$R" "$C_DEF" "$VERSION" "$R" "$C_DIR" "$monitor_dir" "$R"
     printf '%sevents:%s %s' "$C_NOTE" "$R" "$events"
-    [[ -n $exclude_re ]] && printf '   %sexclude:%s %s' "$C_NOTE" "$R" "$exclude_re"
-    [[ -n $include_re ]] && printf '   %sinclude:%s %s' "$C_NOTE" "$R" "$include_re"
+    (( ${#exclude_res[@]} )) && printf '   %sexclude:%s %s' "$C_NOTE" "$R" "${exclude_res[*]}"
+    (( ${#include_res[@]} )) && printf '   %sinclude:%s %s' "$C_NOTE" "$R" "${include_res[*]}"
     [[ -n $log_file ]]   && printf '   %slog:%s %s' "$C_NOTE" "$R" "$log_file"
     printf '   %sCtrl-C to stop%s\n' "$C_NOTE" "$R"
 }
 
 print_summary() {
-    local total=0 ev n elapsed=$SECONDS
+    local total ev n elapsed
+    total=0
+    elapsed=$SECONDS
     for n in "${EV_COUNT[@]}"; do (( total += n )); done
     printf '\n%sStopped after %dm %02ds, %d event(s)%s\n' "$B" $((elapsed / 60)) $((elapsed % 60)) "$total" "$R"
     (( total )) || return 0
@@ -271,12 +348,39 @@ cleanup() {
     print_summary
 }
 
+# Joins patterns into one regex for absolute paths, which is what inotifywait reports and matches.
+# Each applies only below the watched directory, so a word in that directory's own path cannot
+# match everything. A leading ^ means the top of the watched directory; ^/ is an absolute path.
+join_patterns() {
+    local re root joined
+    root=$(printf '%s' "${monitor_dir%/}" | sed 's/[][\.*^$+?(){}|]/\\&/g')
+    joined=""
+    for re in "$@"; do
+        case $re in
+            ^/*) ;;
+            ^*)  re="^$root/${re#^}" ;;
+            *)   re="^$root.*($re)" ;;
+        esac
+        joined+="${joined:+|}$re"
+    done
+    printf '%s' "$joined"
+}
+
 monitor_directory() {
-    local -a iw_args=(-m -r --timefmt '%m-%d-%Y %I:%M:%S %p'
-                      --format '%T%0%w%0%e%0%f%0' --no-newline)
+    local -a iw_args=()
+    iw_args=(-m -r --timefmt '%m-%d-%Y %I:%M:%S %p'
+             --format '%T%0%w%0%e%0%f%0' --no-newline)
     [[ $events != all ]] && iw_args+=(-e "$events")
-    [[ -n $exclude_re ]] && iw_args+=(--exclude "$exclude_re")
-    [[ -n $include_re ]] && iw_args+=(--include "$include_re")
+    (( ${#exclude_res[@]} )) && iw_args+=(--exclude "$(join_patterns "${exclude_res[@]}")")
+
+    # inotifywait refuses --include together with --exclude, so -i is applied to its output.
+    local include_re own_fd
+    include_re=$(join_patterns "${include_res[@]}")
+
+    # Reporting writes to our own log or redirected output would trigger more writes without end.
+    local -a own_fds=()
+    [[ -n ${log_fd:-} ]] && own_fds+=("$log_fd")
+    [[ -f /dev/stdout ]] && own_fds+=(1)
 
     declare -gA EV_COUNT=()
     print_header
@@ -291,17 +395,28 @@ monitor_directory() {
     cols=$(tput cols 2>/dev/null) || cols=80
     trap 'cols=$(tput cols 2>/dev/null) || cols=80' WINCH
 
-
-    local root_prefix="$monitor_dir/"
+    local root_prefix
+    root_prefix="$monitor_dir/"
     [[ $monitor_dir == / ]] && root_prefix=/
 
-    local ts dir ev name kind shown_dir time name_color line plain key last_key="" last_plain=""
-    local repeat=1
+    local ts dir ev name kind shown_dir time name_color line plain key last_key last_plain repeat
+    last_key=""
+    last_plain=""
+    repeat=1
 
     while IFS= read -r -d '' -u "$iw_fd" ts &&
           IFS= read -r -d '' -u "$iw_fd" dir &&
           IFS= read -r -d '' -u "$iw_fd" ev &&
           IFS= read -r -d '' -u "$iw_fd" name; do
+
+        [[ -n $include_re && ! $dir$name =~ $include_re ]] && continue
+        for own_fd in "${own_fds[@]}"; do
+            [[ $dir$name -ef /dev/fd/$own_fd ]] && continue 2
+        done
+
+        # A file name may hold newlines or terminal escapes, which would corrupt the display and log.
+        dir=${dir//[[:cntrl:]]/?}
+        name=${name//[[:cntrl:]]/?}
 
         kind=${ev%%,*}
         [[ $kind == ISDIR ]] && { kind=${ev#*,}; kind=${kind%%,*}; }
@@ -344,22 +459,23 @@ monitor_directory() {
                 last_plain=$plain
                 continue
             fi
-        else
-            repeat=1
         fi
 
+        repeat=1
         printf '%s\n' "$line"
         last_key=$key
         printf -v last_plain '%s  %-13s  %s%s' "$time" "$kind" "$shown_dir" "$name"
     done
 
-    local status=0
+    local status
+    status=0
     wait "$iw_pid" 2>/dev/null || status=$?
     iw_pid=""
-    (( status == 0 )) || printf '%sinotifywait exited with status %d%s\n' "$C_ERR" "$status" "$R" >&2
+    (( status == 0 )) || printf '%sinotifywait exited with status %d%s\n' "$C_ERR" "$status" "$E_R" >&2
     return "$status"
 }
 
 parse_arguments "$@"
 validate
+ensure_inotifywait
 monitor_directory
