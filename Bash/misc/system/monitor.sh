@@ -2,12 +2,12 @@
 
 # Live, color-coded view of filesystem events under a directory tree.
 # Based on: https://github.com/slyfox1186/script-repo/blob/main/Bash/misc/system/monitor.sh
-# Script version: 2.6
+# Script version: 2.7
 # Last update: 12-20-26
 #
 # Arguments take priority over the defaults below.
 
-VERSION="2.6"
+VERSION="2.7"
 PROG="${0##*/}"
 readonly VERSION PROG
 
@@ -25,6 +25,7 @@ use_color=true
 KNOWN_EVENTS=(access modify attrib close_write close_nowrite close open
               moved_to moved_from move move_self create delete delete_self unmount)
 readonly KNOWN_EVENTS
+
 # Display order for the help legend and the exit summary.
 EVENT_ORDER=(CREATE DELETE MODIFY CLOSE_WRITE ATTRIB MOVED_FROM MOVED_TO
              ACCESS OPEN CLOSE_NOWRITE DELETE_SELF MOVE_SELF UNMOUNT)
@@ -79,6 +80,7 @@ help_opt() {
     arg=$3
     desc=$4
     note=${5:-}
+
     if [[ -n $short ]]; then
         plain="$short, $long"
         colored="$C_FLAG$short$R, $C_FLAG$long$R"
@@ -86,10 +88,12 @@ help_opt() {
         plain="    $long"
         colored="    $C_FLAG$long$R"
     fi
+
     if [[ -n $arg ]]; then
         plain+=" $arg"
         colored+=" $C_ARG$arg$R"
     fi
+
     printf '  %s%*s%s' "$colored" $((24 - ${#plain})) '' "$desc"
     [[ -n $note ]] && printf '  %s%s%s' "$C_DEF" "$note" "$R"
     printf '\n'
@@ -118,6 +122,7 @@ display_help() {
     printf '  %sStart it with ^ for the top of that directory, or ^/ for an absolute path.%s\n' "$d" "$R"
     printf '  %sEnd it with / to match a directory and everything in it.%s\n' "$d" "$R"
     printf "  %sUse -x './' to hide the watched directory's own lines, shown as ./%s\n" "$d" "$R"
+
     printf '\n%sOUTPUT%s\n' "$h" "$R"
     help_opt -l --log         FILE "Append every event to FILE as plain text"
     help_opt -f --full-paths  ""   "Show absolute paths" "(default: relative to the watched dir)"
@@ -199,6 +204,7 @@ parse_arguments() {
             --access=*|--full-paths=*|--date=*|--no-collapse=*|--no-color=*|--help=*|--version=*)
                 die "option ${1%%=*} does not take a value" "Run '$PROG --help' for usage." ;;
         esac
+
         case $1 in
             -a|--access)      include_access=true; shift ;;
             -d|--directory)   need_arg "$1" "${2:-}"
@@ -221,6 +227,7 @@ parse_arguments() {
                 monitor_dir=$1; dir_set=true; shift ;;
         esac
     done
+
     if (( $# )); then
         [[ $dir_set == true || $# -gt 1 ]] && die "more than one directory given"
         monitor_dir=$1
@@ -230,24 +237,31 @@ parse_arguments() {
         display_help
         exit 0
     fi
+
     [[ -z $chosen_events ]] || events=$chosen_events
 }
 
 validate() {
+    # Event times come from EPOCHSECONDS, which older versions do not have.
+    (( BASH_VERSINFO[0] >= 5 )) || die "bash 5.0 or newer is needed; this is $BASH_VERSION"
+
     [[ -d $monitor_dir ]] || die "not a directory: $monitor_dir"
     [[ -r $monitor_dir && -x $monitor_dir ]] || die "no permission to read: $monitor_dir"
     monitor_dir=$(CDPATH='' cd -- "$monitor_dir" && pwd) || die "cannot open: $monitor_dir"
 
     local ev re status
     local -a list=() bad=() wanted=()
+
     IFS=, read -ra list <<< "${events//[[:space:]]/}"
     for ev in "${list[@]}"; do
         [[ -z $ev ]] && continue
         if [[ " ${KNOWN_EVENTS[*]} all " == *" $ev "* ]]; then wanted+=("$ev"); else bad+=("$ev"); fi
     done
+
     (( ${#bad[@]} )) && die "unknown event(s): ${bad[*]}" "Valid: ${KNOWN_EVENTS[*]} all"
     (( ${#wanted[@]} )) || die "no events given" "Valid: ${KNOWN_EVENTS[*]} all"
     [[ $include_access == true && " ${wanted[*]} " != *" access "* ]] && wanted+=(access)
+
     if [[ " ${wanted[*]} " == *" all "* ]]; then
         events=all
     else
@@ -269,6 +283,7 @@ validate() {
 ensure_inotifywait() {
     local distro
     local -a as_root=()
+
     command -v inotifywait &>/dev/null && return 0
 
     # Debian also packages a game called pacman, so the distribution decides, not the command name.
@@ -296,6 +311,7 @@ ensure_inotifywait() {
     esac
 
     command -v inotifywait &>/dev/null || die "inotify-tools was installed, but inotifywait is not on PATH."
+
     # The exit summary reports watching time, which excludes the install.
     SECONDS=0
 }
@@ -303,6 +319,7 @@ ensure_inotifywait() {
 # Tints inotifywait's own status and error lines so they stand apart from events.
 relay_stderr() {
     local line limit
+
     while IFS= read -r line; do
         case $line in
             *"upper limit"*)
@@ -325,19 +342,23 @@ print_patterns() {
     label=$1
     shift
     width=$(tput cols 2>/dev/null) || width=80
+
     printf '%s%-9s%s' "$C_NOTE" "$label" "$R"
     used=9
     sep=""
+
     for re in "$@"; do
         if [[ -n $sep ]] && (( used + ${#sep} + ${#re} + 2 > width )); then
             printf '\n%9s' ''
             used=9
             sep=""
         fi
+
         printf "%s%s'%s%s%s'%s" "$sep" "$C_NOTE" "$C_ARG" "$re" "$C_NOTE" "$R"
         (( used += ${#sep} + ${#re} + 2 ))
         sep="  "
     done
+
     printf '\n'
 }
 
@@ -355,8 +376,10 @@ print_summary() {
     total=0
     elapsed=$SECONDS
     for n in "${EV_COUNT[@]}"; do (( total += n )); done
+
     printf '\n%sStopped after %dm %02ds, %d event(s)%s\n' "$B" $((elapsed / 60)) $((elapsed % 60)) "$total" "$R"
     (( total )) || return 0
+
     local -A shown=()
     for ev in "${EVENT_ORDER[@]}" "${!EV_COUNT[@]}"; do
         [[ -n ${EV_COUNT[$ev]:-} && -z ${shown[$ev]:-} ]] || continue
@@ -372,34 +395,41 @@ cleanup() {
     print_summary
 }
 
-# Joins patterns into one regex for absolute paths, which is what inotifywait reports and matches.
-# Each applies only below the watched directory, so a word in that directory's own path cannot
-# match everything. A leading ^ means the top of the watched directory; ^/ is an absolute path.
+# Joins patterns into one regex for paths as inotifywait reports and matches them: under the root
+# it was given, which is $1. Each applies only below the watched directory, so a word in that
+# directory's own path cannot match everything. A leading ^ means the top of the watched
+# directory; ^/ is an absolute path.
 # inotifywait reports a directory's own events without a trailing slash, so a pattern ending in
 # / or /$ is widened to match the directory itself as well as everything in it.
 join_patterns() {
     local re root joined
-    root=$(printf '%s' "${monitor_dir%/}" | sed 's/[][\.*^$+?(){}|]/\\&/g')
+    root=$(printf '%s' "${1%/}" | sed 's/[][\.*^$+?(){}|]/\\&/g')
+    shift
     joined=""
+
     for re in "$@"; do
         if [[ $re == */ || $re == */\$ ]]; then
             re=${re%\$}
             re=${re%/}
             re="${re%\\}(/|\$)"
         fi
+
         case $re in
             ^/*) ;;
             ^*)  re="^$root/${re#^}" ;;
             *)   re="^$root.*($re)" ;;
         esac
+
         joined+="${joined:+|}$re"
     done
+
     printf '%s' "$joined"
 }
 
 monitor_directory() {
-    local re bare hide_root
+    local re bare hide_root watch_root
     local -a iw_args=() path_excludes=()
+
     # inotifywait would stop watching the whole tree if its root were excluded, so ./ is
     # applied to its output instead.
     hide_root=false
@@ -409,14 +439,25 @@ monitor_directory() {
         if [[ ${bare//\\/} == ./ ]]; then hide_root=true; else path_excludes+=("$re"); fi
     done
 
-    iw_args=(-m -r --timefmt '%m-%d-%Y %I:%M:%S %p'
-             --format '%T%0%w%0%e%0%f%0' --no-newline)
+    # bash reads a pipe one byte per system call, which costs more than everything else done for
+    # an event. So inotifywait watches "." from inside the directory and reports short relative
+    # paths, sends no timestamp, and writes each event as one record: the event names, which
+    # never hold a dot or a slash, then the path, which always starts with one.
+    # A pattern anchored to an absolute path, at its start or in a later alternative, can only
+    # match absolute paths.
+    watch_root=.
+    for re in "${path_excludes[@]}" "${include_res[@]}"; do
+        [[ $re == *^/* ]] && watch_root=$monitor_dir
+    done
+
+    iw_args=(-m -r --format '%e%w%f%0' --no-newline)
     [[ $events != all ]] && iw_args+=(-e "$events")
-    (( ${#path_excludes[@]} )) && iw_args+=(--exclude "$(join_patterns "${path_excludes[@]}")")
+    (( ${#path_excludes[@]} )) && iw_args+=(--exclude "$(join_patterns "$watch_root" "${path_excludes[@]}")")
 
     # inotifywait refuses --include together with --exclude, so -i is applied to its output.
     local include_re own_fd
-    include_re=$(join_patterns "${include_res[@]}")
+    include_re=""
+    (( ${#include_res[@]} )) && include_re=$(join_patterns "$watch_root" "${include_res[@]}")
 
     # Reporting writes to our own log or redirected output would trigger more writes without end.
     local -a own_fds=()
@@ -426,87 +467,108 @@ monitor_directory() {
     declare -gA EV_COUNT=()
     print_header
 
-    exec {iw_fd}< <(exec inotifywait "${iw_args[@]}" -- "$monitor_dir" 2> >(relay_stderr))
+    exec {iw_fd}< <(
+        if [[ $watch_root == . ]]; then CDPATH='' cd -- "$monitor_dir" || exit; fi
+        exec inotifywait "${iw_args[@]}" -- "$watch_root" 2> >(relay_stderr)
+    )
     iw_pid=$!
+
     trap cleanup EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
 
     local cols
-    cols=$(tput cols 2>/dev/null) || cols=80
-    trap 'cols=$(tput cols 2>/dev/null) || cols=80' WINCH
+    cols=80
+    if [[ $collapse == true ]]; then
+        cols=$(tput cols 2>/dev/null) || cols=80
+        trap 'cols=$(tput cols 2>/dev/null) || cols=80' WINCH
+    fi
 
-    local root_prefix
-    root_prefix="$monitor_dir/"
-    [[ $monitor_dir == / ]] && root_prefix=/
+    # The own-file test needs the real path, while a printed or logged path must hold no control
+    # characters, so the watched directory is kept in both forms.
+    local abs_prefix shown_prefix skip
+    abs_prefix="$monitor_dir/"
+    [[ $monitor_dir == / ]] && abs_prefix=/
+    shown_prefix=${abs_prefix//[[:cntrl:]]/?}
+    skip=2
+    [[ $watch_root == . ]] || skip=${#abs_prefix}
 
-    local ts dir ev name kind shown_dir time name_color line plain key last_key last_plain repeat
-    last_key=""
-    last_plain=""
+    local rec last_rec ev path rel name kind shown_dir name_color tail log_tail now ts time repeat
+    last_rec=""
+    now=0
     repeat=1
 
-    while IFS= read -r -d '' -u "$iw_fd" ts &&
-          IFS= read -r -d '' -u "$iw_fd" dir &&
-          IFS= read -r -d '' -u "$iw_fd" ev &&
-          IFS= read -r -d '' -u "$iw_fd" name; do
+    while IFS= read -r -d '' -u "$iw_fd" rec; do
+        # A burst of the same event on the same path reuses everything worked out for the first.
+        if [[ $rec != "$last_rec" ]]; then
+            ev=${rec%%[./]*}
+            path=${rec:${#ev}}
+            rel=${path:skip}
 
-        [[ $hide_root == true && -z $name && $dir == "$root_prefix" ]] && continue
-        [[ -n $include_re && ! $dir$name =~ $include_re ]] && continue
-        for own_fd in "${own_fds[@]}"; do
-            [[ $dir$name -ef /dev/fd/$own_fd ]] && continue 2
-        done
+            [[ $hide_root == true && -z $rel ]] && continue
+            [[ -n $include_re && ! $path =~ $include_re ]] && continue
+            for own_fd in "${own_fds[@]}"; do
+                [[ $abs_prefix$rel -ef /dev/fd/$own_fd ]] && continue 2
+            done
 
-        # A file name may hold newlines or terminal escapes, which would corrupt the display and log.
-        dir=${dir//[[:cntrl:]]/?}
-        name=${name//[[:cntrl:]]/?}
+            # A file name may hold newlines or terminal escapes, which would corrupt the display and log.
+            [[ $rel == *[[:cntrl:]]* ]] && rel=${rel//[[:cntrl:]]/?}
 
-        kind=${ev%%,*}
-        [[ $kind == ISDIR ]] && { kind=${ev#*,}; kind=${kind%%,*}; }
-        (( EV_COUNT[$kind]++ ))
+            kind=${ev%%,*}
+            [[ $kind == ISDIR ]] && { kind=${ev#*,}; kind=${kind%%,*}; }
 
-        [[ -n ${log_fd:-} ]] && printf '[%s] %-13s %s%s\n' "$ts" "$ev" "$dir" "$name" >&"$log_fd"
+            [[ -n ${log_fd:-} ]] && printf -v log_tail '%-13s %s%s' "$ev" "$shown_prefix" "$rel"
 
-        if [[ $show_date == true ]]; then time=$ts; else time=${ts#* }; fi
-        if [[ $full_paths == true ]]; then shown_dir=$dir; else shown_dir=${dir#"$root_prefix"}; fi
+            name=${rel##*/}
+            shown_dir=${rel:0:${#rel}-${#name}}
+            [[ $full_paths == true ]] && shown_dir=$shown_prefix$shown_dir
 
-        if [[ -z $name ]]; then
-            # Event on a watched directory itself: show it as parent/ + dir/.
-            name=${shown_dir%/}
-            name=${name##*/}
-            shown_dir=${shown_dir%"$name"/}
-            name=${name:-.}/
-            name_color=$C_DIR
-        elif [[ ,$ev, == *,ISDIR,* ]]; then
-            name+=/
-            name_color=$C_DIR
-        else
-            case $name in
-                *.o|*.a|*.so|*.so.*|*.lo|*.la|*.gch|*.pyc|*.obj|*.dll) name_color=$C_OBJ ;;
-                *.tmp|*.temp|*.swp|*.swx|*~|*.part|.#*|*.lock|*.crdownload) name_color=$C_TMP ;;
-                *) name_color=$C_FILE ;;
-            esac
+            if [[ -z $name ]]; then
+                # Event on a watched directory itself: show it as parent/ + dir/.
+                name=${shown_dir%/}
+                name=${name##*/}
+                shown_dir=${shown_dir%"$name"/}
+                name=${name:-.}/
+                name_color=$C_DIR
+            elif [[ ,$ev, == *,ISDIR,* ]]; then
+                name+=/
+                name_color=$C_DIR
+            else
+                case $name in
+                    *.o|*.a|*.so|*.so.*|*.lo|*.la|*.gch|*.pyc|*.obj|*.dll) name_color=$C_OBJ ;;
+                    *.tmp|*.temp|*.swp|*.swx|*~|*.part|.#*|*.lock|*.crdownload) name_color=$C_TMP ;;
+                    *) name_color=$C_FILE ;;
+                esac
+            fi
+
+            printf -v tail '%s%-13s%s  %s%s%s%s%s%s' \
+                "${EV_COLOR[$kind]:-$B}" "$kind" "$R" \
+                "$C_PATH" "$shown_dir" "$R" "$name_color" "$name" "$R"
+
+            last_rec=$rec
+            repeat=0
         fi
 
-        printf -v line '%s%s%s  %s%-13s%s  %s%s%s%s%s%s' \
-            "$C_TIME" "$time" "$R" \
-            "${EV_COLOR[$kind]:-$B}" "$kind" "$R" \
-            "$C_PATH" "$shown_dir" "$R" "$name_color" "$name" "$R"
+        # The clock is read here, at most one pipe buffer of events after inotifywait saw them.
+        # inotifywait wrote AM and PM in English whatever the locale, so this does too.
+        if (( EPOCHSECONDS != now )); then
+            now=$EPOCHSECONDS
+            LC_ALL=C printf -v ts '%(%m-%d-%Y %I:%M:%S %p)T' "$now"
+            if [[ $show_date == true ]]; then time=$ts; else time=${ts#* }; fi
+        fi
 
-        key="$ev/$dir/$name"
-        if [[ $collapse == true && $key == "$last_key" ]]; then
-            (( repeat++ ))
-            printf -v plain '%s  %-13s  %s%s  %s%d' "$time" "$kind" "$shown_dir" "$name" "$MARK" "$repeat"
-            if (( ${#plain} < cols && ${#last_plain} < cols )); then
-                printf '\e[1A\r\e[2K%s  %s%s%d%s\n' "$line" "$C_COUNT" "$MARK" "$repeat" "$R"
-                last_plain=$plain
-                continue
-            fi
+        (( EV_COUNT[$kind]++ ))
+        [[ -n ${log_fd:-} ]] && printf '[%s] %s\n' "$ts" "$log_tail" >&"$log_fd"
+
+        # 17 is the event column, 13 wide, and the two gaps beside it; 2 is the gap before the mark.
+        if (( ++repeat > 1 )) && [[ $collapse == true ]] &&
+           (( ${#time} + 17 + ${#shown_dir} + ${#name} + 2 + ${#MARK} + ${#repeat} < cols )); then
+            printf '\e[1A\r\e[2K%s%s%s  %s  %s%s%d%s\n' "$C_TIME" "$time" "$R" "$tail" "$C_COUNT" "$MARK" "$repeat" "$R"
+            continue
         fi
 
         repeat=1
-        printf '%s\n' "$line"
-        last_key=$key
-        printf -v last_plain '%s  %-13s  %s%s' "$time" "$kind" "$shown_dir" "$name"
+        printf '%s%s%s  %s\n' "$C_TIME" "$time" "$R" "$tail"
     done
 
     local status
