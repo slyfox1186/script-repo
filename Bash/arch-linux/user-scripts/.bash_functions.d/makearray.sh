@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# makearray v1.0.3
+# makearray v1.0.6
 
 makearray() {
-    local opt value item min max recursive output title reset i root name
-    local -a paths=() kinds=() limits=() matches=() clipboard=()
+    local opt value item min max recursive output prefix title cmd_color flag arg reset i root name
+    local -a paths=() kinds=() limits=() matches=() clipboard=() relative=() action=()
     min=0
     max=
     recursive=0
     output=lines
+    prefix=
 
     while (( $# )); do
         opt=$1
@@ -20,49 +21,67 @@ makearray() {
         fi
         case $opt in
             -h|--help)
-                title='' reset=''
+                title='' cmd_color='' flag='' arg='' reset=''
                 if [[ -t 1 && ! -v NO_COLOR ]]; then
                     title=$'\e[1;36m'
+                    cmd_color=$'\e[1;92m'
+                    flag=$'\e[1;93m'
+                    arg=$'\e[95m'
                     reset=$'\e[0m'
                 fi
                 cat <<HELP
-${title}makearray v1.0.3${reset}   Collect regular files in the Bash array MAKEARRAY
+${title}makearray v1.0.6${reset}   Collect regular files in the Bash array ${arg}MAKEARRAY${reset}
 
 ${title}Usage${reset}
-  makearray [options] -f FILE,... [-F DIR,...]
-  makearray [options] -F DIR,...
-  ma                    Print the last result in this shell without searching again
+  ${cmd_color}makearray${reset} [options] ${flag}-f${reset} ${arg}FILE${reset},... [${flag}-F${reset} ${arg}DIR${reset},...]
+  ${cmd_color}makearray${reset} [options] ${flag}-F${reset} ${arg}DIR${reset},...
+  ${cmd_color}ma${reset}                    Print the last result in this shell without searching again
 
 ${title}Select files${reset}
-  -f, --file LIST       File paths or quoted basename patterns such as 'src/*.py'
-  -F, --folder LIST     All files directly in each folder, including hidden files
-  -r, --recursive       Search subfolders too, without following nested symlinks
-      --min-depth N     First directory level to include (default 0)
-      --max-depth N     Last level to include (unlimited with -r, otherwise 0)
+  ${flag}-f${reset}, ${flag}--file${reset} ${arg}LIST${reset}       File paths or quoted basename patterns such as ${arg}'src/*.py'${reset}
+  ${flag}-F${reset}, ${flag}--folder${reset} ${arg}LIST${reset}     All files directly in each folder, including hidden files
+  ${flag}-r${reset}, ${flag}--recursive${reset}       Search subfolders too, without following nested symlinks
+      ${flag}--min-depth${reset} ${arg}N${reset}     First directory level to include (default 0)
+      ${flag}--max-depth${reset} ${arg}N${reset}     Last level to include (unlimited with ${flag}-r${reset}, otherwise 0)
 
   Repeat options or separate paths with commas. Selections are combined.
   Depth limits enable recursion. Level 0 is each folder or each file's parent
-  (the working directory for a bare name). Use -r -f NAME to match at any level.
+  (the working directory for a bare name). Use ${flag}-r${reset} ${flag}-f${reset} ${arg}NAME${reset} to match at any level.
 
 ${title}Results${reset}
-  Paths are absolute, sorted and unique. Default output is one path per line.
-  Matches also go to the desktop clipboard, one path per line, even with -q
-  or -0. On JSERVERPC the clipboard is on JDESKTOP. No matches leave it alone.
-  -q, --quiet           Fill MAKEARRAY and copy without printing the paths
-  -0, --null            Use NUL separators to preserve embedded newlines
-  -h, --help            Show this guide
+  Paths are sorted and unique. By default, print one absolute path per line.
+  Matches also go to the desktop clipboard, one path per line, even with ${flag}-q${reset}
+  or ${flag}-0${reset}. On JSERVERPC the clipboard is on JDESKTOP. No matches leave it alone.
+  ${flag}-s${reset}, ${flag}--relative-paths${reset}  Use paths relative to the current working directory
+  ${flag}-a${reset}, ${flag}--add-text${reset} ${arg}TEXT${reset}   Prefix each match exactly as given, including spaces
+  ${flag}-q${reset}, ${flag}--quiet${reset}           Fill ${arg}MAKEARRAY${reset} and copy without printing the paths
+  ${flag}-0${reset}, ${flag}--null${reset}            Use NUL separators to preserve embedded newlines
+  ${flag}-h${reset}, ${flag}--help${reset}            Show this guide
 
 ${title}Examples${reset}
-  makearray -f '*.py'
-  makearray --file party-planning.txt,check_weather.py --folder=tmp/,~/.local
-  makearray -r -f 'src/*.py' --min-depth 1 --max-depth=3
-  ma -q -F . && ma
+  ${cmd_color}makearray${reset} ${flag}-f${reset} ${arg}'*.py'${reset}
+  ${cmd_color}makearray${reset} ${flag}-s${reset} ${flag}-F${reset} ${arg}src${reset}
+  ${cmd_color}makearray${reset} ${flag}-s${reset} ${flag}-F${reset} ${arg}./.bash_functions.d${reset} ${flag}-a${reset} ${arg}'-f '${reset}
+  ${cmd_color}makearray${reset} ${flag}--file${reset} ${arg}party-planning.txt,check_weather.py${reset} ${flag}--folder${reset}=${arg}tmp/,~/.local${reset}
+  ${cmd_color}makearray${reset} ${flag}-r${reset} ${flag}-f${reset} ${arg}'src/*.py'${reset} ${flag}--min-depth${reset} ${arg}1${reset} ${flag}--max-depth${reset}=${arg}3${reset}
+  ${cmd_color}ma${reset} ${flag}-q${reset} ${flag}-F${reset} ${arg}.${reset} && ${cmd_color}ma${reset}
 HELP
                 return
                 ;;
             -r|--recursive) recursive=1; continue ;;
+            -s|--relative-paths) relative=(--relative-to=.); continue ;;
             -q|--quiet) output=quiet; continue ;;
             -0|--null) output=null; continue ;;
+            --add-text=*) prefix=${opt#*=}; continue ;;
+            -a|--add-text)
+                if (( $# == 0 )); then
+                    printf 'makearray: %s needs text\n' "$opt" >&2
+                    return 2
+                fi
+                prefix=$1
+                shift
+                continue
+                ;;
             --file=*|--folder=*|--min-depth=*|--max-depth=*)
                 value=${opt#*=}
                 opt=${opt%%=*}
@@ -127,6 +146,10 @@ HELP
     # GNU find counts a file directly under the search root as depth 1.
     limits=(-mindepth "$((min + 1))")
     [[ -z $max ]] || limits+=(-maxdepth "$((max + 1))")
+    action=(-print0)
+    if (( ${#relative[@]} )); then
+        action=(-exec realpath -ez "${relative[@]}" -- {} +)
+    fi
     mapfile -d '' -t matches < <(
         set -o pipefail
         {
@@ -145,7 +168,7 @@ HELP
                         fi
                         if [[ -f $item && ! -L $item ]]; then
                             if (( ! recursive )); then
-                                command realpath -ez -- "$item" || exit 1
+                                command realpath -ez "${relative[@]}" -- "$item" || exit 1
                                 continue
                             fi
                             # An existing file takes precedence over glob syntax in its name.
@@ -164,12 +187,17 @@ HELP
                     exit 1
                 fi
                 IFS= read -r -d '' root < <(command realpath -ez -- "$root") || exit 1
-                command find "$root" "${limits[@]}" -type f -name "$name" -print0 || exit 1
+                command find "$root" "${limits[@]}" -type f -name "$name" "${action[@]}" || exit 1
             done
         } | LC_ALL=C command sort -zu
     ) || return 1
     # A failed traversal must never publish a partial result.
     wait "$!" || return 1
+    if [[ -n $prefix ]]; then
+        for i in "${!matches[@]}"; do
+            matches[i]="$prefix${matches[i]}"
+        done
+    fi
     MAKEARRAY=("${matches[@]}")
     (( ${#MAKEARRAY[@]} )) || return 0
     if [[ $HOSTNAME == JSERVERPC ]]; then

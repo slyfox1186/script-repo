@@ -64,7 +64,8 @@ find_any Find uses of any in TypeScript source
 greps Search with grep by file type or filename
 bat View files with syntax highlighting
 batn View highlighted files with line numbers
-untar Extract supported archives in the current folder
+untar Extract archives here, keeping originals and skipping existing destinations
+_untar_one Stage one archive and move the completed output into place
 zipr Extract ZIP files recursively and trash originals
 _7z_dir_snapshot Record directory contents for archive checks
 _7z_archive Stage and verify a 7z or ZIP archive before offering deletion
@@ -292,7 +293,7 @@ fixnet Toggle Pi-hole DHCP and static fallback DNS
 funcs Find Bash functions by name, purpose, file or code, best match first
 pip Use pip-aria2 for installs when available
 _reminders_show Show upcoming and overdue reminders at startup
-makearray Collect absolute file paths in MAKEARRAY and copy them to the desktop clipboard
+makearray Collect absolute or relative paths with optional prefix text in MAKEARRAY and copy them to the desktop clipboard
 ma Print the last makearray result or pass options to makearray
 startmon Watch a directory tree and print each file event as one colored line
 init_colors Set the colors and the event color table for startmon

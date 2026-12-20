@@ -116,6 +116,7 @@ install() {
 # (dropped packages in a conflict, stale lock, keyring, bad downloads, mirrors,
 # stray files, full cache) and explains anything it cannot fix safely.
 update() {
+    clear
     sudo /usr/local/sbin/pacman-auto-upgrade.sh "$@"
 }
 
@@ -180,6 +181,9 @@ else
 update() {
     local status
     status=0
+
+    clear
+
     if ! sudo apt update; then
         status=1
         echo
@@ -188,7 +192,9 @@ update() {
         echo -e "${YELLOW}Upgrading anyway from the lists already on disk.${NC}"
         echo
     fi
-    sudo apt -y full-upgrade || status=$?
+    if sudo apt -y full-upgrade || status=$?; then
+        sudo apt -y autoremove
+    fi
     echo
     showlist || status=1
     echo
