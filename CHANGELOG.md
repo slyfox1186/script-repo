@@ -2,6 +2,10 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-20 `build-python3.sh` 3.18 leaves conda alone
+
+- With `-i`, 3.17 set `auto_activate: false` in `~/.condarc` whenever conda's base environment started automatically. After the 2026-12-13 runs, new terminals on JSERVERPC and JDESKTOP stopped activating base, and commands installed there (such as `hf`) fell through to stale `~/.local/bin` launchers run by the system Python. The script no longer touches conda: an active environment already comes ahead of `/usr/local/bin` on `PATH`, as the help says. Both PCs' `~/.condarc` are back to `auto_activate: true`.
+
 ## 2026-12-14 Batch file moves
 
 - `Bash/misc/file-editing/batch-rename-files.sh LIST DIRECTORY` reads an existing text list instead of replacing it with example paths. It moves files and directories as the current user, preserves existing destinations, and reports how many moves succeeded or failed. Any failed move sets exit status 1. It requires GNU mv with `--update=none-fail`.

@@ -22,10 +22,10 @@ valid_user_agent() {
 
 ## Github Script: https://github.com/slyfox1186/script-repo/blob/main/Bash/installer-scripts/github-projects/build-python3.sh
 ## Purpose: Build native CPython releases on Debian, Ubuntu, Mint, Arch, CachyOS, Fedora and RHEL.
-## Updated: 12.13.2026
-## Script version: 3.17
+## Updated: 12.20.2026
+## Script version: 3.18
 
-script_ver=3.17
+script_ver=3.18
 version_re='^3\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)$'
 cleanup=no
 set_default=no
@@ -69,8 +69,6 @@ usage() {
     Existing build        Reuse unless build options are set.
     OS packages           Require matching Python X.Y and
                           compiled extension ABI.
-    Conda with -i         Turn off automatic base activation
-                          for your account.
     After using -i        Open a new terminal.
                           Active environments take priority.
 
@@ -797,20 +795,6 @@ cleanup_installations() {
     show_python_defaults
 }
 
-configure_conda() {
-    local exe settings
-    exe=${CONDA_EXE:-}
-    if [[ ! -x $exe ]]; then
-        exe=$(type -P conda) || return 0
-    fi
-    settings=$("$exe" config --show auto_activate default_activation_env)
-    if grep -Fxq 'default_activation_env: base' <<<"$settings" &&
-       grep -Fxq 'auto_activate: True' <<<"$settings"; then
-        run "$exe" config --file "$HOME/.condarc" --set auto_activate false
-        printf '  Conda base will no longer start automatically.\n'
-    fi
-}
-
 python_abi() {
     # Ignore user paths and existing .pth files while comparing the interpreters.
     "$1" -I -B -S -c 'import sys, sysconfig
@@ -907,7 +891,6 @@ publish_python() {
     mkdir -p "$HOME/.local/lib/python$minor/site-packages"
     printf '\nPython %s installed at %s/bin/python%s\n' "$python_version" "$prefix" "$minor"
     if [[ $set_default == yes ]]; then
-        configure_conda
         printf '  %sDefault Python%s    %s (python and python3)\n' "$green" "$reset" "$python_version"
         printf '  Open a new terminal. Active environments take priority.\n'
     fi
