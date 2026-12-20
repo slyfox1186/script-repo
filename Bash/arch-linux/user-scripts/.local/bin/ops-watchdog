@@ -16,24 +16,32 @@ import sys
 import time
 from pathlib import Path
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 STATE = Path.home() / ".local/state/ops-watchdog"
 STATE_FILE = STATE / "state.json"
 GRACE_S = 5 * 60
 
 
-def notify(title: str, body: str) -> None:
-    subprocess.run(
-        [
-            "/usr/bin/notify-send",
-            "--urgency=critical",
-            "--app-name=ops-watchdog",
-            title,
-            body,
-        ],
-        check=False,
-        timeout=15,
-    )
+def notify(title: str, body: str) -> bool:
+    """True only when GNOME accepted the notification; a failure is retried next run."""
+    try:
+        done = subprocess.run(
+            [
+                "/usr/bin/notify-send",
+                "--print-id",
+                "--urgency=critical",
+                "--app-name=ops-watchdog",
+                title,
+                body,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+    except subprocess.TimeoutExpired:
+        return False
+    return done.returncode == 0 and done.stdout.strip().isdecimal()
 
 
 def log(message: str) -> None:
@@ -71,12 +79,11 @@ def main() -> int:
         state["ssh_failures"] = state.get("ssh_failures", 0) + 1
         log(f"JSERVERPC status unreadable ({state['ssh_failures']} in a row)")
         if state["ssh_failures"] >= 2 and not alerted.get("unreachable"):
-            notify(
+            alerted["unreachable"] = notify(
                 "ops-watch: JSERVERPC unreachable",
                 "Two status reads in a row failed; production"
                 " monitoring cannot be confirmed.",
             )
-            alerted["unreachable"] = True
     else:
         if alerted.pop("unreachable", None):
             notify("ops-watch: JSERVERPC reachable again", "Status reads succeed.")
@@ -85,13 +92,14 @@ def main() -> int:
             last = status["last_ok"].get(check) or state.get("first_seen", now)
             late = now - last > 2 * interval + GRACE_S
             if late and not alerted.get(check):
-                notify(
+                alerted[check] = notify(
                     f"ops-watch: {check} check stalled",
                     f"No good {check} run for"
                     f" {(now - last) / 60:.0f} min (two or more runs missed).",
                 )
-                alerted[check] = True
-                log(f"{check} stalled")
+                log(
+                    f"{check} stalled (alert {'shown' if alerted[check] else 'failed'})"
+                )
             elif not late and alerted.pop(check, None):
                 notify(
                     f"ops-watch: {check} check recovered", "Runs are succeeding again."
@@ -122,8 +130,9 @@ def check_local_units(alerted: dict[str, bool]) -> None:
     }
     for unit in sorted(failed):
         if not alerted.get(f"unit:{unit}"):
-            notify(f"JDESKTOP job failed: {unit}", f"journalctl --user -u {unit} -n 30")
-            alerted[f"unit:{unit}"] = True
+            alerted[f"unit:{unit}"] = notify(
+                f"JDESKTOP job failed: {unit}", f"journalctl --user -u {unit} -n 30"
+            )
             log(f"{unit} failed")
     for key in [k for k in alerted if k.startswith("unit:") and k[5:] not in failed]:
         alerted.pop(key)

@@ -17,6 +17,7 @@ import json
 import math
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -28,7 +29,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 HOME = Path.home()
 # OPS_WATCH_STATE points a test run at a throwaway queue instead of the live one.
@@ -40,6 +41,9 @@ REPORTS = STATE / "reports"
 WORK = STATE / "work"
 MIRRORS = STATE / "repos"
 LOCKS = STATE / "locks"
+LOGS = STATE / "logs"
+# tiktoken encodings for offline test suites; tiktoken verifies each file's sha256 on load.
+TIKTOKEN_CACHE = STATE / "cache/tiktoken"
 RAILWAY = HOME / ".npm-global/bin/railway"
 OPENROUTER_CLI = HOME / ".local/bin/openrouter-cli"
 CLAUDE = HOME / ".local/bin/claude"
@@ -271,11 +275,11 @@ def close_all() -> None:
 
 def db() -> sqlite3.Connection:
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
-    conn = sqlite3.connect(DB_PATH, timeout=30, isolation_level=None)
+    conn = sqlite3.connect(DB_PATH, timeout=600, isolation_level=None)
     _OPEN.append(conn)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=30000")
+    conn.execute("PRAGMA busy_timeout=600000")
     conn.executescript(SCHEMA)
     return conn
 
@@ -361,7 +365,8 @@ def recover_incident(conn: sqlite3.Connection, cause: str) -> None:
     ).fetchone()
     if row:
         conn.execute(
-            "UPDATE incidents SET status = 'recovered', recovered = ?, recovery_notify = ? WHERE id = ?",
+            "UPDATE incidents SET status = 'recovered', recovered = ?, recovery_notify = ?,"
+            " notify_attempts = 0 WHERE id = ?",
             (now(), "pending" if row["urgent"] else "none", row["id"]),
         )
         log(f"incident {row['id']} recovered: {cause}")
@@ -402,30 +407,36 @@ def send_notification(title: str, body: str, urgent: bool) -> str:
 
 
 def deliver_alerts(conn: sqlite3.Connection) -> None:
-    """Send pending urgent alerts and recoveries; retry only confirmed failures, at most twice."""
+    """
+    Send pending urgent alerts and recoveries; retry only confirmed failures, at most twice.
+    Called outside any transaction: a send can take 40 s, and each result is written on its own
+    so a later failure cannot roll back the record of an alert already shown.
+    """
     if os.environ.get("OPS_WATCH_NO_NOTIFY") == "1":
         return
-    rows = conn.execute(
-        "SELECT * FROM incidents WHERE (notify_state IN ('pending', 'failed') AND urgent = 1)"
-        " OR recovery_notify IN ('pending', 'failed')"
-    ).fetchall()
-    for inc in rows:
-        recovery = inc["recovery_notify"] in ("pending", "failed")
-        title = (
-            f"{'RECOVERED' if recovery else 'INCIDENT'} #{inc['id']}: {inc['cause']}"
-        )
-        outcome = send_notification(title, inc["summary"], urgent=not recovery)
-        attempts = inc["notify_attempts"] + 1
-        if outcome == "failed" and attempts > ALERT_RETRIES:
-            outcome = "undelivered"
-        column = "recovery_notify" if recovery else "notify_state"
-        conn.execute(
-            f"UPDATE incidents SET {column} = ?, notify_attempts = ? WHERE id = ?",
-            (outcome, 0 if outcome == "sent" else attempts, inc["id"]),
-        )
-        log(
-            f"alert for incident {inc['id']} ({'recovery' if recovery else 'open'}): {outcome}"
-        )
+    with file_lock("alerts") as got:
+        if not got:
+            return
+        rows = conn.execute(
+            "SELECT * FROM incidents WHERE (status = 'open' AND urgent = 1"
+            " AND notify_state IN ('pending', 'failed'))"
+            " OR recovery_notify IN ('pending', 'failed')"
+        ).fetchall()
+        for inc in rows:
+            recovery = inc["recovery_notify"] in ("pending", "failed")
+            kind = "RECOVERED" if recovery else "INCIDENT"
+            title = f"{kind} #{inc['id']}: {inc['cause']}"
+            outcome = send_notification(title, inc["summary"], urgent=not recovery)
+            attempts = inc["notify_attempts"] + 1
+            if outcome == "failed" and attempts > ALERT_RETRIES:
+                outcome = "undelivered"
+            column = "recovery_notify" if recovery else "notify_state"
+            with tx(conn):
+                conn.execute(
+                    f"UPDATE incidents SET {column} = ?, notify_attempts = ? WHERE id = ?",
+                    (outcome, 0 if outcome == "sent" else attempts, inc["id"]),
+                )
+            log(f"alert for incident {inc['id']} ({kind.lower()}): {outcome}")
 
 
 # ---------------------------------------------------------------- Railway check
@@ -527,6 +538,24 @@ def check_deployments(conn: sqlite3.Connection, detail: dict) -> dict[str, list[
     return deployments
 
 
+def error_bursts(rows: list[sqlite3.Row]) -> list[dict]:
+    """Signatures with ERROR_THRESHOLD events inside any ERROR_WINDOW_S span (rows sorted by ts)."""
+    by_signature: dict[str, list[sqlite3.Row]] = {}
+    for row in rows:
+        by_signature.setdefault(row["signature"], []).append(row)
+    bursts = []
+    for sig, events in by_signature.items():
+        stamps = [e["ts"] for e in events]
+        k = ERROR_THRESHOLD - 1
+        if any(
+            stamps[i + k] - stamps[i] <= ERROR_WINDOW_S for i in range(len(stamps) - k)
+        ):
+            bursts.append(
+                {"signature": sig, "n": len(events), "sample": events[-1]["detail"]}
+            )
+    return bursts
+
+
 def check_error_logs(
     conn: sqlite3.Connection,
     deployments: dict[str, list[dict]],
@@ -579,18 +608,17 @@ def check_error_logs(
                 )
                 seen += 1
         counts[service] = seen
-        cutoff = now() - ERROR_WINDOW_S
-        groups = conn.execute(
-            "SELECT signature, COUNT(*) AS n, MAX(detail) AS sample FROM events WHERE source = 'error-log'"
-            " AND service = ? AND ts >= ? GROUP BY signature HAVING n >= ?",
-            (service, cutoff, ERROR_THRESHOLD),
+        rows = conn.execute(
+            "SELECT signature, ts, detail FROM events WHERE source = 'error-log'"
+            " AND service = ? AND ts >= ? ORDER BY ts",
+            (service, now() - max(since_s, ERROR_WINDOW_S)),
         ).fetchall()
-        for group in groups:
+        for group in error_bursts(rows):
             cause = f"errors:{service}:{hashlib.sha256(group['signature'].encode()).hexdigest()[:12]}"
             open_incident(
                 conn,
                 cause,
-                f"{service}: {group['n']} matching errors in 15 min: {group['sample'][:200]}",
+                f"{service}: {group['n']} matching errors, 3+ within 15 min: {group['sample'][:200]}",
                 {
                     "signature": group["signature"],
                     "count": group["n"],
@@ -689,9 +717,11 @@ def check_auth(conn: sqlite3.Connection, run_id: str, detail: dict) -> None:
         )
     elif unsigned == 401 and bad == 401:
         recover_incident(conn, cause)
-    # Confirm through Railway that the previous run's probes reached the deployed worker.
-    previous = kv_get(conn, "auth_probe_run")
-    kv_set(conn, "auth_probe_run", run_id)
+    # Confirm through Railway that the previous run's two probes reached the deployed service.
+    # Railway's HTTP log drops the query string, so the probes are matched by time: two 401s on
+    # the probe path within two minutes after the previous probe was sent.
+    previous = kv_get(conn, "auth_probe_at")
+    kv_set(conn, "auth_probe_at", str(now()))
     if previous:
         rows = railway_json(
             [
@@ -711,7 +741,14 @@ def check_auth(conn: sqlite3.Connection, run_id: str, detail: dict) -> None:
                 "200",
             ]
         )
-        confirmed = any(str(r.get("httpStatus")) == "401" for r in rows)
+        sent = float(previous)
+        hits = [
+            r
+            for r in rows
+            if str(r.get("httpStatus")) == "401"
+            and sent - 5 <= parse_ts(r["timestamp"]) <= sent + 120
+        ]
+        confirmed = len(hits) >= 2
         detail["auth"]["railway_confirmed_previous_probe"] = confirmed
         misses = (
             0 if confirmed else int(kv_get(conn, "auth_confirm_misses", "0") or 0) + 1
@@ -896,7 +933,7 @@ def cmd_railway(args: argparse.Namespace) -> int:
                 detail[f"{name}_error"] = redact(str(error))[:400]
         with tx(conn):
             record_run(conn, "railway", started, ok, detail)
-            deliver_alerts(conn)
+        deliver_alerts(conn)
         log(f"railway check {'ok' if ok else 'PARTIAL'}: {json.dumps(detail)[:600]}")
         return 0 if ok else 1
 
@@ -1029,7 +1066,7 @@ def cmd_openrouter(args: argparse.Namespace) -> int:
         detail["error"] = redact(str(error))[:400]
     with tx(conn):
         record_run(conn, "openrouter", started, ok, detail)
-        deliver_alerts(conn)
+    deliver_alerts(conn)
     log(f"openrouter check {'ok' if ok else 'FAILED'}: {json.dumps(detail)[:500]}")
     return 0 if ok else 1
 
@@ -1054,6 +1091,12 @@ def claude_settings(worktree: Path, writable: bool) -> dict:
         "~/.local/share/keyrings",
         "~/.local/state/openrouter-cli",
         str(DB_PATH),
+        f"{DB_PATH}-wal",
+        f"{DB_PATH}-shm",
+        str(TARGETS_FILE),
+        str(REPORTS),
+        str(LOGS),
+        str(LOCKS),
         "~/tmp",
         "~/thatsgemma-autoreview",
         "/run/user",
@@ -1103,6 +1146,7 @@ def agent_budget_left(conn: sqlite3.Connection) -> int:
 def run_claude(
     prompt: str, cwd: Path, settings: dict, tools: str, timeout: float, log_path: Path
 ) -> tuple[int, str]:
+    LOGS.mkdir(parents=True, exist_ok=True)
     settings_path = log_path.with_suffix(".settings.json")
     settings_path.write_text(json.dumps(settings, indent=2))
     cmd = [
@@ -1124,7 +1168,11 @@ def run_claude(
         "text",
         prompt,
     ]
-    env = {"PATH": f"{HOME}/miniconda3/envs/thatsgemma/bin:/usr/bin:/bin"}
+    env = {
+        "PATH": f"{HOME}/miniconda3/envs/thatsgemma/bin:/usr/bin:/bin",
+        "USER_AGENT": user_agent(),
+        "TIKTOKEN_CACHE_DIR": str(TIKTOKEN_CACHE),
+    }
     proc = subprocess.Popen(
         cmd,
         cwd=cwd,
@@ -1203,6 +1251,15 @@ def sandboxed(cmd: str, tree: Path, timeout: float) -> subprocess.CompletedProce
         "--setenv",
         "PYTHONDONTWRITEBYTECODE",
         "1",
+        "--ro-bind-try",
+        str(TIKTOKEN_CACHE),
+        "/opt/tiktoken",
+        "--setenv",
+        "TIKTOKEN_CACHE_DIR",
+        "/opt/tiktoken",
+        "--setenv",
+        "USER_AGENT",
+        user_agent(),
         "/bin/sh",
         "-c",
         cmd,
@@ -1228,26 +1285,54 @@ def git(tree: Path, *args: str, timeout: float = 120) -> str:
 def mirror_for(repo: Path) -> Path:
     """A private clone, so Jeff's checkout, its edits and its worktree list are never touched."""
     mirror = MIRRORS / hashlib.sha256(str(repo).encode()).hexdigest()[:12]
-    if not mirror.exists():
-        MIRRORS.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            ["git", "clone", "--quiet", "--no-checkout", str(repo), str(mirror)],
-            check=True,
+    valid = (
+        mirror.exists()
+        and subprocess.run(
+            ["git", "-C", str(mirror), "rev-parse", "--git-dir"],
             capture_output=True,
-            timeout=600,
-        )
-    else:
+            check=False,
+        ).returncode
+        == 0
+    )
+    if valid:
         git(mirror, "fetch", "--quiet", "origin", timeout=600)
+        return mirror
+    shutil.rmtree(mirror, ignore_errors=True)
+    MIRRORS.mkdir(parents=True, exist_ok=True)
+    partial = mirror.with_name(mirror.name + ".partial")
+    shutil.rmtree(partial, ignore_errors=True)
+    subprocess.run(
+        ["git", "clone", "--quiet", "--no-checkout", str(repo), str(partial)],
+        check=True,
+        capture_output=True,
+        timeout=600,
+    )
+    partial.rename(mirror)
     return mirror
 
 
 TEST_PATH = re.compile(r"(^|/)(tests?/|test_[^/]*$|[^/]*_test\.[a-z]+$|conftest\.py$)")
 
 
+TEST_CONFIG = re.compile(
+    r"(^|/)(conftest\.py|pytest\.ini|tox\.ini|setup\.cfg|pyproject\.toml|noxfile\.py)$"
+)
+SKIP_MARKERS = re.compile(
+    r"pytest\.mark\.(skip|xfail)|pytest\.(skip|xfail|importorskip)\(|unittest\.skip|skipTest\("
+    r"|SkipTest|\.skip\(|xit\(|it\.skip|--deselect|-k\s"
+)
+
+
 def weakened_tests(tree: Path, base: str) -> list[str]:
-    """Removed lines in existing test files, or new skip/xfail markers, count as weakening."""
+    """
+    Judged on the staged tree, new files included: removed lines in existing test files, any
+    added skip or xfail form, and any change to test configuration count as weakening.
+    """
     problems = []
-    for line in git(tree, "diff", "--numstat", base).splitlines():
+    for line in git(tree, "diff", "--cached", "--name-only", base).splitlines():
+        if TEST_CONFIG.search(line):
+            problems.append(f"{line}: test configuration changed")
+    for line in git(tree, "diff", "--cached", "--numstat", base).splitlines():
         _added, removed, path = line.split("\t", 2)
         if TEST_PATH.search(path) and removed not in ("0", "-"):
             existed = (
@@ -1260,16 +1345,13 @@ def weakened_tests(tree: Path, base: str) -> list[str]:
             )
             if existed:
                 problems.append(f"{path}: {removed} line(s) removed")
-    diff = git(tree, "diff", "-U0", base)
+    diff = git(tree, "diff", "--cached", "-U0", base)
     for added_line in (
         ln
         for ln in diff.splitlines()
         if ln.startswith("+") and not ln.startswith("+++")
     ):
-        if re.search(
-            r"pytest\.mark\.(skip|xfail)|unittest\.skip|\.skip\(|xit\(|it\.skip",
-            added_line,
-        ):
+        if SKIP_MARKERS.search(added_line):
             problems.append(f"added skip marker: {added_line[:100]}")
     return problems
 
@@ -1321,7 +1403,7 @@ def diagnose_incident(conn: sqlite3.Connection, inc: sqlite3.Row) -> str:
         claude_settings(tree, writable=False),
         "Read,Grep,Glob",
         AGENT_ITEM_LIMIT_S,
-        WORK / f"incident-{inc['id']}.log",
+        LOGS / f"incident-{inc['id']}.log",
     )
     subprocess.run(
         ["git", "-C", str(mirror), "worktree", "remove", "--force", str(tree)],
@@ -1364,7 +1446,15 @@ def attempt_task(
     git(mirror, "worktree", "add", "-B", branch, str(tree), base)
     committed = False
     try:
-        before = sandboxed(task["acceptance"], tree, timeout=min(600, time_left))
+        deadline = now() + time_left
+
+        def remaining() -> float:
+            left = deadline - now()
+            if left <= 0:
+                raise TimeoutError("the item's 20-minute limit ran out")
+            return left
+
+        before = sandboxed(task["acceptance"], tree, timeout=min(600, remaining()))
         if before.returncode == 0:
             return (
                 "skipped",
@@ -1383,24 +1473,24 @@ def attempt_task(
             tree,
             claude_settings(tree, writable=True),
             "Read,Grep,Glob,Edit,Write,Bash",
-            max(60, time_left - 120),
-            WORK / f"task-{task['id']}-a{task['attempts'] + 1}.log",
+            remaining(),
+            LOGS / f"task-{task['id']}-a{task['attempts'] + 1}.log",
         )
         if code != 0:
             return "failed", f"agent exited {code}"
+        stage_changes(tree)
         problems = weakened_tests(tree, base)
         if problems:
             return "failed", "tests were weakened: " + "; ".join(problems)
-        after = sandboxed(task["acceptance"], tree, timeout=600)
+        after = sandboxed(task["acceptance"], tree, timeout=remaining())
         if after.returncode != 0:
             return "failed", "acceptance still fails: " + redact(
                 after.stdout[-600:] + after.stderr[-300:]
             )
         if task["checks"]:
-            checks = sandboxed(task["checks"], tree, timeout=900)
+            checks = sandboxed(task["checks"], tree, timeout=remaining())
             if checks.returncode != 0:
                 return "failed", "local checks failed: " + redact(checks.stdout[-600:])
-        stage_changes(tree)
         if not git(tree, "diff", "--cached", "--name-only").strip():
             return "failed", "the agent made no change"
         git(tree, "commit", "-q", "-m", task["title"])
@@ -1424,23 +1514,54 @@ def attempt_task(
             )
 
 
+def process_identity(pid: int) -> str | None:
+    """PID plus kernel start time, so a reused PID never looks like the original process."""
+    try:
+        return f"{pid}:{Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]}"
+    except (OSError, IndexError):
+        return None
+
+
+def reconcile_interrupted(conn: sqlite3.Connection) -> None:
+    """
+    A task left `running` by a killed or restarted dispatcher counts as a used attempt with its
+    elapsed time, and escalates on the same limits as a failed one.
+    """
+    for task in conn.execute("SELECT * FROM tasks WHERE status = 'running'").fetchall():
+        owner = kv_get(conn, f"task_proc:{task['id']}")
+        if owner and task["pid"] and process_identity(task["pid"]) == owner:
+            continue
+        attempts = task["attempts"] + 1
+        elapsed = (task["elapsed"] or 0) + max(0.0, now() - (task["started"] or now()))
+        escalate = attempts >= AGENT_MAX_ATTEMPTS or elapsed >= AGENT_ITEM_LIMIT_S
+        conn.execute(
+            "UPDATE tasks SET status = ?, attempts = ?, elapsed = ?, pid = NULL, result = ?"
+            " WHERE id = ?",
+            (
+                "escalated" if escalate else "ready",
+                attempts,
+                elapsed,
+                "interrupted (dispatcher stopped or restarted)",
+                task["id"],
+            ),
+        )
+        if escalate:
+            open_incident(
+                conn,
+                f"task-escalated:{task['id']}",
+                f"Task {task['id']} stopped after {attempts} attempt(s),"
+                f" {elapsed / 60:.0f} min; the last was interrupted",
+                {"task": task["id"]},
+                urgent=True,
+            )
+
+
 def cmd_agent(args: argparse.Namespace) -> int:
     conn = db()
     started = now()
     with tx(conn):
-        # Reconcile work a crash or restart left marked running.
-        for task in conn.execute(
-            "SELECT * FROM tasks WHERE status = 'running'"
-        ).fetchall():
-            alive = task["pid"] and Path(f"/proc/{task['pid']}").exists()
-            if not alive:
-                status = (
-                    "escalated" if task["attempts"] >= AGENT_MAX_ATTEMPTS else "ready"
-                )
-                conn.execute(
-                    "UPDATE tasks SET status = ?, pid = NULL, result = ? WHERE id = ?",
-                    (status, "interrupted by a restart", task["id"]),
-                )
+        reconcile_interrupted(conn)
+    deliver_alerts(conn)
     detail: dict = {}
     if PAUSE_FILE.exists():
         detail["paused"] = True
@@ -1512,6 +1633,9 @@ def cmd_agent(args: argparse.Namespace) -> int:
                     "UPDATE tasks SET status = 'running', started = ?, pid = ? WHERE id = ?",
                     (now(), os.getpid(), task["id"]),
                 )
+                kv_set(
+                    conn, f"task_proc:{task['id']}", process_identity(os.getpid()) or ""
+                )
                 cur = conn.execute(
                     "INSERT INTO agent_runs(kind, ref, started, metered) VALUES('task', ?, ?, 0)",
                     (task["id"], now()),
@@ -1554,7 +1678,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
                     True,
                     {"task": task["id"], "outcome": outcome},
                 )
-                deliver_alerts(conn)
+            deliver_alerts(conn)
             log(f"task {task['id']}: {outcome}: {result}")
     return 0
 
@@ -1602,10 +1726,17 @@ def cmd_task(args: argparse.Namespace) -> int:
             )
         return 0
     with tx(conn):
-        conn.execute(
-            "UPDATE tasks SET status = 'cancelled' WHERE id = ? AND status != 'running'",
+        changed = conn.execute(
+            "UPDATE tasks SET status = 'cancelled' WHERE id = ?"
+            " AND status IN ('ready', 'propose-only', 'escalated')",
             (args.id,),
+        ).rowcount
+    if not changed:
+        print(
+            f"task {args.id} not cancelled: it is running, finished or absent",
+            file=sys.stderr,
         )
+        return 1
     print(f"task {args.id} cancelled")
     return 0
 
@@ -1669,13 +1800,14 @@ def cmd_daily(args: argparse.Namespace) -> int:
     )
     snap = conn.execute("SELECT * FROM openrouter ORDER BY ts DESC LIMIT 1").fetchone()
     out += ["", "## OpenRouter"]
-    if snap:
-        detail = json.loads(
-            conn.execute(
-                "SELECT detail FROM runs WHERE check_name = 'openrouter' AND ok = 1"
-                " ORDER BY id DESC LIMIT 1"
-            ).fetchone()["detail"]
-        )
+    run_row = conn.execute(
+        "SELECT detail FROM runs WHERE check_name = 'openrouter' AND ok = 1"
+        " ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    if not snap or snap["remaining"] is None:
+        out.append("- no readable OpenRouter credit figure yet")
+    else:
+        detail = json.loads(run_row["detail"]) if run_row else {}
         out.append(
             f"- credits remaining ${snap['remaining']:.2f}; spend today ${snap['today']:.2f}, 7 days"
             f" ${snap['week']:.2f}, month ${snap['month']:.2f}; runway about {detail.get('runway_days')} days"

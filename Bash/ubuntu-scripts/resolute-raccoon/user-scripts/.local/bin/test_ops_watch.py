@@ -130,14 +130,32 @@ class IncidentTests(StateTest):
 
         with mock.patch.object(ow, "send_notification", fake_send):
             for _ in range(5):
-                with ow.tx(self.conn):
-                    ow.deliver_alerts(self.conn)
+                ow.deliver_alerts(self.conn)
         self.assertEqual(calls.count("outage:b"), 1)
         self.assertEqual(calls.count("outage:a"), 3)
         states = dict(
             self.conn.execute("SELECT cause, notify_state FROM incidents").fetchall()
         )
         self.assertEqual(states, {"outage:a": "undelivered", "outage:b": "unknown"})
+
+    def test_recovery_while_the_open_alert_is_pending_sends_only_the_recovery(
+        self,
+    ) -> None:
+        os.environ.pop("OPS_WATCH_NO_NOTIFY")
+        with ow.tx(self.conn):
+            ow.open_incident(self.conn, "outage:c", "down", {}, urgent=True)
+            self.conn.execute("UPDATE incidents SET notify_attempts = 2")
+            ow.recover_incident(self.conn, "outage:c")
+        titles = []
+
+        def fake_send(title: str, body: str, urgent: bool) -> str:
+            titles.append(title.split(" ", 1)[0])
+            return "failed"
+
+        with mock.patch.object(ow, "send_notification", fake_send):
+            for _ in range(4):
+                ow.deliver_alerts(self.conn)
+        self.assertEqual(titles, ["RECOVERED"] * 3)
 
 
 class ErrorBurstTests(StateTest):
@@ -181,6 +199,27 @@ class ErrorBurstTests(StateTest):
         self.assertTrue(rows[0][0].startswith("errors:backend-worker:"))
         events = self.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
         self.assertEqual(events, 3)
+
+    def test_a_burst_inside_a_monitoring_gap_still_opens_an_incident(self) -> None:
+        base = time.time() - 3 * 3600
+        lines = [
+            {
+                "timestamp": datetime.fromtimestamp(base + i * 60, UTC)
+                .isoformat()
+                .replace("+00:00", "Z"),
+                "message": "Worker lost Redis connection",
+            }
+            for i in range(3)
+        ]
+
+        def fake(args: list[str], timeout: float = 90) -> list[dict]:
+            return lines if "backend-worker" in args else []
+
+        with mock.patch.object(ow, "railway_json", fake), ow.tx(self.conn):
+            ow.check_error_logs(self.conn, self.deployments(), 4 * 3600, {})
+        self.assertEqual(
+            self.conn.execute("SELECT COUNT(*) FROM incidents").fetchone()[0], 1
+        )
 
 
 class OutageTests(StateTest):
@@ -287,13 +326,21 @@ class TestWeakeningTests(unittest.TestCase):
                 text=True,
                 check=True,
             ).stdout.strip()
+            ow.stage_changes(tree)
             self.assertEqual(ow.weakened_tests(tree, base), [])
             (tree / "tests/test_a.py").write_text(
                 "import pytest\n\n@pytest.mark.skip\ndef test_a():\n    assert 1\n"
             )
+            (tree / "tests/test_c.py").write_text(
+                "import unittest\n\nclass T(unittest.TestCase):\n"
+                "    def test_c(self):\n        self.skipTest('later')\n"
+            )
+            (tree / "conftest.py").write_text("collect_ignore = ['tests']\n")
+            ow.stage_changes(tree)
             problems = ow.weakened_tests(tree, base)
             self.assertTrue(any("removed" in p for p in problems))
-            self.assertTrue(any("skip" in p for p in problems))
+            self.assertTrue(any("skipTest" in p for p in problems))
+            self.assertTrue(any("conftest.py" in p for p in problems))
 
 
 class StagingTests(unittest.TestCase):
@@ -329,8 +376,28 @@ class AgentGateTests(StateTest):
         with mock.patch.object(ow, "run_claude") as claude:
             ow.cmd_agent(None)
             claude.assert_not_called()
-        status = self.conn.execute("SELECT status FROM tasks").fetchone()[0]
-        self.assertEqual(status, "ready")
+        status, attempts = self.conn.execute(
+            "SELECT status, attempts FROM tasks"
+        ).fetchone()
+        self.assertEqual((status, attempts), ("escalated", 2))
+        causes = [r[0] for r in self.conn.execute("SELECT cause FROM incidents")]
+        self.assertEqual(causes, ["task-escalated:1"])
+
+    def test_an_interrupted_first_attempt_returns_to_ready_with_the_attempt_counted(
+        self,
+    ) -> None:
+        with ow.tx(self.conn):
+            self.conn.execute(
+                "INSERT INTO tasks(created, priority, title, repo, scope, status, attempts,"
+                " elapsed, started, pid) VALUES(?, 0, 't', '/x', 's', 'running', 0, 0, ?, 999999999)",
+                (time.time(), time.time() - 120),
+            )
+            ow.reconcile_interrupted(self.conn)
+        status, attempts, elapsed = self.conn.execute(
+            "SELECT status, attempts, elapsed FROM tasks"
+        ).fetchone()
+        self.assertEqual((status, attempts), ("ready", 1))
+        self.assertGreaterEqual(elapsed, 119)
 
     def test_a_task_without_acceptance_is_propose_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
