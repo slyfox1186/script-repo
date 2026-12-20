@@ -2,12 +2,12 @@
 
 # Live, color-coded view of filesystem events under a directory tree.
 # Based on: https://github.com/slyfox1186/script-repo/blob/main/Bash/misc/system/monitor.sh
-# Script version: 2.3
+# Script version: 2.4
 # Last update: 12-20-26
 #
 # Arguments take priority over the defaults below.
 
-VERSION="2.3"
+VERSION="2.4"
 PROG="${0##*/}"
 readonly VERSION PROG
 
@@ -116,6 +116,7 @@ display_help() {
     help_opt -i --include   REGEX "Only show paths matching REGEX" "(repeat -i for each pattern)"
     printf '  %sREGEX is an extended regular expression, matched below the watched directory.%s\n' "$d" "$R"
     printf '  %sStart it with ^ for the top of that directory, or ^/ for an absolute path.%s\n' "$d" "$R"
+    printf '  %sEnd it with / to match a directory and everything in it.%s\n' "$d" "$R"
     printf '\n%sOUTPUT%s\n' "$h" "$R"
     help_opt -l --log         FILE "Append every event to FILE as plain text"
     help_opt -f --full-paths  ""   "Show absolute paths" "(default: relative to the watched dir)"
@@ -351,11 +352,18 @@ cleanup() {
 # Joins patterns into one regex for absolute paths, which is what inotifywait reports and matches.
 # Each applies only below the watched directory, so a word in that directory's own path cannot
 # match everything. A leading ^ means the top of the watched directory; ^/ is an absolute path.
+# inotifywait reports a directory's own events without a trailing slash, so a pattern ending in
+# / or /$ is widened to match the directory itself as well as everything in it.
 join_patterns() {
     local re root joined
     root=$(printf '%s' "${monitor_dir%/}" | sed 's/[][\.*^$+?(){}|]/\\&/g')
     joined=""
     for re in "$@"; do
+        if [[ $re == */ || $re == */\$ ]]; then
+            re=${re%\$}
+            re=${re%/}
+            re="${re%\\}(/|\$)"
+        fi
         case $re in
             ^/*) ;;
             ^*)  re="^$root/${re#^}" ;;
