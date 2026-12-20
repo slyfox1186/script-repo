@@ -2,12 +2,12 @@
 
 # Live, color-coded view of filesystem events under a directory tree.
 # Based on: https://github.com/slyfox1186/script-repo/blob/main/Bash/misc/system/monitor.sh
-# Script version: 3.2
+# Script version: 3.3
 # Last update: 12-20-26
 #
 # Arguments take priority over the defaults below.
 
-VERSION="3.2"
+VERSION="3.3"
 PROG="${0##*/}"
 readonly VERSION PROG
 
@@ -971,7 +971,10 @@ check_watchers() {
 # Bookkeeping for one record, before any of the user's filters. Returns 1 for a record that is
 # not an event to show.
 note_record() {
-    (( state_on )) || return 0
+    if (( ! state_on )); then
+        [[ -n $exclude_re && $ev == *ISDIR && $path =~ $exclude_re ]] && return 1
+        return 0
+    fi
 
     # The loop has no clock of its own: this is where a sweep that has waited out its second
     # starts, on the wake-up record if nothing else arrives.

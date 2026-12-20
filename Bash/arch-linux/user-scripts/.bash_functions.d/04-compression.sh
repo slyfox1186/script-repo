@@ -24,27 +24,27 @@ untar() (
 
         staging=$(mktemp -d ./.untar.XXXXXX) || return 1
         trap 'rm -rf -- "$staging"' EXIT
+        # The staging folder is private, so the result is built inside it with normal permissions.
+        output=$staging/out
         if [[ -n $decoder ]]; then
-            output=$staging/data
-            umask 077
             "$decoder" -dc -- "$archive" > "$output" || return 1
+            chmod --reference="$archive" -- "$output" || return 1
             touch -r "$archive" -- "$output" || return 1
         else
+            mkdir -- "$output" || return 1
             case $lower in
-                *.zip|*.7z) 7z x -spd -y -bd -o"$staging" -- "$archive" >/dev/null ;;
-                *.tar.lz) tar -I xz -xf "$archive" -C "$staging" ;;
-                *) tar -xf "$archive" -C "$staging" ;;
+                *.zip|*.7z) 7z x -spd -y -bd -o"$output" -- "$archive" >/dev/null ;;
+                *.tar.lz) tar -I xz -xf "$archive" -C "$output" ;;
+                *) tar -xf "$archive" -C "$output" ;;
             esac || return 1
 
             # Flatten a single enclosing directory, never a symlink.
-            items=("$staging"/*)
-            output=$staging
+            items=("$output"/*)
             if ((${#items[@]} == 1)) && [[ -d ${items[0]} && ! -L ${items[0]} ]]; then
                 output=${items[0]}
             fi
         fi
         mv -T --update=none-fail -- "$output" "$dest" || return 1
-        if [[ $output == "$staging" ]]; then trap - EXIT; fi
         printf 'Extracted: %s -> %s\n' "$archive" "$dest"
     )
 

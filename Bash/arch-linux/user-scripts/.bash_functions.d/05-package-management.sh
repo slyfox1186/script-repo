@@ -192,8 +192,10 @@ update() {
         echo -e "${YELLOW}Upgrading anyway from the lists already on disk.${NC}"
         echo
     fi
-    if sudo apt -y full-upgrade || status=$?; then
+    if sudo apt -y full-upgrade; then
         sudo apt -y autoremove
+    else
+        status=$?
     fi
     echo
     showlist || status=1

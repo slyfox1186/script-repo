@@ -2,7 +2,7 @@
 
 # Live, color-coded view of filesystem events under a directory tree.
 # Function version of monitor.sh, with the same options and version number: carry a change in one to the other.
-# Version: 3.2
+# Version: 3.3
 
 # The body is a subshell: exit, the traps, the variables and the helper functions all end with it
 # and never reach the shell that called it.
@@ -19,7 +19,7 @@ startmon() (
     # In a subshell $$ is still the calling shell, which must never be signaled.
     monitor_pid=$BASHPID
 
-    VERSION="3.2"
+    VERSION="3.3"
     PROG=startmon
     readonly VERSION PROG
 
@@ -984,7 +984,10 @@ startmon() (
     # Bookkeeping for one record, before any of the user's filters. Returns 1 for a record that is
     # not an event to show.
     note_record() {
-        (( state_on )) || return 0
+        if (( ! state_on )); then
+            [[ -n $exclude_re && $ev == *ISDIR && $path =~ $exclude_re ]] && return 1
+            return 0
+        fi
 
         # The loop has no clock of its own: this is where a sweep that has waited out its second
         # starts, on the wake-up record if nothing else arrives.
