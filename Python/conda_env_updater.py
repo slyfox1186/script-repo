@@ -3217,6 +3217,23 @@ def get_known_environments():
     return environment_labels(env_paths, root_prefix), root_prefix
 
 
+def frozen_reason(prefix):
+    """
+    Return why ``prefix`` is frozen, or None when it is not.
+
+    Conda refuses to change an environment holding ``conda-meta/frozen`` (CEP 22), but pip does
+    not look for it. An unreadable marker still freezes the environment.
+    """
+    marker = Path(prefix) / "conda-meta" / "frozen"
+    if not os.path.lexists(marker):
+        return None
+    message = None
+    with contextlib.suppress(OSError, ValueError):
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        message = data.get("message") if isinstance(data, dict) else None
+    return " ".join(message.split()) if isinstance(message, str) and message.strip() else "No reason given."
+
+
 def activate_environment(prefix, root_prefix):
     """
     Activate the exact prefix through Conda's shell hook in a fresh Bash process. Adopt its
@@ -6135,6 +6152,10 @@ def _announce_set_aside(outcome):
 # A conflict repair must never replace the interpreter or its installer.
 CONDA_NEVER_MOVED = CONDA_RUNTIME | {"pip"}
 MAX_CONDA_CANDIDATES = 5
+# This package's pre-unlink script runs `conda tos clean --all`, and Conda runs it whenever the
+# package is replaced, so an upgrade deletes every stored Terms of Service answer.
+TOS_PACKAGE = "conda-anaconda-tos"
+TOS_HINT = "Run 'conda tos accept', then run the updater again."
 
 
 def _conda_channel_base(record):
@@ -6201,13 +6222,19 @@ def _conda_actions(prefix, specs, mode, progress=None):
     if result.returncode:
         with contextlib.suppress(ValueError):
             error = json.loads(result.stdout)
-            if isinstance(error, dict) and error.get("exception_name") in {
+            exception = error.get("exception_name") if isinstance(error, dict) else None
+            if exception in {
                 "UnsatisfiableError",
                 "LibMambaUnsatisfiableError",
                 "PackagesNotFoundError",
                 "PackagesNotFoundInChannelsError",
             }:
                 raise UnsolvableError(str(error.get("message") or "No compatible Conda plan."))
+            if exception == "CondaToSNonInteractiveError":
+                raise UpdaterError(
+                    "Anaconda's Terms of Service are not accepted, so Conda cannot check for "
+                    f"updates. {TOS_HINT}"
+                )
         raise command_failure("Checking Conda updates", result, max_lines=8)
     report = parse_json_output(result.stdout, "reading Conda's dry run")
     if not isinstance(report, dict) or report.get("success") is not True:
@@ -6521,6 +6548,28 @@ def _verify_conda_health(prefix, baseline, *, restoring=False):
         raise UpdaterError("New dependency conflicts: " + "; ".join(problems))
 
 
+@contextlib.contextmanager
+def _keep_tos_answers(prefix, items):
+    """Put back the Terms of Service answers that replacing the ToS plugin deletes."""
+    saved = {}
+    if any(item["conda_name"] == TOS_PACKAGE for item in items):
+        roots = (
+            Path.home() / ".conda" / "tos",
+            Path.home() / ".config" / "conda" / "tos",
+            Path(prefix) / "conda-meta" / "tos",
+        )
+        saved = {path: path.read_bytes() for root in roots for path in root.glob("*/*.json")}
+    try:
+        yield
+    finally:
+        try:
+            for path, data in saved.items():
+                if not path.exists():
+                    path.write_bytes(data)
+        except OSError as exc:
+            announce("!", f"Could not restore Conda's Terms of Service answers ({exc}). {TOS_HINT}")
+
+
 def apply_conda_moves(prefix, env_label, items):
     """
     Recheck the whole selection under lock. Only the approved builds may change.
@@ -6553,6 +6602,7 @@ def apply_conda_moves(prefix, env_label, items):
             )
         with (
             _defer_termination(),
+            _keep_tos_answers(prefix, items),
             _FileProgress().track("Installing Conda packages") as progress,
         ):
             try:
@@ -8856,7 +8906,7 @@ def parse_args():
         action="store_true",
         help=(
             "Update all eligible packages without menus. Omit ENV to update each "
-            "environment in sequence, ending with base"
+            "environment in sequence, ending with base; frozen ones are left out"
         ),
     )
     choice.add_argument(
@@ -10014,6 +10064,13 @@ def _repair_until_settled(target, refused=None):
 def _update_environment(target, root_prefix):
     """Run one environment, returning a navigation command if the user leaves its menu."""
     args = target.args
+    # Checked before anything else here: the health check below can already repair packages.
+    reason = frozen_reason(target.prefix)
+    if reason is not None:
+        raise UpdaterError(
+            f"{target.env_name} is frozen and was not changed. {reason} "
+            f"Remove {Path(target.prefix) / 'conda-meta' / 'frozen'} to update it."
+        )
     print_environment_header(target.env_name, target.position)
     if args.dry_run:
         announce("PREVIEW", "No packages will change.")
@@ -10128,6 +10185,14 @@ def main():
         target = _UpdateTarget(args, name, prefix, fixed=True)
         if _update_environment(target, root_prefix) == QUIT:
             print("\nQuit. Exiting.")
+        return
+    for name in selectable:
+        reason = frozen_reason(environments[name])
+        if reason is not None:
+            announce("INFO", f"Leaving out {name}, which is frozen. {reason}")
+    selectable = [name for name in selectable if frozen_reason(environments[name]) is None]
+    if not selectable:
+        announce("INFO", "Every environment is frozen, so there is nothing to update.")
         return
     if args.all:
         return _update_all_environments(args, selectable, environments, root_prefix)
