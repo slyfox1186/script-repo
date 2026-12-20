@@ -1,0 +1,133 @@
+#!/home/jman/miniconda3/bin/python -I
+"""
+ops-watchdog: JDESKTOP's independent check on JSERVERPC's ops-watch. Every 15 minutes it reads
+`ops-watch status --json` over SSH and raises a desktop notification, once per episode, when a
+check has missed two consecutive runs or JSERVERPC is unreachable twice in a row. It also flags
+JDESKTOP's own failed user services, because asrock-bios-watch failed every hour from 2026-12-07
+to 2026-12-17 with nobody told. JDESKTOP sleep
+pauses this watchdog; JSERVERPC's monitors keep running meanwhile.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+VERSION = "1.0.0"
+STATE = Path.home() / ".local/state/ops-watchdog"
+STATE_FILE = STATE / "state.json"
+GRACE_S = 5 * 60
+
+
+def notify(title: str, body: str) -> None:
+    subprocess.run(
+        [
+            "/usr/bin/notify-send",
+            "--urgency=critical",
+            "--app-name=ops-watchdog",
+            title,
+            body,
+        ],
+        check=False,
+        timeout=15,
+    )
+
+
+def log(message: str) -> None:
+    print(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {message}", flush=True)
+
+
+def main() -> int:
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        state = json.loads(STATE_FILE.read_text())
+    except (OSError, ValueError):
+        state = {"ssh_failures": 0, "alerted": {}, "first_seen": time.time()}
+    now = time.time()
+    try:
+        done = subprocess.run(
+            [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=10",
+                "jserverpc",
+                "~/.local/bin/ops-watch status --json",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        status = json.loads(done.stdout) if done.returncode == 0 else None
+    except (subprocess.TimeoutExpired, ValueError):
+        status = None
+    alerted: dict[str, bool] = state.setdefault("alerted", {})
+    if status is None:
+        state["ssh_failures"] = state.get("ssh_failures", 0) + 1
+        log(f"JSERVERPC status unreadable ({state['ssh_failures']} in a row)")
+        if state["ssh_failures"] >= 2 and not alerted.get("unreachable"):
+            notify(
+                "ops-watch: JSERVERPC unreachable",
+                "Two status reads in a row failed; production"
+                " monitoring cannot be confirmed.",
+            )
+            alerted["unreachable"] = True
+    else:
+        if alerted.pop("unreachable", None):
+            notify("ops-watch: JSERVERPC reachable again", "Status reads succeed.")
+        state["ssh_failures"] = 0
+        for check, interval in status["intervals"].items():
+            last = status["last_ok"].get(check) or state.get("first_seen", now)
+            late = now - last > 2 * interval + GRACE_S
+            if late and not alerted.get(check):
+                notify(
+                    f"ops-watch: {check} check stalled",
+                    f"No good {check} run for"
+                    f" {(now - last) / 60:.0f} min (two or more runs missed).",
+                )
+                alerted[check] = True
+                log(f"{check} stalled")
+            elif not late and alerted.pop(check, None):
+                notify(
+                    f"ops-watch: {check} check recovered", "Runs are succeeding again."
+                )
+                log(f"{check} recovered")
+        log(
+            f"ok: {len(status['open_incidents'])} open incident(s), agents"
+            f" {'paused' if status['agents_paused'] else 'enabled'}"
+        )
+    check_local_units(alerted)
+    STATE_FILE.write_text(json.dumps(state))
+    return 0
+
+
+def check_local_units(alerted: dict[str, bool]) -> None:
+    """Failed JDESKTOP user services; transient desktop app and D-Bus units are not jobs."""
+    done = subprocess.run(
+        ["systemctl", "--user", "--failed", "--plain", "--no-legend", "--no-pager"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    failed = {
+        line.split()[0]
+        for line in done.stdout.splitlines()
+        if line.strip() and not line.startswith(("dbus-", "app-"))
+    }
+    for unit in sorted(failed):
+        if not alerted.get(f"unit:{unit}"):
+            notify(f"JDESKTOP job failed: {unit}", f"journalctl --user -u {unit} -n 30")
+            alerted[f"unit:{unit}"] = True
+            log(f"{unit} failed")
+    for key in [k for k in alerted if k.startswith("unit:") and k[5:] not in failed]:
+        alerted.pop(key)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

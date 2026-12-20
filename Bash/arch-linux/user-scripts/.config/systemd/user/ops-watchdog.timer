@@ -1,0 +1,10 @@
+[Unit]
+Description=ops-watchdog: independent check that JSERVERPC ops-watch runs (schedule)
+
+[Timer]
+OnCalendar=*:10/15
+Persistent=true
+Unit=ops-watchdog.service
+
+[Install]
+WantedBy=timers.target

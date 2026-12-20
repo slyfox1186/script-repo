@@ -1,0 +1,11 @@
+[Unit]
+Description=ops-watch reconcile and dispatch one approved item (schedule)
+
+[Timer]
+OnCalendar=*:07/15
+Persistent=true
+OnBootSec=3min
+Unit=ops-watch-agent.service
+
+[Install]
+WantedBy=timers.target

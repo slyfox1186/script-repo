@@ -1,0 +1,10 @@
+[Unit]
+Description=ops-watch daily summary (schedule)
+
+[Timer]
+OnCalendar=*-*-* 07:30 America/New_York
+Persistent=true
+Unit=ops-watch-daily.service
+
+[Install]
+WantedBy=timers.target

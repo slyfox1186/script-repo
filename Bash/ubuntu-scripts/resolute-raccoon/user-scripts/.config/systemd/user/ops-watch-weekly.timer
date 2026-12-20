@@ -1,0 +1,10 @@
+[Unit]
+Description=ops-watch weekly review (schedule)
+
+[Timer]
+OnCalendar=Sun *-*-* 09:30 America/New_York
+Persistent=true
+Unit=ops-watch-weekly.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=ops-watch weekly review
+Documentation=file:///home/jman/tmp/docs/markdown/AUTOMATION.md
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/ops-watch weekly
+TimeoutStartSec=5min
+UMask=0077
+Nice=10
+KillMode=control-group

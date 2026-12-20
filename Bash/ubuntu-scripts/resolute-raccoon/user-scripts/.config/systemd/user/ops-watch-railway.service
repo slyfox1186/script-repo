@@ -1,0 +1,12 @@
+[Unit]
+Description=ops-watch Railway, health, auth, reminder and schedule checks (no AI)
+Documentation=file:///home/jman/tmp/docs/markdown/AUTOMATION.md
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/ops-watch railway
+TimeoutStartSec=10min
+UMask=0077
+Nice=10
+KillMode=control-group

@@ -1,0 +1,10 @@
+[Unit]
+Description=ops-watch OpenRouter credits and spend (no AI) (schedule)
+
+[Timer]
+OnCalendar=*:05
+Persistent=true
+Unit=ops-watch-openrouter.service
+
+[Install]
+WantedBy=timers.target

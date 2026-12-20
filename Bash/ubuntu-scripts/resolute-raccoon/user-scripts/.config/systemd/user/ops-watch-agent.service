@@ -1,0 +1,12 @@
+[Unit]
+Description=ops-watch reconcile and dispatch one approved item
+Documentation=file:///home/jman/tmp/docs/markdown/AUTOMATION.md
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/ops-watch agent
+TimeoutStartSec=30min
+UMask=0077
+Nice=10
+KillMode=control-group

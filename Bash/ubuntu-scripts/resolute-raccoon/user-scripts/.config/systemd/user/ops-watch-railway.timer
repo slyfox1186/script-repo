@@ -1,0 +1,10 @@
+[Unit]
+Description=ops-watch Railway, health, auth, reminder and schedule checks (no AI) (schedule)
+
+[Timer]
+OnCalendar=*:00/15
+Persistent=true
+Unit=ops-watch-railway.service
+
+[Install]
+WantedBy=timers.target

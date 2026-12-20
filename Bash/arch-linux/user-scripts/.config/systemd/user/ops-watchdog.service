@@ -1,0 +1,12 @@
+[Unit]
+Description=ops-watchdog: independent check that JSERVERPC ops-watch runs
+Documentation=file:///home/jman/tmp/docs/markdown/AUTOMATION.md
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/ops-watchdog
+TimeoutStartSec=2min
+UMask=0077
+Nice=10
+KillMode=control-group
