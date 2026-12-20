@@ -2,12 +2,12 @@
 
 # Live, color-coded view of filesystem events under a directory tree.
 # Based on: https://github.com/slyfox1186/script-repo/blob/main/Bash/misc/system/monitor.sh
-# Script version: 2.7
+# Script version: 2.8
 # Last update: 12-20-26
 #
 # Arguments take priority over the defaults below.
 
-VERSION="2.7"
+VERSION="2.8"
 PROG="${0##*/}"
 readonly VERSION PROG
 
@@ -17,6 +17,8 @@ include_access=false
 log_file=""
 exclude_res=()
 include_res=()
+types=""
+type_re=""
 full_paths=false
 show_date=false
 collapse=true
@@ -116,6 +118,7 @@ display_help() {
     help_opt -d --directory PATH  "Directory to watch" "(default: current directory)"
     help_opt -a --access    ""    "Also show ACCESS (file reads)" "(very noisy during builds)"
     help_opt -e --events    LIST  "Comma list of events, or all" "(default: $events)"
+    help_opt -t --type      LIST  "Only show files with these extensions" "(comma list, such as py,sh)"
     help_opt -x --exclude   REGEX "Ignore paths matching REGEX" "(repeat -x for each pattern)"
     help_opt -i --include   REGEX "Only show paths matching REGEX" "(repeat -i for each pattern)"
     printf '  %sREGEX is an extended regular expression, matched below the watched directory.%s\n' "$d" "$R"
@@ -155,6 +158,8 @@ display_help() {
     printf '  %s %s-a -x%s %s%s%s %s~/src/project/build%s\n\n' "$PROG" "$f" "$R" "$a" "'\.o\$'" "$R" "$a" "$R"
     printf '  %s# Skip several things: one -x each%s\n' "$d" "$R"
     printf '  %s %s-x%s %s%s%s %s-x%s %s%s%s\n\n' "$PROG" "$f" "$R" "$a" "'^\.ruff_cache'" "$R" "$f" "$R" "$a" "'tests'" "$R"
+    printf '  %s# Only Python and shell scripts%s\n' "$d" "$R"
+    printf '  %s %s-t%s %spy,sh%s\n\n' "$PROG" "$f" "$R" "$a" "$R"
     printf '  %s# Only finished writes, creates and deletes, logged to disk%s\n' "$d" "$R"
     printf '  %s %s-e%s %sclose_write,create,delete%s %s-l%s %s~/monitor.log%s %s/srv/uploads%s\n\n' \
         "$PROG" "$f" "$R" "$a" "$R" "$f" "$R" "$a" "$R" "$a" "$R"
@@ -187,10 +192,11 @@ need_arg() {
 }
 
 parse_arguments() {
-    local want_help dir_set chosen_events
+    local want_help dir_set chosen_events chosen_types
     want_help=false
     dir_set=false
     chosen_events=""
+    chosen_types=""
 
     [[ -n ${NO_COLOR:-} || ! -t 1 ]] && use_color=false
     [[ -t 1 ]] || collapse=false
@@ -199,7 +205,7 @@ parse_arguments() {
     while (( $# )); do
         # Accept --opt=value as well as --opt value.
         case $1 in
-            --directory=*|--events=*|--exclude=*|--include=*|--log=*)
+            --directory=*|--events=*|--type=*|--exclude=*|--include=*|--log=*)
                 set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
             --access=*|--full-paths=*|--date=*|--no-collapse=*|--no-color=*|--help=*|--version=*)
                 die "option ${1%%=*} does not take a value" "Run '$PROG --help' for usage." ;;
@@ -211,6 +217,7 @@ parse_arguments() {
                               [[ $dir_set == true ]] && die "more than one directory given: $2"
                               monitor_dir=$2; dir_set=true; shift 2 ;;
             -e|--events)      need_arg "$1" "${2:-}"; chosen_events+=",${2,,}"; shift 2 ;;
+            -t|--type)        need_arg "$1" "${2:-}"; chosen_types+=",$2"; shift 2 ;;
             -x|--exclude)     need_arg "$1" "${2:-}"; exclude_res+=("$2"); shift 2 ;;
             -i|--include)     need_arg "$1" "${2:-}"; include_res+=("$2"); shift 2 ;;
             -l|--log)         need_arg "$1" "${2:-}"; log_file=$2; shift 2 ;;
@@ -239,6 +246,7 @@ parse_arguments() {
     fi
 
     [[ -z $chosen_events ]] || events=$chosen_events
+    types=$chosen_types
 }
 
 validate() {
@@ -249,8 +257,8 @@ validate() {
     [[ -r $monitor_dir && -x $monitor_dir ]] || die "no permission to read: $monitor_dir"
     monitor_dir=$(CDPATH='' cd -- "$monitor_dir" && pwd) || die "cannot open: $monitor_dir"
 
-    local ev re status
-    local -a list=() bad=() wanted=()
+    local ev re status type
+    local -a list=() bad=() wanted=() kept=()
 
     IFS=, read -ra list <<< "${events//[[:space:]]/}"
     for ev in "${list[@]}"; do
@@ -266,6 +274,22 @@ validate() {
         events=all
     else
         events=$(IFS=,; printf '%s' "${wanted[*]}")
+    fi
+
+    if [[ -n $types ]]; then
+        IFS=, read -ra list <<< "${types//[[:space:]]/}"
+        for type in "${list[@]}"; do
+            type=${type#.}
+            [[ -z $type ]] && continue
+            [[ $type =~ ^[[:alnum:]._+-]+$ ]] || die "not a file type: $type" "Give extensions, such as: -t py,sh"
+            kept+=("$type")
+        done
+        (( ${#kept[@]} )) || die "no file types given" "Give extensions, such as: -t py,sh"
+
+        types=$(IFS=,; printf '%s' "${kept[*]}")
+        type_re=${types//./\\.}
+        type_re=${type_re//+/\\+}
+        type_re="\\.(${type_re//,/|})\$"
     fi
 
     for re in "${exclude_res[@]}" "${include_res[@]}"; do
@@ -367,6 +391,7 @@ print_header() {
     printf '%s%-9s%s%s\n' "$C_NOTE" events: "$R" "$events"
     (( ${#exclude_res[@]} )) && print_patterns exclude: "${exclude_res[@]}"
     (( ${#include_res[@]} )) && print_patterns include: "${include_res[@]}"
+    [[ -n $types ]] && printf '%s%-9s%s%s\n' "$C_NOTE" types: "$R" "${types//,/, }"
     [[ -n $log_file ]] && printf '%s%-9s%s%s\n' "$C_NOTE" log: "$R" "$log_file"
     printf '%sCtrl-C to stop%s\n' "$C_NOTE" "$R"
 }
@@ -507,6 +532,7 @@ monitor_directory() {
 
             [[ $hide_root == true && -z $rel ]] && continue
             [[ -n $include_re && ! $path =~ $include_re ]] && continue
+            [[ -n $type_re && ( ! $path =~ $type_re || ,$ev, == *,ISDIR,* ) ]] && continue
             for own_fd in "${own_fds[@]}"; do
                 [[ $abs_prefix$rel -ef /dev/fd/$own_fd ]] && continue 2
             done
