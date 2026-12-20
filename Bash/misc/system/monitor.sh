@@ -2,12 +2,12 @@
 
 # Live, color-coded view of filesystem events under a directory tree.
 # Based on: https://github.com/slyfox1186/script-repo/blob/main/Bash/misc/system/monitor.sh
-# Script version: 3.1
+# Script version: 3.2
 # Last update: 12-20-26
 #
 # Arguments take priority over the defaults below.
 
-VERSION="3.1"
+VERSION="3.2"
 PROG="${0##*/}"
 readonly VERSION PROG
 
@@ -1345,7 +1345,8 @@ monitor_directory() {
 
     local marker_dir wake_dir state_tag state_prefix helper_pid iw_events
     local -i state_inside state_on
-    declare -g state_dir="" beat_pid=""
+    state_dir=""
+    beat_pid=""
     declare -ga helpers=()
     state_inside=0
     state_on=0
@@ -1375,7 +1376,9 @@ monitor_directory() {
     [[ -n $state_dir ]] && roots+=("$marker_dir" "$wake_dir")
 
     declare -gA EV_COUNT=()
-    declare -gi repaired_dirs=0 repaired_entries=0
+    declare -gi repaired_dirs repaired_entries
+    repaired_dirs=0
+    repaired_entries=0
     print_header
 
     exec {iw_fd}< <(

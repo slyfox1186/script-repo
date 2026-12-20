@@ -26,6 +26,8 @@ Functions that load on only one PC:
 
 Open a new Bash terminal or SSH session to reload functions and aliases. This also clears definitions removed from the files.
 
+`startmon [options] [directory]` in `startmon.sh` watches a directory tree and prints each file event as one colored line, on both PCs. It is the function version of `monitor.sh` (script-repo, `Bash/misc/system/`) with the same options and version number, and needs no other file except `inotifywait`. Carry a change in one to the other. For example, `startmon -d ~/project -x '^\.git' -t py,sh`. `--dir` also works for `--directory`. Ctrl-C stops it and prints a count of each event type. `startmon --help` shows every option.
+
 `driveinfo PATH` in `drive-info.sh` reports the disk behind a file, folder, mount point, partition or whole device. For example, use `driveinfo /home` or `driveinfo /dev/sdb`. It shows capacity, volumes, USB or PCIe link details, unpartitioned space, SMART logs and NVMe identification where available. Hardware queries use noninteractive sudo when needed. A missing health reading means the drive could not be assessed. Reports include serial numbers and filesystem IDs.
 
 `resetperms PATH...` (both PCs, in `02-filesystem.sh`) resets files and folders you own to the umask defaults: 644 for files; 755 for folders, scripts and programs. It skips symlinks, items owned by someone else and protected folders. `-r` also resets everything inside each folder, `-n` previews, and `resetperms --help` shows examples.

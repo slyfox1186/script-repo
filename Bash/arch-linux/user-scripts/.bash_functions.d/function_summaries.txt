@@ -202,7 +202,7 @@ myip Show LAN and WAN addresses using an HTTP lookup
 check_port Find port listeners and offer to stop them
 kill_ports Confirm termination of local listeners on one or more ports
 port_manager List, check, open or close network ports
-display_help Explain port actions and number ranges
+display_help Show the help menu of port_manager or startmon
 log_action Record a port management action
 expand_ports Expand port lists and ranges into numbers
 firewall_backend Identify the active firewall
@@ -212,7 +212,7 @@ list_ports List listeners and firewall rules
 port_manager_check Check listeners and firewall access
 open_port Allow a port through the firewall
 close_port Remove firewall access and offer to stop listeners
-parse_arguments Read the action, ports and verbosity options
+parse_arguments Read the command-line options of port_manager or startmon
 main Dispatch the selected port action
 port_scan Scan network ports on a host
 net_info Show network interfaces and connection details
@@ -294,3 +294,36 @@ pip Use pip-aria2 for installs when available
 _reminders_show Show upcoming and overdue reminders at startup
 makearray Collect absolute file paths in MAKEARRAY and copy them to the desktop clipboard
 ma Print the last makearray result or pass options to makearray
+startmon Watch a directory tree and print each file event as one colored line
+init_colors Set the colors and the event color table for startmon
+die Print an error with an optional hint and exit
+help_opt Print one aligned option row of a help menu
+event_help Describe an inotify event in plain words
+need_arg Require a value after an option
+validate Check the watched directory, events, file types, patterns and log file
+ensure_inotifywait Install inotify-tools when inotifywait is missing
+relay_stderr Color and pass on the status and error lines of inotifywait
+print_patterns Print patterns quoted and wrapped to the terminal width
+print_header Show what is being watched and with which filters
+print_summary Count each event type when watching stops
+cleanup Stop the watchers, remove the temporary directory and print the summary
+join_patterns Join exclude or include patterns into one regex below the watched directory
+split_alternatives Split a regex at each top-level alternative
+make_state_dir Create the private marker directory used to find missed events
+start_helper Start another inotifywait on directories the first one missed
+check_inodes Check that watches can be matched to directories by inode
+add_fresh Queue a new directory for a sweep
+schedule_wake Wake the event loop a second from now
+start_heartbeat Wake the event loop every three seconds while helpers run
+settle Work out whether any sweep is still pending
+cancel_sweep Give up a sweep and queue its directories again
+regroup Restart the helpers after one of their directories is renamed
+follow_rename Carry queued directories over to their new path
+note_rename Remember a directory rename, old path to new
+resolve_dir Correct a path reported under a directory's old name
+merge_helpers Replace many helpers with one or two
+check_watchers Drop helpers that ended and stalled sweeps
+note_record Track one event for the repair of missed directories
+start_sweep List the queued directories to find what was missed
+finish_sweep Show missed files and watch the missed directories
+monitor_directory Run inotifywait and print its events
