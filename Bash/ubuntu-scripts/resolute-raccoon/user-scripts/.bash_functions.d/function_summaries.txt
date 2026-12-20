@@ -33,7 +33,7 @@ _confirm_delete Ask for confirmation before deleting a path
 rmf Delete files after confirmation
 rmd Delete directories after confirmation
 toa Take ownership of the entire current tree
-town Take ownership without adding permissions
+town Take ownership and set mode 777
 resetperms Reset files and folders to default permissions
 _resetperms_help Print the resetperms help
 _resetperms_one Reset one item for resetperms
@@ -189,7 +189,7 @@ aria2_off Confirm stopping the aria2 daemon
 aria2_download Download a URL to a chosen path with aria2
 padl Download with aria2 using clipboard contents
 adl Download a named file with aria2
-dlnow Download a URL to an optional destination
+dlnow Download a URL to an optional destination and set mode 777
 mywget Download a file with wget
 _review_download Fetch a script and confirm the preview before use
 _run_download Run a reviewed Bash installer from private temporary storage

@@ -303,6 +303,7 @@ ${heading}Examples${reset}
   ${example}dlnow "\$url" ./scripts/${reset}           # Keep the URL filename there
 
 The destination directory must exist. Existing files are preserved.
+The downloaded file is set to mode 777.
 EOF
         return
     fi
@@ -334,6 +335,7 @@ EOF
         "${USER_AGENT:?USER_AGENT is not set}" \
         --output "$temp" -- "$url" || return
     [[ -s $temp ]] || { echo "dlnow: empty download." >&2; return 1; }
+    chmod 777 -- "$temp" || return
     mv -T --update=none-fail -- "$temp" "$name"
 )
 
