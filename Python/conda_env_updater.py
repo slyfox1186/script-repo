@@ -3895,15 +3895,16 @@ def repair_conda_damage(target, prefix, sections, snapshot):
     if not _confirmed(target):
         raise UpdaterError("Cancelled. Conda's files were not changed.")
     to_run = [step for step in steps if step[0] != "doctor"]
-    for number, (kind, what, command) in enumerate(to_run, 1):
-        announce("INFO", f"[{number}/{len(to_run)}] {what}")
-        result = run_command(_unattended(kind, command), capture_output=True, timeout=1800)
-        if result.returncode != 0:
-            failure = command_failure(f"Conda repair step {number}", result)
-            remaining = "\n".join(_numbered_steps(steps[number - 1 :], number))
-            raise UpdaterError(
-                f"{failure}\n\nRun the remaining steps by hand, in order:\n{remaining}"
-            ) from failure
+    with _keep_tos_answers(prefix, {record["name"] for record in records}):
+        for number, (kind, what, command) in enumerate(to_run, 1):
+            announce("INFO", f"[{number}/{len(to_run)}] {what}")
+            result = run_command(_unattended(kind, command), capture_output=True, timeout=1800)
+            if result.returncode != 0:
+                failure = command_failure(f"Conda repair step {number}", result)
+                remaining = "\n".join(_numbered_steps(steps[number - 1 :], number))
+                raise UpdaterError(
+                    f"{failure}\n\nRun the remaining steps by hand, in order:\n{remaining}"
+                ) from failure
     target.result = "Repaired"
 
 
@@ -6549,10 +6550,10 @@ def _verify_conda_health(prefix, baseline, *, restoring=False):
 
 
 @contextlib.contextmanager
-def _keep_tos_answers(prefix, items):
+def _keep_tos_answers(prefix, names):
     """Put back the Terms of Service answers that replacing the ToS plugin deletes."""
     saved = {}
-    if any(item["conda_name"] == TOS_PACKAGE for item in items):
+    if TOS_PACKAGE in names:
         roots = (
             Path.home() / ".conda" / "tos",
             Path.home() / ".config" / "conda" / "tos",
@@ -6602,7 +6603,7 @@ def apply_conda_moves(prefix, env_label, items):
             )
         with (
             _defer_termination(),
-            _keep_tos_answers(prefix, items),
+            _keep_tos_answers(prefix, {item["conda_name"] for item in items}),
             _FileProgress().track("Installing Conda packages") as progress,
         ):
             try:
