@@ -2,12 +2,12 @@
 
 # Live, color-coded view of filesystem events under a directory tree.
 # Based on: https://github.com/slyfox1186/script-repo/blob/main/Bash/misc/system/monitor.sh
-# Script version: 2.8
+# Script version: 2.9
 # Last update: 12-20-26
 #
 # Arguments take priority over the defaults below.
 
-VERSION="2.8"
+VERSION="2.9"
 PROG="${0##*/}"
 readonly VERSION PROG
 
@@ -277,15 +277,18 @@ validate() {
     fi
 
     if [[ -n $types ]]; then
-        IFS=, read -ra list <<< "${types//[[:space:]]/}"
+        # A space splits the list as a comma does, so a forgotten comma cannot join two types into one.
+        IFS=$' \t,' read -ra list <<< "$types"
         for type in "${list[@]}"; do
             type=${type#.}
             [[ -z $type ]] && continue
-            [[ $type =~ ^[[:alnum:]._+-]+$ ]] || die "not a file type: $type" "Give extensions, such as: -t py,sh"
+            # A leading hyphen is refused so that -t cannot swallow the option after it.
+            [[ $type =~ ^[[:alnum:]._+][[:alnum:]._+-]*$ ]] || die "not a file type: $type" "Give extensions, such as: -t py,sh"
             kept+=("$type")
         done
         (( ${#kept[@]} )) || die "no file types given" "Give extensions, such as: -t py,sh"
 
+        # The check above leaves the dot and the plus as the only characters a regex reads specially.
         types=$(IFS=,; printf '%s' "${kept[*]}")
         type_re=${types//./\\.}
         type_re=${type_re//+/\\+}
