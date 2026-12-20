@@ -2,12 +2,12 @@
 
 # Live, color-coded view of filesystem events under a directory tree.
 # Based on: https://github.com/slyfox1186/script-repo/blob/main/Bash/misc/system/monitor.sh
-# Script version: 2.9
+# Script version: 3.0
 # Last update: 12-20-26
 #
 # Arguments take priority over the defaults below.
 
-VERSION="2.9"
+VERSION="3.0"
 PROG="${0##*/}"
 readonly VERSION PROG
 
@@ -349,6 +349,9 @@ relay_stderr() {
 
     while IFS= read -r line; do
         case $line in
+            # A directory is never one of the file types asked for with -t, and a build makes thousands.
+            "Watching new directory "*)
+                [[ -n $type_re ]] || printf '%s%s%s\n' "$E_NOTE" "$line" "$E_R" ;;
             *"upper limit"*)
                 limit=$(cat /proc/sys/fs/inotify/max_user_watches)
                 printf '%s%s%s\n' "$C_ERR" "$line" "$E_R"
