@@ -2,12 +2,12 @@
 
 # Live, color-coded view of filesystem events under a directory tree.
 # Based on: https://github.com/slyfox1186/script-repo/blob/main/Bash/misc/system/monitor.sh
-# Script version: 2.4
+# Script version: 2.5
 # Last update: 12-20-26
 #
 # Arguments take priority over the defaults below.
 
-VERSION="2.4"
+VERSION="2.5"
 PROG="${0##*/}"
 readonly VERSION PROG
 
@@ -117,6 +117,7 @@ display_help() {
     printf '  %sREGEX is an extended regular expression, matched below the watched directory.%s\n' "$d" "$R"
     printf '  %sStart it with ^ for the top of that directory, or ^/ for an absolute path.%s\n' "$d" "$R"
     printf '  %sEnd it with / to match a directory and everything in it.%s\n' "$d" "$R"
+    printf "  %sUse -x './' to hide the watched directory's own lines, shown as ./%s\n" "$d" "$R"
     printf '\n%sOUTPUT%s\n' "$h" "$R"
     help_opt -l --log         FILE "Append every event to FILE as plain text"
     help_opt -f --full-paths  ""   "Show absolute paths" "(default: relative to the watched dir)"
@@ -375,11 +376,21 @@ join_patterns() {
 }
 
 monitor_directory() {
-    local -a iw_args=()
+    local re bare hide_root
+    local -a iw_args=() path_excludes=()
+    # inotifywait would stop watching the whole tree if its root were excluded, so ./ is
+    # applied to its output instead.
+    hide_root=false
+    for re in "${exclude_res[@]}"; do
+        bare=${re#^}
+        bare=${bare%\$}
+        if [[ ${bare//\\/} == ./ ]]; then hide_root=true; else path_excludes+=("$re"); fi
+    done
+
     iw_args=(-m -r --timefmt '%m-%d-%Y %I:%M:%S %p'
              --format '%T%0%w%0%e%0%f%0' --no-newline)
     [[ $events != all ]] && iw_args+=(-e "$events")
-    (( ${#exclude_res[@]} )) && iw_args+=(--exclude "$(join_patterns "${exclude_res[@]}")")
+    (( ${#path_excludes[@]} )) && iw_args+=(--exclude "$(join_patterns "${path_excludes[@]}")")
 
     # inotifywait refuses --include together with --exclude, so -i is applied to its output.
     local include_re own_fd
@@ -417,6 +428,7 @@ monitor_directory() {
           IFS= read -r -d '' -u "$iw_fd" ev &&
           IFS= read -r -d '' -u "$iw_fd" name; do
 
+        [[ $hide_root == true && -z $name && $dir == "$root_prefix" ]] && continue
         [[ -n $include_re && ! $dir$name =~ $include_re ]] && continue
         for own_fd in "${own_fds[@]}"; do
             [[ $dir$name -ef /dev/fd/$own_fd ]] && continue 2
