@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Alerts Jeff when ASRock posts a non-beta B650E Taichi BIOS newer than the last
+# one he was told about. Run hourly by ~/.config/systemd/user/asrock-bios-watch.timer.
+#
+# BIOS.html is the table the support page loads into its #BIOS tab, and the only
+# place that carries the "[Beta]" label.
+set -uo pipefail
+LC_ALL=C.UTF-8
+export LC_ALL
+
+STATE="${ASROCK_BIOS_STATE:-$HOME/.local/state/asrock-bios-watch/last-stable}"
+TABLE_URL="${ASROCK_BIOS_URL:-https://www.asrock.com/MB/AMD/B650E%20Taichi/BIOS.html}"
+REGIONAL_URL='https://www.asrockchina.com.cn/mb/AMD/B650E%20Taichi/BIOS.html'
+PAGE_URL='https://www.asrock.com/MB/AMD/B650E%20Taichi/index.asp#BIOS'
+# One missed hourly check is normal (the China mirror sometimes times out), so the unit
+# fails only once no check has succeeded for this long; ops-watchdog alerts on that.
+STALE_HOURS=6
+
+known=$(head -n 1 "$STATE" 2>/dev/null)
+if [[ ! $known =~ ^[0-9]+\.[0-9]+(\.AS[0-9]+)?$ ]]; then
+    printf 'State file %s must hold a version like 4.43, found "%s".\n' "$STATE" "$known" >&2
+    exit 1
+fi
+
+# systemd does not load ~/.bashrc, where the User-Agent is kept current.
+ua="${USER_AGENT:-}"
+if [[ -z $ua ]]; then
+    ua=$(bash -ic 'printf "\n%s" "$USER_AGENT"' 2>/dev/null </dev/null | tail -n 1)
+fi
+
+read_stable() {
+    # A beta has extra markup in the version cell. Accept only a complete version.
+    [[ -n $ua ]] || return 1
+    curl -fsSL --max-time 30 -A "$ua" "$1" |
+        grep -oiP '<tr\b[^>]*>\s*<td\b[^>]*>\s*\K[0-9]+\.[0-9]+(?:\.AS[0-9]+)?(?=\s*</td>)' |
+        sort -V | tail -n 1
+}
+
+# The global site returns an Incapsula browser challenge with HTTP 200 (every run since 2026-12-17).
+if ! stable=$(read_stable "$TABLE_URL"); then
+    stable=''
+    if [[ -z ${ASROCK_BIOS_URL:-} ]]; then
+        printf 'Global BIOS table unavailable. Checking ASRock China.\n'
+        stable=$(read_stable "$REGIONAL_URL") || stable=''
+    fi
+fi
+
+if [[ -z $stable ]]; then
+    # The state file is touched on every good check, so its age is the time since one.
+    if [[ -n $(find "$STATE" -mmin "+$((STALE_HOURS * 60))") ]]; then
+        printf 'No BIOS table read for over %s hours (offline, blocked or page changed).\n' "$STALE_HOURS"
+        exit 1
+    fi
+    printf 'Could not read the BIOS table. Will retry next hour.\n'
+    exit 0
+fi
+
+touch "$STATE" || exit 1
+newest=$(printf '%s\n' "$known" "$stable" | sort -V | tail -n 1)
+if [[ $newest == "$known" ]]; then
+    printf 'No non-beta BIOS newer than %s (newest on the page: %s).\n' "$known" "$stable"
+    exit 0
+fi
+
+printf 'Non-beta BIOS %s found (newer than %s). Alerting.\n' "$stable" "$known"
+# The state is saved only once the alert is clicked or dismissed, so an alert lost
+# to a reboot or a missing desktop session is shown again by the next run.
+choice=$(notify-send --app-name='BIOS watch' --urgency=critical \
+    --icon=software-update-available --action=open='Open BIOS page' --wait \
+    "ASRock BIOS $stable is out" \
+    "A new non-beta BIOS for the B650E Taichi is on ASRock's site (previous: $known).") || exit 1
+printf '%s\n' "$stable" >"$STATE" || exit 1
+if [[ $choice == open ]]; then
+    xdg-open "$PAGE_URL" >/dev/null 2>&1
+fi

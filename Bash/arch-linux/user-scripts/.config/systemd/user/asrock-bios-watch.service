@@ -1,0 +1,6 @@
+[Unit]
+Description=Alert when ASRock posts a newer non-beta B650E Taichi BIOS (read-only check)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/asrock-bios-watch

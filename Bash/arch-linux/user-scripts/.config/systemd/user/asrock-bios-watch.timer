@@ -1,0 +1,11 @@
+[Unit]
+Description=Hourly check for a newer non-beta ASRock B650E Taichi BIOS
+
+[Timer]
+OnCalendar=hourly
+# Catch up at login when the PC was off at the top of the hour.
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
