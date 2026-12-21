@@ -2,6 +2,10 @@
 set -eu
 project=/home/jman/tmp/nvidia-noca
 
+if [[ $# == 1 && $1 == actions && -t 0 && -t 1 && ${TERM:-dumb} != dumb ]]; then
+    exec "$project/actions.py"
+fi
+
 # NOCA's wizard checks both providers in its own environment, even when the router is already running.
 case ${1-} in
     tui | router)
