@@ -422,11 +422,10 @@ def task_menu(box, tid):
             return
 
 
-def vm_states():
-    return {
-        v["name"]: v["state"]
-        for v in records(json.loads(run("multipass", "list", "--format", "json")), "list")
-    }
+def vm_states(timeout=90):
+    # IP discovery tries SSH even while the guest is powering off.
+    data = run("multipass", "list", "--no-ipv4", "--format", "json", timeout=timeout)
+    return {v["name"]: v["state"] for v in records(json.loads(data), "list")}
 
 
 def managed_vms():
@@ -491,6 +490,14 @@ def pause_tasks(items):
         print("No tasks are executing.")
 
 
+def power_action(gateway):
+    if gateway["status"] == "connected":
+        return "o"
+    if gateway["lifecycle"] == "stopped":
+        return "u"
+    return None
+
+
 def shutdown():
     # Stopping a task is permanent. Only pause live tasks, never destroy a sandbox.
     machines = managed_vms()
@@ -502,7 +509,6 @@ def shutdown():
     paragraph("Linked VMs    " + (", ".join(machines) or "none"))
     if ask("Type OFF to continue > ") != "OFF":
         return
-    gateway = read("gateway", "status")
     states = vm_states()
     if machines != managed_vms() or any(
         states.get(vm) not in {"Running", "Stopped", "Suspended"} for vm in machines
@@ -510,7 +516,8 @@ def shutdown():
         raise ControlError(
             "The VM list changed or a VM is still starting or stopping. Refresh before shutdown."
         )
-    if gateway["status"] == "connected":
+    gateway = read("gateway", "status")
+    if power_action(gateway) == "o":
         cli = openshell(gateway)
         managed = boxes()
         inventory = json.loads(run(*cli, "sandbox", "list", "-o", "json"))
@@ -543,8 +550,8 @@ def shutdown():
         for b in ready:
             change_box(b, "stop")
         run(NOCA, "gateway", "stop")
-    elif gateway["lifecycle"] != "stopped":
-        raise ControlError("Gateway is changing state. Check gateway status.")
+    else:
+        raise ControlError("Gateway state changed. Shutdown canceled.")
     if user_units(VIEWER):
         run("systemctl", "--user", "stop", VIEWER)
     run(NOCA, "router", "stop")
@@ -566,10 +573,22 @@ def shutdown():
                 "/usr/bin/systemctl",
                 "poweroff",
             )
-            deadline = time.monotonic() + 120
-            while vm_states().get(vm) != "Stopped":
-                if time.monotonic() >= deadline:
+            start = time.monotonic()
+            next_update = 5
+            while True:
+                elapsed = time.monotonic() - start
+                if elapsed >= 120:
                     raise ControlError(f"Timed out waiting for {vm} to shut down.")
+                if elapsed >= next_update:
+                    title(f"Waiting for {vm} to power off ({elapsed:.0f}s of 120s)")
+                    next_update += 5
+                try:
+                    state = vm_states(timeout=min(5, 120 - elapsed)).get(vm)
+                except subprocess.TimeoutExpired:
+                    continue
+                if state == "Stopped":
+                    title(f"VM {vm} stopped.", 92)
+                    break
                 time.sleep(1)
     states = vm_states()
     if (
@@ -585,8 +604,7 @@ def shutdown():
 
 def startup():
     title("Starting local NOCA services")
-    if read("gateway", "status")["status"] != "connected":
-        run(NOCA, "gateway", "start", timeout=180)
+    run(NOCA, "gateway", "start", timeout=180)
     if not read("router", "status")["healthy"]:
         run(ROOT / "apply-model.sh", timeout=180)
     machines = managed_vms()
@@ -691,10 +709,14 @@ def dashboard():
         except (ControlError, subprocess.TimeoutExpired):
             print("GPU memory unavailable")
     rows, available = [], []
-    if gateway["status"] != "connected":
+    power = power_action(gateway)
+    if power != "o":
         heading("Task history")
-        paragraph("Press U to start NOCA and load saved tasks.")
-        return rows, available
+        if power == "u":
+            paragraph("Press U to start NOCA and load saved tasks.")
+        else:
+            paragraph("Gateway unavailable. Press Enter to refresh.")
+        return rows, available, power
     for box in boxes():
         if box["state"] != "ready" or box["interface"] == "lite":
             print(
@@ -746,7 +768,7 @@ def dashboard():
             print()
     if not rows:
         print("No persisted tasks found in available sandboxes.")
-    return rows, available
+    return rows, available, power
 
 
 def choose_box(available):
@@ -774,8 +796,12 @@ def main():
         print("  ./controls.py           Open the interactive menu")
         print("  ./controls.py --help    Show this guide")
         heading("Project")
-        shortcuts("[U] Start project", "[P] Pause all tasks", "[O] Shut down project")
-        paragraph("Pause keeps the VM running. Shutdown closes the VM and preserves saved task history.")
+        shortcuts(
+            "[U] Start when stopped",
+            "[O] Shut down when connected",
+            "[P] Pause all tasks",
+        )
+        paragraph("Pause keeps the VM running. Shutdown preserves saved tasks.")
         heading("Tasks")
         shortcuts("[N] New task", "[Number] Select task", "[Enter] Refresh", "[Q] Quit controls")
         shortcuts("[W] Watch", "[B] Blanket approval", "[R] Resume", "[S] Stop task")
@@ -787,20 +813,32 @@ def main():
         return
     while True:
         try:
-            rows, available = dashboard()
+            rows, available, power = dashboard()
             if not INTERACTIVE:
                 return
             heading("Controls")
-            shortcuts("[U] Start project", "[P] Pause all tasks", "[O] Shut down project")
-            shortcuts("[N] New task", "[Enter] Refresh", "[Q] Quit controls")
+            options = []
+            if power == "u":
+                options.append("[U] Start project")
+            elif power == "o":
+                options.append("[O] Shut down project")
+            if available:
+                options.extend(("[P] Pause all tasks", "[N] New task"))
+            shortcuts(*options, "[Enter] Refresh", "[Q] Quit controls")
             print()
-            action = ask("Task number or command > ").lower()
+            action = ask("Task number or command > " if rows else "Command > ").lower()
             if action == "q":
                 return
-            if action == "u":
-                startup()
-            elif action == "o":
-                shutdown()
+            if action in {"u", "o"}:
+                if action != power or action != power_action(read("gateway", "status")):
+                    title("[NOTICE] Command unavailable. Refreshing controls.", 93)
+                    continue
+                if action == "u":
+                    startup()
+                else:
+                    shutdown()
+            elif action in {"p", "n"} and not available:
+                title("[NOTICE] No task sandbox is available.", 93)
             elif action == "p":
                 pause_tasks([(box, task) for box in available for task in tasks(box)])
             elif action == "n":
