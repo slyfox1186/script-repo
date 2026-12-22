@@ -1014,3 +1014,4 @@ list_backups() {
         -printf '%T@ %s %TY-%Tm-%Td %TH:%TM %f\0' |
         sort -zrn | cut -z -d ' ' -f2- | numfmt -z --to=iec | tr '\0' '\n'
 }
+
