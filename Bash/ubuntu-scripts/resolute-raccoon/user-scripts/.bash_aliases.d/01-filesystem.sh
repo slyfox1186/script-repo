@@ -50,6 +50,7 @@ alias cdsh='pushd ~/tmp/docs/shell/ && cl'
 # ------------------------------------------------------------------------------
 alias cdclaude='pushd ~/.claude/ && cl'
 alias cdcodex='pushd ~/.codex/ && cl'
+alias popd='popd && cl'
 
 # Local LLM projects
 # ------------------------------------------------------------------------------
@@ -67,6 +68,7 @@ alias cdsr='pushd ~/tmp/github_projects/script-repo/ && cl'
 # Application projects
 # ------------------------------------------------------------------------------
 alias cdg='pushd ~/tmp/thatsgemma/ && cl'
+alias cdT='pushd ~/tmp/tandem-ai/ && cl'
 
 
 # ==============================================================================

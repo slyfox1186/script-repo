@@ -39,6 +39,7 @@ alias cd.....='cd ../../../..'
 alias cdd='pushd ~/Downloads/ && cl'
 alias cdt='pushd ~/tmp/ && cl'
 alias cde='pushd /etc/ && cl'
+alias cdT='pushd ~/tmp/tandem-ai/ && cl'
 
 # AI development tools
 # ------------------------------------------------------------------------------
@@ -46,7 +47,7 @@ alias cdclaude='pushd ~/.claude/ && cl'
 alias ccmd='pushd ~/.claude/commands/ && cl'
 alias cdcodex='pushd ~/.codex/ && cl'
 alias cskills='pushd ~/.codex/skills/ && cl'
-
+alias popd='popd && cl'
 
 # ==============================================================================
 # FILE & DIRECTORY MANAGEMENT
