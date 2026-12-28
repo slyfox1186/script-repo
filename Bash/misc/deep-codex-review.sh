@@ -3,15 +3,16 @@
 set -uo pipefail
 umask 077
 
-VERSION="1.0.0"
+VERSION="1.0.1"
 DEEPSEEK_MODEL="deepseek/deepseek-v4.1-flash-1214"
 CODEX_MODEL="gpt-6.3-astra"
 # Neither reviewer may read files with these names.
 declare -a SECRET_GLOBS=()
 SECRET_GLOBS=(
   .env '.env.*' '*.env' '*.env.local' .envrc '*.pem' '*.key' '*.p12' '*.pfx' 'id_rsa*' 'id_dsa*'
-  'id_ed25519*' 'id_ecdsa*' credentials credentials.json secrets.json secrets.toml secrets.yaml
-  secrets.yml auth.json .netrc .npmrc .pypirc .git-credentials
+  'id_ed25519*' 'id_ecdsa*' credentials '*credentials.json' '*credentials.txt' 'client_secret*.json'
+  'service-account*.json' token.json secrets.json secrets.toml secrets.yaml secrets.yml auth.json
+  .netrc .npmrc .pypirc .git-credentials
 )
 
 die() {
