@@ -72,7 +72,7 @@ done
 
 command -v curl >/dev/null ||
     fail "curl is not installed, so Google's release data cannot be read." \
-        "Install curl (Debian/Ubuntu: `sudo apt install curl`, Arch: `sudo pacman -S curl`), then run this again."
+        "Install curl (Debian/Ubuntu: `sudo apt -y install curl`, Arch: `sudo pacman -Sy --noconfirm --needed curl`), then run this again."
 
 dir="/tmp/gnu-chrome-ua-$EUID"
 if ! mkdir -m 700 "$dir" 2>/dev/null; then
