@@ -3,7 +3,7 @@
 set -uo pipefail
 umask 077
 
-VERSION="1.1.0"
+VERSION="1.1.1"
 DEEPSEEK_MODEL="deepseek/deepseek-v4.1-flash-1214"
 CODEX_MODEL="gpt-6.3-astra"
 # Neither reviewer may read files with these names.
@@ -154,13 +154,12 @@ run_review() {
       shift
       ;;
     -*) die "Unknown option: $1" ;;
-    *) only=both ;;
+    *) reviewers=(deepseek codex) ;;
   esac
-  case $only in
-    both) reviewers=(deepseek codex) ;;
-    deepseek | codex) reviewers=("$only") ;;
-    *) die "--only takes deepseek or codex" ;;
-  esac
+  if (( ${#reviewers[@]} == 0 )); then
+    [[ $only == deepseek || $only == codex ]] || die "--only takes deepseek or codex"
+    reviewers=("$only")
+  fi
   if [[ $only == codex ]]; then
     (( $# >= 2 )) || die "Expected: run --only codex REVIEW_DIR FILE..."
   else
