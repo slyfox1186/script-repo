@@ -72,7 +72,7 @@ done
 
 command -v curl >/dev/null ||
     fail "curl is not installed, so Google's release data cannot be read." \
-        "Install curl (Debian/Ubuntu: `sudo apt -y install curl`, Arch: `sudo pacman -Sy --noconfirm --needed curl`), then run this again."
+        "Install curl (Debian/Ubuntu: `sudo apt install curl`, Arch: `sudo pacman -S curl`), then run this again."
 
 dir="/tmp/gnu-chrome-ua-$EUID"
 if ! mkdir -m 700 "$dir" 2>/dev/null; then
@@ -110,12 +110,12 @@ else
     network_errors=0
     format_errors=0
     reasons=()
-    for url in \
-        "https://versionhistory.googleapis.com/v1/chrome/platforms/$platform/channels/stable/versions?pageSize=1&order_by=version%20desc" \
-        "https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=$label&num=1"; do
+    first='https://versionhistory.googleapis.com/v1/chrome/platforms/$platform/channels/stable/versions?pageSize=1&order_by=version%20desc'
+    second='https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=$label&num=1'
+    for url in "$first" "$second"; do
         host=${url#*://}
         host=${host%%/*}
-        response=$(curl -qfsS --connect-timeout 2 --max-time 3 -w '\n%{http_code}' -- "$url" 2>"$errfile")
+        response=$(curl -qfsS --connect-timeout 1 --max-time 2 -w '\n%{http_code}' -- "$url" 2>"$errfile")
         status=$?
         if (( status != 0 )); then
             network_errors=$(( network_errors + 1 ))
