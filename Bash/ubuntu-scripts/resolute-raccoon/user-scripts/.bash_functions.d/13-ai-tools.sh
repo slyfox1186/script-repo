@@ -181,44 +181,46 @@ _codexcmd_help() {
 
         printf '%sWHAT IT RUNS%s\n' "$h" "$r"
         printf '  %swith arguments%s\n' "$d" "$r"
-        printf '    %scodex exec -s read-only --skip-git-repo-check -c web_search=live -- "query"%s\n' "$c" "$r"
+        printf '    %scodex-stream.py -c web_search=live -- "query"%s\n' "$c" "$r"
         printf '  %swith stdin only%s\n' "$d" "$r"
-        printf '    %scodex exec -s read-only --skip-git-repo-check -c web_search=live -%s\n\n' "$c" "$r"
-        printf '  %-26s%s\n' '-s read-only' \
-            'Codex and the commands it runs can read files but not change them.'
-        printf '  %-26s%s\n' '--skip-git-repo-check' \
-            'Works outside a git repository.'
+        printf '    %scodex-stream.py -c web_search=live -%s\n\n' "$c" "$r"
+        printf '  %-26s%s\n' 'codex-stream.py' \
+            'Shows the thinking, commands and answer while Codex writes them.'
+        printf '  %-26s%s\n' '' \
+            'Codex can read files but not change them.'
         printf '  %-26s%s\n' '-c web_search=live' \
             'Searches the live web instead of the cached index, whatever'
         printf '  %-26s%s\n' '' 'web_search is set to in ~/.codex/config.toml.'
         printf '  %-26s%s\n' '--' \
-            'A query starting with - or a codex subcommand name stays text.'
+            'A query starting with - stays text.'
         printf '  %-26s%s\n\n' 'stdin' \
             'Has no size limit; a single argument is capped at 128 KiB.'
 
         printf '%sNOTES%s\n' "$h" "$r"
         printf '  Codex works in the current directory. The answer goes to stdout; progress goes to stderr.\n'
+        printf '  When stdout is saved or piped, the answer also streams to stderr and is saved once, whole.\n'
         printf '  Quote any query containing punctuation bash treats specially: '\'' " ` $ * ? ; & | ( ) < > #\n'
         printf '  Running codexcmd with no query at a terminal shows this help.\n\n'
 
         printf '%sEXIT STATUS%s\n' "$h" "$r"
         printf '  %-8s%s\n' '0' 'Help was shown, or Codex finished.'
         printf '  %-8s%s\n' '2' 'No query was given, or the query was empty.'
-        printf '  %-8s%s\n' 'other' 'Exit status of codex itself.'
+        printf '  %-8s%s\n' 'other' 'Exit status of codex-stream.py: 1 failed, 124 time limit, 127 no codex.'
     } >&"$fd"
 }
 
 # codexcmd "query": run a read-only, non-interactive Codex query from any
-# directory, with live web search whatever config.toml sets. Unquoted words are
-# joined into one query. `--` keeps a query that starts with `-`, or with a
-# subcommand name such as `review`, from being parsed by codex itself. Only an
+# directory, with live web search whatever config.toml sets. It goes through
+# codex-stream.py because `codex exec` only prints finished blocks of text.
+# Unquoted words are joined into one query. `--` keeps a query that starts with
+# `-` from being parsed as an option. Only an
 # exact -h or --help as the first argument shows help; a quoted query such as
 # "-h flag meaning" is a single different argument and still goes to Codex. With
 # no arguments the query is read from stdin, so a multi-line query goes in a
 # quoted heredoc (codexcmd <<'EOF' ... EOF, or `codexcmd """` at the prompt,
 # which _aicmd_triple_quote below rewrites into one): the quoted delimiter keeps
 # bash from running backticks or expanding $ inside it, which a double-quoted
-# argument would do. The query is piped to `codex exec -` rather than passed as
+# argument would do. The query is piped to codex-stream.py rather than passed as
 # an argument because Linux caps a single argument at 128 KiB.
 codexcmd() {
     local query
@@ -236,15 +238,15 @@ codexcmd() {
             _aicmd_error codexcmd 'the query on stdin is empty.'
             return 2
         fi
-        printf '%s\n' "$query" | codex exec -s read-only --skip-git-repo-check \
-            -c web_search=live -
+        printf '%s\n' "$query" |
+            "$HOME/.local/bin/codex-stream.py" -c web_search=live -
         return
     fi
     if [[ -z "${*//[[:space:]]/}" ]]; then
         _aicmd_error codexcmd 'the query is empty.'
         return 2
     fi
-    codex exec -s read-only --skip-git-repo-check -c web_search=live -- "$*"
+    "$HOME/.local/bin/codex-stream.py" -c web_search=live -- "$*"
 }
 
 # Prints claudecmd's help to file descriptor $1, with the same color rules as
@@ -1305,7 +1307,7 @@ for pid, parent, elapsed, args in rows:
     # Only the installed tools count: a test build of one of them is not an outside-model call.
     installed = [word for word in words[:2] if "/" not in word or word.startswith(INSTALLED)]
     names = {os.path.basename(word) for word in installed}
-    is_codex = "codex" in names and "exec" in words[:4]
+    is_codex = "codex-stream.py" in names or "codex" in names and "exec" in words[:4]
     if pid in owned or not ("openrouter-cli" in names or is_codex):
         continue
     if any("helper_llms.py" in other for other_pid, _p, _e, other in rows if other_pid == parent):

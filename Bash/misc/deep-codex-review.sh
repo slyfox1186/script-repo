@@ -3,9 +3,10 @@
 set -uo pipefail
 umask 077
 
-VERSION="1.1.1"
+VERSION="1.2.0"
 DEEPSEEK_MODEL="deepseek/deepseek-v4.1-flash-1214"
 CODEX_MODEL="gpt-6.3-astra"
+CODEX_STREAM="$HOME/.local/bin/codex-stream.py"
 # Neither reviewer may read files with these names.
 declare -a SECRET_GLOBS=()
 SECRET_GLOBS=(
@@ -100,23 +101,20 @@ ask_codex() {
   files+="}}"
 
   printf '%s\n' "$BASHPID" > "$review_dir/codex/call.pid"
-  # Never add --sandbox: it makes Codex ignore the permission profile and its secret-file rules.
-  # Codex 0.180 warns that three -c settings have flags (--effort, --reasoning-summary and
-  # --web-search), but 0.179 rejects those flags, so -c is the form that works on both.
+  # Never add --sandbox: it replaces the permission profile and its secret-file rules.
+  # The answer streams to stderr, which is the log, and -o saves it whole at the end.
   {
     printf 'ACCESS: You have a read-only, offline shell in %s. Read every path in FILES ' "$root"
     printf 'in full, then open the callers, dependencies, tests and git history you need to test '
     printf 'each claim. Secret files are blocked on purpose. Run no test suites or builds.\n\n'
     cat "$review_dir/prompt.txt"
-  } | env -u OPENAI_API_KEY -u CODEX_API_KEY codex exec -C "$root" -m "$CODEX_MODEL" \
-    --ignore-user-config --ignore-rules --strict-config --ephemeral --skip-git-repo-check \
-    --no-subagents --disable apps --disable plugins --disable hooks --disable memories \
-    -c 'model_reasoning_effort="high"' -c 'model_reasoning_summary="detailed"' \
+  } | "$CODEX_STREAM" -C "$root" -m "$CODEX_MODEL" -e high --isolated --ephemeral \
+    --disable apps --disable plugins --disable hooks --disable memories --disable multi_agent \
     -c 'shell_environment_policy.inherit="core"' \
-    -c 'approval_policy="never"' -c 'web_search="disabled"' -c 'project_doc_max_bytes=0' \
-    -c "developer_instructions=\"$rules\"" -c 'default_permissions="review"' \
+    -c 'web_search="disabled"' -c 'project_doc_max_bytes=0' \
+    --developer "$rules" --permissions review -c 'default_permissions="review"' \
     -c "permissions.review.filesystem=$files" -c 'permissions.review.network.enabled=false' \
-    --color never -o "$review_dir/codex/answer.md" -
+    -o "$review_dir/codex/answer.md" - > /dev/null
 }
 
 check_tag() {
@@ -132,6 +130,7 @@ check_codex() {
   local login
   codex_package="$(npm root -g)/@openai/codex"
   [[ -d $codex_package ]] || die "Codex is not installed under npm: $codex_package"
+  [[ -x $CODEX_STREAM ]] || die "Missing $CODEX_STREAM"
   login=$(env -u OPENAI_API_KEY -u CODEX_API_KEY codex login status 2>&1)
   [[ $login == *"Logged in using ChatGPT"* ]] || die "Codex is not logged in with ChatGPT: $login"
 }

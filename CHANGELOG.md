@@ -2,6 +2,11 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-28 Codex text streams
+
+- `Python/codex-stream.py` 1.0.0 asks Codex through `codex app-server`, which sends text while the model writes it. `codex exec` prints only finished blocks. `--isolated` hides `config.toml` and the saved command rules, because either can grant full access.
+- `codexcmd` (`13-ai-tools.sh`, both copies) and `Bash/misc/deep-codex-review.sh` 1.2.0 use it. Install it as `~/.local/bin/codex-stream.py`. It works with Codex 0.179 and 0.180.
+
 ## 2026-12-20 `build-python3.sh` 3.18 leaves conda alone
 
 - With `-i`, 3.17 set `auto_activate: false` in `~/.condarc` whenever conda's base environment started automatically. After the 2026-12-13 runs, new terminals on JSERVERPC and JDESKTOP stopped activating base, and commands installed there (such as `hf`) fell through to stale `~/.local/bin` launchers run by the system Python. The script no longer touches conda: an active environment already comes ahead of `/usr/local/bin` on `PATH`, as the help says. Both PCs' `~/.condarc` are back to `auto_activate: true`.
