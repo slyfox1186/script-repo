@@ -115,7 +115,7 @@ else
         "https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=$label&num=1"; do
         host=${url#*://}
         host=${host%%/*}
-        response=$(curl -qsS --connect-timeout 3 --max-time 6 -w '\n%{http_code}' -- "$url" 2>"$errfile")
+        response=$(curl -qfsS --connect-timeout 2 --max-time 3 -w '\n%{http_code}' -- "$url" 2>"$errfile")
         status=$?
         if (( status != 0 )); then
             network_errors=$(( network_errors + 1 ))
