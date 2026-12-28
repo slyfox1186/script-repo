@@ -3,7 +3,7 @@
 set -uo pipefail
 umask 077
 
-VERSION="1.0.1"
+VERSION="1.1.0"
 DEEPSEEK_MODEL="deepseek/deepseek-v4.1-flash-1214"
 CODEX_MODEL="gpt-6.3-astra"
 # Neither reviewer may read files with these names.
@@ -42,21 +42,25 @@ Ask DeepSeek and Codex to review the same work, independently and in parallel.
 ${bold}USAGE${off}
   deep-codex-review.sh new
   deep-codex-review.sh run REVIEW_DIR OPENROUTER_TAG FILE...
+  deep-codex-review.sh run --only deepseek REVIEW_DIR OPENROUTER_TAG FILE...
+  deep-codex-review.sh run --only codex REVIEW_DIR FILE...
 
 ${bold}COMMANDS${off}
   new    Create a private review directory and print it with its two watcher commands
   run    Send REVIEW_DIR/prompt.txt and the files; run it from the project root
 
 ${bold}OPTIONS${off}
-  -h, --help       Show this help
-  -v, --version    Show the version
+  --only REVIEWER    Ask only deepseek or codex, to replace a call that failed
+  -h, --help         Show this help
+  -v, --version      Show the version
 
 ${bold}RESULTS${off}
   REVIEW_DIR/deepseek/answer.md    REVIEW_DIR/deepseek/diagnostics.log
   REVIEW_DIR/codex/answer.md       REVIEW_DIR/codex/diagnostics.log
 
-${bold}EXAMPLE${off}
+${bold}EXAMPLES${off}
   deep-codex-review.sh run /tmp/deep-codex.a1B2c3D4 morph/fp8 "src/main.py" "tests/test_main.py"
+  deep-codex-review.sh run --only codex /tmp/deep-codex.e5F6g7H8 "src/main.py"
 HELP
 }
 
@@ -115,17 +119,59 @@ ask_codex() {
     --color never -o "$review_dir/codex/answer.md" -
 }
 
+check_tag() {
+  local listing
+  listing=$(openrouter-cli show "$DEEPSEEK_MODEL" --zdr on) || die "Could not list the providers"
+  # An endpoint outside this list is refused only after launch, which loses the DeepSeek half.
+  awk -v tag="$tag" '$1 == tag { found = 1 } END { exit found ? 0 : 1 }' <<< "$listing" ||
+    die "No zero-data-retention endpoint has the tag '$tag'. Pick one from:" \
+      "openrouter-cli show $DEEPSEEK_MODEL --zdr on"
+}
+
+check_codex() {
+  local login
+  codex_package="$(npm root -g)/@openai/codex"
+  [[ -d $codex_package ]] || die "Codex is not installed under npm: $codex_package"
+  login=$(env -u OPENAI_API_KEY -u CODEX_API_KEY codex login status 2>&1)
+  [[ $login == *"Logged in using ChatGPT"* ]] || die "Codex is not logged in with ChatGPT: $login"
+}
+
 run_review() {
-  local review_dir tag root file path outside codex_package login name status failed
-  local -a attachments=()
+  local review_dir tag root file path outside codex_package name status failed only
+  local -a attachments=() reviewers=()
   local -A jobs=() granted=()
   outside=""
   failed=0
-  (( $# >= 3 )) || die "Expected: run REVIEW_DIR OPENROUTER_TAG FILE..."
+  tag=""
+  only=""
+  case ${1:-} in
+    --only)
+      only=${2:-}
+      shift "$(( $# > 1 ? 2 : 1 ))"
+      ;;
+    --only=*)
+      only=${1#*=}
+      shift
+      ;;
+    -*) die "Unknown option: $1" ;;
+    *) only=both ;;
+  esac
+  case $only in
+    both) reviewers=(deepseek codex) ;;
+    deepseek | codex) reviewers=("$only") ;;
+    *) die "--only takes deepseek or codex" ;;
+  esac
+  if [[ $only == codex ]]; then
+    (( $# >= 2 )) || die "Expected: run --only codex REVIEW_DIR FILE..."
+  else
+    (( $# >= 3 )) || die "Expected: run [--only deepseek] REVIEW_DIR OPENROUTER_TAG FILE..."
+  fi
   review_dir=$(realpath -e -- "$1") || die "No such review directory: $1"
-  tag=$2
-  shift 2
-  [[ -n $tag ]] || die "Give the provider tag chosen from openrouter-cli show"
+  shift
+  if [[ $only != codex ]]; then
+    tag=$1
+    shift
+  fi
   root=$(pwd -P)
   [[ $HOME/ != "${root%/}/"* ]] || die "Run this from a project folder, not $root"
   [[ -f $review_dir/prompt.txt && -s $review_dir/prompt.txt ]] ||
@@ -138,22 +184,22 @@ run_review() {
     attachments+=(-f "$file")
     # Codex sees only the project, so grant each listed file that lives elsewhere.
     if [[ $path != "$root"/* && -z ${granted[$path]:-} ]]; then
-      [[ $path != *[\"\\]* ]] || die "Rename this file, its path has a quote or backslash: $path"
+      # Codex reads these characters as a pattern or a quote and then refuses to start.
+      [[ $path != *[]\"\\*?[]* ]] ||
+        die "Run from a folder that contains this file, its path has special characters: $path"
       outside+=",\"$path\"=\"read\""
       granted[$path]=1
     fi
   done
-  codex_package="$(npm root -g)/@openai/codex"
-  [[ -d $codex_package ]] || die "Codex is not installed under npm: $codex_package"
-  login=$(env -u OPENAI_API_KEY -u CODEX_API_KEY codex login status 2>&1)
-  [[ $login == *"Logged in using ChatGPT"* ]] || die "Codex is not logged in with ChatGPT: $login"
+  [[ $only == codex ]] || check_tag
+  [[ $only == deepseek ]] || check_codex
   mkdir "$review_dir/started" || die "This review was already launched"
 
-  ask_deepseek > "$review_dir/deepseek/diagnostics.log" 2>&1 &
-  jobs[deepseek]=$!
-  ask_codex > "$review_dir/codex/diagnostics.log" 2>&1 &
-  jobs[codex]=$!
-  for name in deepseek codex; do
+  for name in "${reviewers[@]}"; do
+    "ask_$name" > "$review_dir/$name/diagnostics.log" 2>&1 &
+    jobs[$name]=$!
+  done
+  for name in "${reviewers[@]}"; do
     status=0
     wait "${jobs[$name]}" || status=$?
     if (( status == 0 )) && ! grep -q '[^[:space:]]' "$review_dir/$name/answer.md"; then
