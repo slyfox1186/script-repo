@@ -72,20 +72,20 @@ done
 
 command -v curl >/dev/null ||
     fail "curl is not installed, so Google's release data cannot be read." \
-        "Install curl (Debian/Ubuntu: `sudo apt install curl`, Arch: `sudo pacman -S curl`), then run this again."
+        "Install curl (Debian/Ubuntu: sudo apt install curl, Arch: sudo pacman -S curl), then run this again."
 
 dir="/tmp/gnu-chrome-ua-$EUID"
 if ! mkdir -m 700 "$dir" 2>/dev/null; then
     if [[ ! -d $dir || -L $dir || ! -O $dir ]]; then
         fail "the cache path $dir exists but is not a folder owned by you, so it cannot be trusted." \
             "Another account or program may have created it. Remove it (an administrator may need to:" \
-            " `sudo rm -rf $dir`), then run this again."
+            " sudo rm -rf $dir), then run this again."
     fi
     mode=$(stat -c %a -- "$dir")
     # A folder others can write to may hold a planted answer.
     if (( (8#$mode & 0022) != 0 )); then
         fail "the cache folder $dir can be written by other accounts (mode $mode), so its contents" \
-            " cannot be trusted. Remove it with `rm -rf $dir`, then run this again."
+            " cannot be trusted. Remove it with rm -rf $dir, then run this again."
     fi
 fi
 cache="$dir/$platform"
@@ -110,8 +110,8 @@ else
     network_errors=0
     format_errors=0
     reasons=()
-    first='https://versionhistory.googleapis.com/v1/chrome/platforms/$platform/channels/stable/versions?pageSize=1&order_by=version%20desc'
-    second='https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=$label&num=1'
+    first="https://versionhistory.googleapis.com/v1/chrome/platforms/$platform/channels/stable/versions?pageSize=1&order_by=version%20desc"
+    second="https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=$label&num=1"
     for url in "$first" "$second"; do
         host=${url#*://}
         host=${host%%/*}
