@@ -110,12 +110,12 @@ else
     network_errors=0
     format_errors=0
     reasons=()
-    first="https://versionhistory.googleapis.com/v1/chrome/platforms/$platform/channels/stable/versions?pageSize=1&order_by=version%20desc"
-    second="https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=$label&num=1"
-    for url in "$first" "$second"; do
+    gapis="https://versionhistory.googleapis.com/v1/chrome/platforms/$platform/channels/stable/versions?pageSize=1&order_by=version%20desc"
+    chrome="https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=$label&num=1"
+    for url in "$gapis" "$chrome"; do
         host=${url#*://}
         host=${host%%/*}
-        response=$(curl -qfsS --connect-timeout 1 --max-time 2 -w '\n%{http_code}' -- "$url" 2>"$errfile")
+        response=$(curl -qfsS --connect-timeout 1 -w '\n%{http_code}' -- "$url" 2>"$errfile")
         status=$?
         if (( status != 0 )); then
             network_errors=$(( network_errors + 1 ))
