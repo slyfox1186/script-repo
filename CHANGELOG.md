@@ -13,6 +13,16 @@ Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: recor
 - `arch-linux-post-reboot.sh` installs the NVIDIA driver only for a Turing or newer GPU, and uses the DKMS package when another kernel is installed. The modesetting option and pacman hook it wrote are already the defaults. It removes `nomodeset` for both boot loaders and offers only a reboot, because GNOME cannot start reliably before one.
 - The functions outside `install_boot_loader` are identical in both installers and must stay so. They are not in a shared file because each script is downloaded alone.
 
+## 2026-12-29 `source-website-cookies.sh` works on ordinary login pages and protects the cookies file
+
+- It filled in only fields named `username` and `pass`. It now finds the password field and the username field beside it, waits for forms that appear late, and handles sites that ask for the username first. It fills in the form only on the host in `--url`.
+- Any address change counted as a login, so a redirect to `?error=1` did too, and a login that kept its address never finished. The form must now be gone and the address or cookies changed. If only the query changed, it waits longer, because a failed login can reload a page that draws its form late.
+- A failed login overwrote the cookies file and exited 0. The file is now left alone and the exit status is 3. A successful login replaces only that site's own cookies and any the site sends again; every other line stays, including cookies on a parent domain that other subdomains share. A file that is not in cookies.txt format is refused.
+- `--pass` is optional: without it the script asks, or reads standard input. The browser no longer inherits the password.
+- It sends `$USER_AGENT`, else the looked-up one, so the site sees the same browser as aria2 later. Installed Google Chrome is used, and Chromium is downloaded only without it.
+- Curl's `#HttpOnly_` prefix is left out on purpose: aria2 skips every line that starts with `#`.
+- The private Python environment is rebuilt when a Python upgrade breaks it. `--timeout` is new, and `--option=value` is accepted.
+
 ## 2026-12-29 `add-colors-to-nano.sh` follows the latest syntax release
 
 - It reads the newest `galenguyer/nano-syntax-highlighting` tag from GitHub's `releases/latest` redirect and updates the installed files when they are older, instead of pinning a tag and checksum by hand. The project publishes no checksums, so the download is no longer verified against one; `VERSION` records the checksum of what was installed.

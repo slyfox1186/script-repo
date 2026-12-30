@@ -293,6 +293,9 @@ USERNAME_FIELD = ", ".join(
 CHECK_INTERVAL_MS = 1000
 FIELD_TIMEOUT_MS = 2000
 CLEAR_CHECKS_NEEDED = 2
+# A failed login often reloads the same page with "?error=1", and some pages take a few
+# seconds to draw the form again.
+CLEAR_CHECKS_SAME_PAGE = 6
 
 
 def say(message: str) -> None:
@@ -312,12 +315,13 @@ def host_of(url: str) -> str:
     return (urlsplit(url).hostname or "").lower()
 
 
-def cookie_domain(line: str) -> str:
-    """Return the domain a cookies.txt line is for, or an empty string if it holds no cookie."""
+def cookie_key(line: str) -> tuple[str, str, str] | None:
+    """Return the domain, path and name in a cookies.txt line, or None if it holds no cookie."""
     fields = line.removeprefix(HTTP_ONLY_PREFIX).split("\t")
-    if line.startswith("#") and not line.startswith(HTTP_ONLY_PREFIX):
-        return ""
-    return fields[0].lower().lstrip(".") if len(fields) >= MIN_COOKIE_FIELDS else ""
+    is_comment = line.startswith("#") and not line.startswith(HTTP_ONLY_PREFIX)
+    if is_comment or len(fields) < MIN_COOKIE_FIELDS or fields[0].strip(".") == "":
+        return None
+    return fields[0].lower().lstrip("."), fields[2], fields[5]
 
 
 def covers(domain: str, hosts: set[str]) -> bool:
@@ -338,7 +342,7 @@ def read_cookie_lines(path: Path) -> list[str]:
     except OSError as error:
         fail(f"Could not read {path}: {error.strerror}")
     lines = [line for line in text.replace("\r\n", "\n").split("\n") if line.strip() != ""]
-    if any(not line.startswith("#") and cookie_domain(line) == "" for line in lines):
+    if any(not line.startswith("#") and cookie_key(line) is None for line in lines):
         fail(f"{path} is not a cookies file, so it was left alone.")
     if lines and lines[0].startswith("#!"):
         fail(f"{path} is a script, so it was left alone.")
@@ -362,10 +366,26 @@ def cookie_line(cookie: Cookie) -> str:
     )
 
 
-def save_cookies(path: Path, cookies: list[Cookie], hosts: set[str]) -> None:
-    """Replace the cookies for these hosts in the file and keep every other line."""
-    kept = [line for line in read_cookie_lines(path) if not covers(cookie_domain(line), hosts)]
-    lines = [FILE_HEADER, *kept, *(cookie_line(cookie) for cookie in cookies)]
+def save_cookies(path: Path, cookies: list[Cookie], hosts: set[str]) -> int:
+    """
+    Add the cookies to the file and return how many saved ones were kept.
+
+    Only old cookies of these exact hosts, and ones the site has just sent again, are
+    replaced. A parent domain is shared: a ".example.com" cookie may belong to a login on
+    another subdomain, so it is kept unless this login has a new value for it.
+    """
+    new_lines = [cookie_line(cookie) for cookie in cookies]
+    new_keys = {cookie_key(line) for line in new_lines}
+    kept = []
+    kept_cookies = 0
+    for line in read_cookie_lines(path):
+        key = cookie_key(line)
+        if key is not None:
+            if key in new_keys or key[0] in hosts:
+                continue
+            kept_cookies += 1
+        kept.append(line)
+    lines = [FILE_HEADER, *kept, *new_lines]
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -384,6 +404,7 @@ def save_cookies(path: Path, cookies: list[Cookie], hosts: set[str]) -> None:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
         fail(f"Could not write {path}: {error.strerror}")
+    return kept_cookies
 
 
 class LoginForm:
@@ -467,6 +488,11 @@ class LoginForm:
             field.fill(value, timeout=FIELD_TIMEOUT_MS)
 
 
+def page_of(url: str) -> str:
+    """Return the address without its query and fragment."""
+    return urlsplit(url)._replace(query="", fragment="").geturl()
+
+
 def cookie_state(cookies: list[Cookie]) -> set[tuple[str, str, str]]:
     return {(c.get("domain", ""), c.get("name", ""), c.get("value", "")) for c in cookies}
 
@@ -499,10 +525,11 @@ def wait_for_login(context: BrowserContext, page: Page) -> tuple[list[Cookie], s
                 form_seen = form_seen or password_showing
                 form_url = url
                 form_cookies = cookies
-            changed = url != form_url or cookie_state(cookies) != cookie_state(form_cookies)
-            if form_seen and loaded and changed and not form_showing:
+            new_cookies = cookie_state(cookies) != cookie_state(form_cookies)
+            if form_seen and loaded and not form_showing and (new_cookies or url != form_url):
                 clear_checks += 1
-                if clear_checks >= CLEAR_CHECKS_NEEDED:
+                moved_on = new_cookies or page_of(url) != page_of(form_url)
+                if clear_checks >= (CLEAR_CHECKS_NEEDED if moved_on else CLEAR_CHECKS_SAME_PAGE):
                     return cookies, url
             else:
                 clear_checks = 0
@@ -578,9 +605,9 @@ def main() -> None:
         cookies, hosts, user_agent = collect_cookies(playwright)
     if not cookies:
         fail(f"The site set no cookies for {', '.join(sorted(hosts))}.", EXIT_NOT_LOGGED_IN)
-    save_cookies(path, cookies, hosts)
+    kept = save_cookies(path, cookies, hosts)
 
-    say(f"Saved {len(cookies)} cookie(s) to {path}")
+    say(f"Saved {len(cookies)} cookie(s) to {path} and kept {kept} from other sites")
     for cookie in cookies:
         print(f"    {cookie.get('domain')}  {cookie.get('name')}")
     say("Some sites accept the cookies only with the same User-Agent:")
@@ -590,8 +617,10 @@ def main() -> None:
 try:
     main()
 except KeyboardInterrupt:
-    print("\nStopped. No cookies were saved.", file=sys.stderr)
-    sys.exit(EXIT_INTERRUPTED)
+    print("\nStopped. No cookies were saved.", file=sys.stderr, flush=True)
+    # The browser is already closed. A normal exit would print Playwright's unfinished
+    # requests as errors.
+    os._exit(EXIT_INTERRUPTED)
 except PlaywrightError as error:
     fail(f"The browser stopped responding: {reason(error)}")
 PYEOF
