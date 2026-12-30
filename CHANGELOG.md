@@ -2,6 +2,10 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-30 Windows line endings in Batch
+
+- All 28 files in `Batch/` now use CRLF. They had Unix line endings, which can make cmd miss a `GOTO` or `CALL` label. Only the line endings changed. Keep CRLF when editing these files on Linux; `git ls-files --eol Batch` shows it.
+
 ## 2026-12-30 One Arch installer replaces the two-step install
 
 - `arch-linux-installer.sh` does everything from the USB stick: Arch, the boot loader, GNOME and the graphics driver, so the first restart opens the GNOME login. `INSTALL.md` starts with the keyboard and Wi-Fi steps, because the installer cannot help before it is downloaded.
