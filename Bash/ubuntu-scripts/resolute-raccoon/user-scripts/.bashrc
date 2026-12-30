@@ -7,11 +7,23 @@ case "$-" in
       *) return ;;
 esac
 
-if USER_AGENT=$(timeout 2 bash "$HOME/tmp/github_projects/script-repo/Bash/misc/user-agent-lookup.sh"); then
+# Look up the current Chrome User-Agent. Each step is killed after 3 seconds, so a slow or
+# dead connection only delays a new shell and never hangs it. The script is downloaded
+# only when the local copy is missing.
+__ua_lookup="$HOME/tmp/github_projects/script-repo/Bash/misc/user-agent-lookup.sh"
+if [[ -r "$__ua_lookup" ]]; then
+    USER_AGENT=$(timeout 3 bash "$__ua_lookup" </dev/null 2>/dev/null)
+else
+    __ua_lookup=$(timeout 3 curl -qfsS 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh' 2>/dev/null)
+    USER_AGENT=$(timeout 3 bash -c "$__ua_lookup" </dev/null 2>/dev/null)
+fi
+if [[ "$USER_AGENT" == Mozilla/* ]]; then
     export USER_AGENT
 else
     unset USER_AGENT
+    printf '%s\n' 'Warning: USER_AGENT is not set because the Chrome User-Agent lookup failed or timed out. Open a new terminal to retry.' >&2
 fi
+unset __ua_lookup
 
 # Don't put duplicate lines or lines starting with space in the history.
 HISTCONTROL=ignoreboth
