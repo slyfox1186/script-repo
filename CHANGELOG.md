@@ -5,7 +5,8 @@ Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: recor
 ## 2026-12-29 `add-colors-to-nano.sh` follows the latest syntax release
 
 - It reads the newest `galenguyer/nano-syntax-highlighting` tag from GitHub's `releases/latest` redirect and updates the installed files when they are older, instead of pinning a tag and checksum by hand. The project publishes no checksums, so the download is no longer verified against one; `VERSION` records the checksum of what was installed.
-- When the lookup fails, an installed set is kept with a warning. The script stops only if nothing is installed or `--reinstall` was given.
+- When only the release lookup fails, an installed set is kept with a warning, unless `--reinstall` was given.
+- The User-Agent comes from one `curl ... | bash` line at the top instead of `chrome_user_agent()`. If that line fails, the script stops there.
 
 ## 2026-12-29 `install_llama_cpp.py` builds with link-time optimization
 

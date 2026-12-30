@@ -1,18 +1,5 @@
 #!/usr/bin/env bash
 
-chrome_user_agent() {
-    local source_path lookup_path script_text
-    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
-    lookup_path="${source_path%/Bash/*}/Bash/misc/user-agent-lookup.sh"
-    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
-        bash "$lookup_path"
-    else
-        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh') || return 1
-        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
-        bash -c "$script_text" user-agent-lookup.sh
-    fi
-}
-
 # Turn on nano's syntax and interface colors system-wide for every nano on PATH.
 #
 # All color settings live in /etc/nanorc. A nano built from source with only
@@ -29,9 +16,11 @@ chrome_user_agent() {
 set -Eeuo pipefail
 trap 'printf "Failed at line %s.\n" "$LINENO" >&2' ERR
 
+UA=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh' | bash)
+
 syntax_repo="https://github.com/galenguyer/nano-syntax-highlighting"
-syntax_dir="/usr/local/share/nano-syntax-highlighting"
-system_rc="/etc/nanorc"
+syntax_dir=/usr/local/share/nano-syntax-highlighting
+system_rc=/etc/nanorc
 user_rc="$HOME/.nanorc"
 
 # When two syntaxes claim the same file, the one included last wins: the extra
@@ -132,8 +121,8 @@ needs_change() {
 # use /etc, so only a binary containing "$prefix/etc" reads somewhere else.
 link_system_rc_for_each_nano() {
     local bin real prefix sysconfdir rc found
-    found=false
     local -A seen=()
+    found=false
 
     while IFS= read -r bin; do
         found=true
@@ -166,19 +155,18 @@ link_system_rc_for_each_nano() {
     [[ $found == true ]] || die "nano is not installed or not on PATH."
 }
 
-# Print the tag of the latest release, or fail. $1 is the User-Agent.
-# GitHub redirects releases/latest to that release's page, which avoids the
-# API's hourly limit and JSON parsing.
+# Print the tag of the latest release, or fail. GitHub redirects releases/latest
+# to that release's page, which avoids the API's hourly limit and JSON parsing.
 latest_syntax_tag() {
     local target
     target=$(curl -fsS --proto '=https' --retry 2 --connect-timeout 10 --max-time 30 \
-        --user-agent "$1" -o /dev/null -w '%{redirect_url}' "$syntax_repo/releases/latest") || return 1
+        --user-agent "$UA" -o /dev/null -w '%{redirect_url}' "$syntax_repo/releases/latest") || return 1
     [[ $target =~ ^"$syntax_repo/releases/tag/"([A-Za-z0-9][A-Za-z0-9._-]*)$ ]] || return 1
     printf '%s\n' "${BASH_REMATCH[1]}"
 }
 
 install_syntax_files() {
-    local archive checksum installed_tag staged syntax_tag syntax_url tool user_agent
+    local archive checksum installed_tag staged syntax_tag syntax_url tool
     local -a files=()
 
     for tool in curl tar sha256sum; do
@@ -190,7 +178,7 @@ install_syntax_files() {
         installed_tag=$(sed -n 's|^galenguyer/nano-syntax-highlighting tag ||p' "$syntax_dir/VERSION")
     fi
 
-    if ! user_agent=$(chrome_user_agent) || ! syntax_tag=$(latest_syntax_tag "$user_agent"); then
+    if ! syntax_tag=$(latest_syntax_tag); then
         # Being offline must not block the other steps when a set is installed.
         if [[ -n $installed_tag && $reinstall == false ]]; then
             warn "Could not find the latest release at $syntax_repo/releases/latest; keeping $installed_tag."
@@ -213,7 +201,7 @@ install_syntax_files() {
     work_dir=$(mktemp -d)
     archive="$work_dir/syntax.tar.gz"
     curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 15 \
-        --user-agent "$user_agent" -o "$archive" "$syntax_url" ||
+        --user-agent "$UA" -o "$archive" "$syntax_url" ||
         die "Could not download $syntax_url"
 
     # The project publishes no checksums to compare with, so this only records
@@ -243,9 +231,7 @@ EOF
     run_root rm -rf -- "$syntax_dir.new" "$syntax_dir.old"
     run_root install -d -m 755 -- "$syntax_dir.new"
     run_root install -m 644 -- "$staged"/* "$syntax_dir.new/"
-    if [[ -d $syntax_dir ]]; then
-        run_root mv -- "$syntax_dir" "$syntax_dir.old"
-    fi
+    [[ -d $syntax_dir ]] && run_root mv -- "$syntax_dir" "$syntax_dir.old"
     run_root mv -- "$syntax_dir.new" "$syntax_dir"
     run_root rm -rf -- "$syntax_dir.old"
     log "Installed ${#files[@]} syntax files into $syntax_dir"
@@ -318,9 +304,7 @@ update_system_rc() {
         )
     fi
 
-    if [[ -z $work_dir ]]; then
-        work_dir=$(mktemp -d)
-    fi
+    [[ -z $work_dir ]] && work_dir=$(mktemp -d)
     candidate="$work_dir/nanorc"
     printf '%s\n' "${result[@]}" > "$candidate"
     # Compare line by line so a missing final newline alone is not a change.
