@@ -2,6 +2,17 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-30 One Arch installer replaces the two-step install
+
+- `arch-linux-installer.sh` does everything from the USB stick: Arch, the boot loader, GNOME and the graphics driver, so the first restart opens the GNOME login. `INSTALL.md` starts with the keyboard and Wi-Fi steps, because the installer cannot help before it is downloaded.
+- `arch-linux-gnome-grub.sh`, `arch-linux-gnome-systemd-boot.sh` and `arch-linux-post-reboot.sh` are deleted, so the short links `arch-grub`, `arch-systemd-boot` and `arch-post` have no target until they are pointed at the new script.
+- It asks one question at a time and ends on a review screen where any line can be changed. The disk list shows size, model, serial number and contents, has no default, and says why a disk is left out. Typing the disk's name starts the installation, and the disk is checked again just before it is erased.
+- The boot loader is systemd-boot unless GRUB is chosen on the review screen. Both get a recovery entry that skips the graphics driver and GNOME and gives a text login.
+- The keyboard layout is set through `localectl`, which also gives GNOME the matching layout. Wi-Fi networks saved by `iwctl` are written as NetworkManager profiles.
+- A failed installation unmounts everything, shows the last messages, and keeps the answers except the passwords for the next run.
+- pacman runs under `stdbuf -oL`, because it holds back its messages when they go to a pipe and the package counter would stand still.
+- The exit trap passes `$?` as an argument. Reading it after a `local` line always gives 0, which had silenced the failure message in the two-step scripts.
+
 ## 2026-12-30 Arch install scripts check everything before they erase the disk
 
 - `arch-linux-gnome-grub.sh` and `arch-linux-gnome-systemd-boot.sh` ask for every answer first and check it: sizes, partition count, names, timezone, keyboard layout, and package names against the live repositories. A size such as `2g` used to fail after the partition table was already gone. Both show the new layout and ask before writing; the systemd-boot script never asked.

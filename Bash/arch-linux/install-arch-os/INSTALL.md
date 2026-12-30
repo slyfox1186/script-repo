@@ -1,103 +1,69 @@
-# Automating Arch Linux Installation with Gnome Using Bash
+# Install Arch Linux with GNOME
 
-Hello, r/archlinux community!
+One script installs Arch Linux, the GNOME desktop and the graphics driver, and the first restart opens the GNOME login screen. Keep this page open on your phone while you install.
 
-I'm thrilled to share a comprehensive bash script that significantly streamlines the Arch Linux installation process for a Gnome and GDM Environment. This script is meticulously designed to reduce the manual command line work typically involved in installing Arch Linux. It allows for an efficient setup process by automating many steps and incorporating the Gnome desktop environment. Below, I detail the script's functionality, benefits, and how you can use its command line arguments for a tailored installation.
+**The installer erases one whole disk. Copy anything you want to keep to another disk first.** Your other disks are left alone.
 
-#### **What the Script Does**:
+You need a 64-bit UEFI computer, an unused disk of 25GB or more, an internet connection, and a USB stick with the [Arch Linux ISO](https://archlinux.org/download/). Turn Secure Boot off in the firmware settings, because the Arch USB stick does not start with it on.
 
-This script simplifies the Arch Linux installation with the following automated steps:
+## 1. Start from the USB stick
 
-1. **Disk Setup**: It partitions the disk using GPT, creating designated partitions for EFI, swap, and root. Users can specify the number and sizes of partitions, allowing for tailored disk configuration.
-
-2. **Filesystem Creation**: Applies appropriate filesystems to the partitions, such as FAT32 for EFI and ext4 for root.
-
-3. **Base System Installation**: Uses `pacstrap` to install the Linux kernel, firmware, CPU microcode, system utilities and network management tools. GNOME is installed by the Step 2 script.
-
-4. **System Configuration**: Sets up the timezone, locale, hostname, keyboard layout and user accounts. The non-root user can use sudo without a password.
-
-5. **Bootloader Setup**: Installs and configures GRUB or systemd-boot. Both need a computer booted in 64-bit UEFI mode.
-
-6. **Final Steps**: Activates necessary services such as NetworkManager and generates the fstab file to manage system mount points at startup.
-
-#### **Command Line Arguments**:
-
-The script supports various command line arguments to predefine settings, minimizing manual input:
-
-- `-u USERNAME`: Sets the non-root username.
-- `-p USER_PASSWORD`: Sets the non-root user password.
-- `-r ROOT_PASSWORD`: Sets the root password.
-- `-c COMPUTER_NAME`: Sets the computer name.
-- `-t TIMEZONE`: Sets the timezone (default: US/Eastern).
-- `-d DISK`: Specifies the disk to erase (sdX or nvmeXn1; `/dev/` is added for you). Give the whole disk, not a partition.
-- `-h`: Displays a help message outlining these options.
-
-The script asks for anything you leave out. Let it ask for the passwords: given as options, they stay in the shell history and show in the process list. Every answer is checked first, and nothing is written to the disk until you confirm the layout.
-
-#### **Benefits of Using This Script**:
-
-1. **Efficiency**: Drastically reduces installation time and effort.
-2. **Consistency**: Ensures the same installation every time.
-3. **Customizability**: Provides flexibility through user inputs and command line arguments.
-4. **Educational Value**: Assists new users in understanding the Linux setup process.
-5. **Repeatability**: Ideal for deploying multiple Arch Linux setups with Gnome.
-
-## **Installation Instructions**
-
-### To install Arch Linux using GRUB as the bootloader
-### Step 1 - Pre Installer
-#### Load into the Arch Linux USB bootloader
-
-1. **Locate the drive you want to format:** `fdisk -l | less` (sdX or nvmeXn1)
-2. **Install cURL:** `pacman -Sy --noconfirm curl`
-3. **Download the Step 1 script:** `curl -LSso arch-grub.sh https://arch-grub.optimizethis.net`
-4. **Make executable:** `chmod +x arch-grub.sh`
-5. **Execute script:** `./arch-grub.sh -u yourUsername -c yourComputerName -t yourTimezone -d yourDisk`
-6. **Answer each prompt**
-
-### Step 2 - Post Installer
-#### The below steps are done only after rebooting into the Arch OS that was installed in step 1
-
-1. **Login with root (use the root password that you set in step 1)**
-2. **Download the Step 2 script:** `curl -LSso arch-post.sh https://arch-post.optimizethis.net`
-3. **Make executable:** `chmod +x arch-post.sh`
-4. **Execute script:** `./arch-post.sh`
-5. **Answer each prompt**
-6. **Reboot to start GNOME**
-________________________________________________________________________
-
-### To install Arch Linux using systemd-boot as the bootloader
-### Step 1 - Pre Installer
-#### Load into the Arch Linux USB bootloader
-
-1. **Locate the drive you want to format:** `fdisk -l | less` (sdX or nvmeXn1)
-2. **Install cURL:** `pacman -Sy --noconfirm curl`
-3. **Download the Step 1 script:** `curl -LSso arch-systemd-boot.sh https://arch-systemd-boot.optimizethis.net`
-4. **Make executable:** `chmod +x arch-systemd-boot.sh`
-5. **Execute script:** `./arch-systemd-boot.sh -u yourUsername -c yourComputerName -t yourTimezone -d yourDisk`
-6. **Answer each prompt**
-
-### Step 2 - Post Installer
-#### The below steps are done only after rebooting into the Arch OS that was installed in step 1
-
-1. **Login with root (use the root password that you set in step 1)**
-2. **Download the Step 2 script:** `curl -LSso arch-post.sh https://arch-post.optimizethis.net`
-3. **Make executable:** `chmod +x arch-post.sh`
-4. **Execute script:** `./arch-post.sh`
-5. **Answer each prompt**
-6. **Reboot to start GNOME**
-#### **Conclusion**:
-
-This script is meticulously crafted to make Arch Linux installation with Gnome seamless and user-friendly, catering to both newcomers and seasoned Linux enthusiasts. By including command line arguments, it allows for quick setups in automated setups such as scripting deployments for multiple machines.
-
-The custom download links forward to the GitHub hosted RAW files for each script.
+Restart the computer, open its boot menu (often F8, F11 or F12) and choose the USB stick's **UEFI** entry. Wait for the `root@archiso ~ #` prompt. These two are optional:
 
 ```bash
-curl -fsSL https://arch-grub.optimizethis.net > grub-install.sh
-curl -fsSL https://arch-systemd-boot.optimizethis.net > systemd-boot-install.sh
-curl -fsSL https://arch-post.optimizethis.net > post-install.sh
+setfont ter-132b      # bigger text
+loadkeys de           # your keyboard layout, if it is not US
 ```
 
-We welcome your feedback and contributions to further refine and enhance the script's functionality and user experience.
+## 2. Connect to the internet
 
-Happy installing, and I eagerly anticipate your thoughts and contributions!
+A network cable works by itself. For Wi-Fi, use your own network's name and type its password when asked:
+
+```bash
+iwctl device list
+iwctl station wlan0 connect "My Network"
+```
+
+The first command shows your Wi-Fi device. Replace `wlan0` if yours has another name.
+
+## 3. Run the installer
+
+```bash
+curl -fsSLo arch.sh https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/arch-linux/install-arch-os/arch-linux-installer.sh
+bash arch.sh
+```
+
+It asks for your keyboard layout, user name, password, computer name, timezone, and the disk to erase. A review screen then shows every setting. Type a line's number to change it, or type the disk's name to erase that disk and install.
+
+The rest needs no answers. How long it takes depends mostly on your connection, because it downloads about 1.5GB.
+
+## 4. Restart
+
+Press Enter when the installer says it is finished, and take the USB stick out when the screen goes black. Sign in to GNOME with the user name and password you chose. If you connected over Wi-Fi, the new system already knows that network. If it does not connect, choose your network from the menu in the top right corner.
+
+## If something goes wrong
+
+- **The installation stops.** The screen shows the reason. Fix it, often the network, and run `bash arch.sh` again. It remembers your answers except passwords. The full log is `/var/log/arch-installer.log`.
+- **The screen stays black after the restart.** Restart, and choose the **recovery** entry in the boot menu. It skips the graphics driver and GNOME and gives you a text login for the same user.
+- **The installer starts again after the restart.** The computer is still starting from the USB stick. Take it out and restart.
+
+## What you can change
+
+On the review screen:
+
+- **Boot loader:** systemd-boot is the default. GRUB also looks for other systems on your other disks.
+- **Packages:** add any package from the Arch repositories, or remove one with a `-` in front.
+- **Partitions:** the EFI and swap sizes, and extra partitions such as `/home`.
+
+Your user is an administrator and can use `sudo` without a password. The root account gets the same password as yours unless you set another with `-r`.
+
+Any answer can be given in advance, and the installer asks for the rest:
+
+```bash
+bash arch.sh -u alex -c workstation -t America/New_York -d nvme0n1
+bash arch.sh --help
+```
+
+Let it ask for passwords. Given as options, they stay in the shell history and show in the process list.
+
+NVIDIA cards from the GTX 16 and RTX 20 series onward get the `nvidia-open` driver. Older NVIDIA cards use the open source nouveau driver.
