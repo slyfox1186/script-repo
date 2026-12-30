@@ -308,7 +308,7 @@ while true; do
                     echo
                     continue
                 fi
-                result=$(echo "scale=4; sqrt($a^2 + $b^2)" | bc)
+                result=$(echo "scale=4; sqrt($a^2 + $b^2)" | bc -l)
                 echo
                 echo "Input values:"
                 echo "Side a: $a"
@@ -517,10 +517,15 @@ echo "Equation: Midpoint of a Line Segment ((x1 + x2) / 2, (y1 + y2) / 2)"
                     echo
                     continue
                 fi
-                discriminant=$(echo "$b^2 - 4*$a*$c" | bc)
+                if (( $(echo "$a == 0" | bc -l) )); then
+                    echo "Coefficient a must not be zero for a quadratic equation."
+                    echo
+                    continue
+                fi
+                discriminant=$(echo "scale=4; $b^2 - 4*$a*$c" | bc)
                 if (( $(echo "$discriminant >= 0" | bc -l) )); then
-                    root1=$(echo "scale=4; (-$b + sqrt($discriminant)) / (2*$a)" | bc)
-                    root2=$(echo "scale=4; (-$b - sqrt($discriminant)) / (2*$a)" | bc)
+                    root1=$(echo "scale=4; (-$b + sqrt($discriminant)) / (2*$a)" | bc -l)
+                    root2=$(echo "scale=4; (-$b - sqrt($discriminant)) / (2*$a)" | bc -l)
                     echo
                     echo "Input values:"
                     echo "a: $a"
@@ -636,6 +641,11 @@ echo "Equation: Midpoint of a Line Segment ((x1 + x2) / 2, (y1 + y2) / 2)"
                     echo
                     continue
                 fi
+                if (( $(echo "$r <= 0" | bc -l) )); then
+                    echo "The common ratio must be positive for this calculation."
+                    echo
+                    continue
+                fi
                 result=$(echo "scale=4; $a1 * e(l($r) * ($n - 1))" | bc -l)
                 echo
                 echo "Input values:"
@@ -662,21 +672,29 @@ echo "Equation: Midpoint of a Line Segment ((x1 + x2) / 2, (y1 + y2) / 2)"
                     echo
                     continue
                 fi
+                if ! [[ "$n" =~ ^[0-9]+$ ]]; then
+                    echo "The exponent must be a non-negative integer."
+                    echo
+                    continue
+                fi
                 echo
                 echo "Input values:"
                 echo "First term (a): $a"
                 echo "Second term (b): $b"
                 echo "Exponent (n): $n"
                 echo "Binomial expansion: "
+                coeff=1
                 for ((i=0; i<=n; i++))
                 do
-                    coeff=$(echo "scale=0; ($n - $i + 1) / $i" | bc)
                     term=$(echo "scale=4; $coeff * $a^($n-$i) * $b^$i" | bc)
                     if [ $i -eq 0 ]; then
                         printf "%s" "$term"
+                    elif [[ "$term" == -* ]]; then
+                        printf " - %s" "${term#-}"
                     else
                         printf " + %s" "$term"
                     fi
+                    coeff=$(echo "scale=0; $coeff * ($n - $i) / ($i + 1)" | bc)
                 done
                 echo
                 break

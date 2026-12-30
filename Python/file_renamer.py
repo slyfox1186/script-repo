@@ -27,6 +27,9 @@ def main() -> int:
         return 1
 
     prefix = args.prefix
+    if not prefix or "/" in prefix or "\\" in prefix or prefix in {".", ".."}:
+        print(f"Error: invalid prefix: {prefix!r}", file=sys.stderr)
+        return 1
     files = sorted(p for p in args.directory.iterdir() if p.is_file())
     if not files:
         print("No regular files to rename.")
@@ -42,10 +45,17 @@ def main() -> int:
             continue
         if args.dry_run:
             print(f"DRY-RUN: {src.name} -> {dst.name}")
-        else:
-            src.rename(dst)
             renamed += 1
-    if not args.dry_run:
+        else:
+            try:
+                src.rename(dst)
+            except OSError as exc:
+                print(f"Skipping '{src.name}': {exc}", file=sys.stderr)
+                continue
+            renamed += 1
+    if args.dry_run:
+        print(f"Would rename {renamed} file(s) in {args.directory}.")
+    else:
         print(f"Renamed {renamed} file(s) in {args.directory}.")
     return 0
 
