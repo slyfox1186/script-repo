@@ -16,9 +16,9 @@
 set -Eeuo pipefail
 trap 'printf "Failed at line %s.\n" "$LINENO" >&2' ERR
 
-UA=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh' | bash)
+UA=$(curl -qfsS -m 2 https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh | bash)
 
-syntax_repo="https://github.com/galenguyer/nano-syntax-highlighting"
+syntax_repo=https://github.com/galenguyer/nano-syntax-highlighting
 syntax_dir=/usr/local/share/nano-syntax-highlighting
 system_rc=/etc/nanorc
 user_rc="$HOME/.nanorc"
@@ -93,9 +93,7 @@ warn() { printf 'Warning: %s\n' "$*" >&2; }
 die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
 cleanup() {
-    if [[ -n $work_dir ]]; then
-        rm -rf -- "$work_dir"
-    fi
+    [[ -n $work_dir ]] && rm -rf -- "$work_dir"
 }
 trap cleanup EXIT
 
@@ -159,8 +157,8 @@ link_system_rc_for_each_nano() {
 # to that release's page, which avoids the API's hourly limit and JSON parsing.
 latest_syntax_tag() {
     local target
-    target=$(curl -fsS --proto '=https' --retry 2 --connect-timeout 10 --max-time 30 \
-        --user-agent "$UA" -o /dev/null -w '%{redirect_url}' "$syntax_repo/releases/latest") || return 1
+    target=$(curl -fsS --proto '=https' --retry 2 --connect-timeout 5 --max-time 8 \
+        -A "$UA" -o /dev/null -w '%{redirect_url}' "$syntax_repo/releases/latest") || return 1
     [[ $target =~ ^"$syntax_repo/releases/tag/"([A-Za-z0-9][A-Za-z0-9._-]*)$ ]] || return 1
     printf '%s\n' "${BASH_REMATCH[1]}"
 }
