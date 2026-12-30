@@ -2,6 +2,15 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-30 Offline Windows repair script rewritten
+
+- `Batch/dism-fix-windows-errors-using-an-offline-image.bat` is one guided run instead of a four-option menu. DISM reads the WIM file directly, so nothing is mounted. An ESD file is converted to a temporary WIM first.
+- It finds `install.wim` or `install.esd` beside the script or on a mounted ISO, asks for administrator rights, checks the index, and warns when the image's edition, build or architecture differs from the installed Windows.
+- Fixed: option 2 ran on into the mount step, "Repairs completed!" appeared after a failed repair, the first repair went to Windows Update without asking, a folder at `C:\WinMount` could be deleted without asking, and TiWorker (Windows servicing) was force-killed.
+- An image the old version left mounted is not touched. Run `DISM /Get-MountedImageInfo`, and if it lists your install image at `C:\WinMount`, remove it with `DISM /Unmount-Image /MountDir:C:\WinMount /Discard`. That throws away any changes made inside the mounted image.
+- `Batch/simple-dism-sfc-repair-windows.bat` no longer force-kills TiWorker, runs the repair and the cleanup as separate commands, checks for administrator rights, and stops without restarting when DISM fails. Choosing "no restart" used to end in a syntax error because `FLAG` was empty.
+- Tested under Wine with stand-ins for DISM, SFC and PowerShell, not on a real Windows installation.
+
 ## 2026-12-30 Windows line endings in Batch
 
 - All 28 files in `Batch/` now use CRLF. They had Unix line endings, which can make cmd miss a `GOTO` or `CALL` label. Only the line endings changed. Keep CRLF when editing these files on Linux; `git ls-files --eol Batch` shows it.

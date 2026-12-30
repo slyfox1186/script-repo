@@ -1,5 +1,5 @@
 @ECHO OFF
-SETLOCAL ENABLEEXTENSIONS
+SETLOCAL ENABLEEXTENSIONS DISABLEDELAYEDEXPANSION
 COLOR 0A
 TITLE SIMPLE DISM AND SFC REPAIR
 
@@ -11,11 +11,22 @@ REM USE THIS TO FIX AND REPAIR CORRUPTED WINDOWS 10 AND 11 IMAGES
 
 :----------------------------------------------------------------------------------
 
-IF NOT "%1"=="MAX" START /MAX CMD /D /C %0 MAX & GOTO :EOF
+IF NOT "%~1"=="MAX" START "" /MAX CMD /D /C CALL "%~f0" MAX & GOTO :EOF
 
 :----------------------------------------------------------------------------------
 
-TASKLIST | FINDSTR "Dism.exe TiWorker.exe" >NUL && TASKKILL /F /IM "Dism.exe" /IM "TiWorker.exe" /T >NUL 2>&1
+REM A variable named ERRORLEVEL left by a parent script would hide the real exit codes
+SET "ERRORLEVEL="
+SET "FLAG="
+
+FLTMC >NUL 2>&1
+IF NOT "%ERRORLEVEL%"=="0" (
+    ECHO This script needs administrator rights, so nothing was changed.
+    ECHO Right-click it and choose "Run as administrator".
+    ECHO=
+    PAUSE
+    EXIT /B 1
+)
 
 :----------------------------------------------------------------------------------
 
@@ -24,30 +35,41 @@ ECHO [1] NO RESTART
 ECHO [2] RESTART PC
 ECHO [3] EXIT & ECHO=
 
-CHOICE /C 123 /N & CLS
-
-:----------------------------------------------------------------------------------
-
-IF ERRORLEVEL 3 GOTO :EOF
-IF ERRORLEVEL 2 SET "FLAG=A" & GOTO RUNTHIS
-IF ERRORLEVEL 1 CLS
+CHOICE /C 123 /N
+IF "%ERRORLEVEL%"=="1" GOTO RUNTHIS
+IF "%ERRORLEVEL%"=="2" SET "FLAG=A" & GOTO RUNTHIS
+EXIT /B 0
 
 :----------------------------------------------------------------------------------
 
 :RUNTHIS
-DISM /Online /Cleanup-Image /RestoreHealth /StartComponentCleanup
+CLS
+DISM /Online /Cleanup-Image /RestoreHealth /NoRestart
+SET "CODE=%ERRORLEVEL%"
+IF "%CODE%"=="0" GOTO REPAIRED
+IF "%CODE%"=="3010" GOTO REPAIRED
+
 ECHO=
-DISM /Online /Cleanup-Image /RestoreHealth
+ECHO WINDOWS WAS NOT REPAIRED. DISM failed with code %CODE%, so SFC was not run and the PC will not restart.
+ECHO Check your internet connection and read "%SystemRoot%\Logs\DISM\dism.log".
 ECHO=
-SFC /SCANNOW
-ECHO=
-SFC /SCANNOW
+PAUSE
+EXIT /B 1
 
 :----------------------------------------------------------------------------------
 
-IF %FLAG%==A (
-	SHUTDOWN /R /T 1
-	GOTO :EOF
+:REPAIRED
+ECHO=
+SFC /SCANNOW
+ECHO=
+DISM /Online /Cleanup-Image /StartComponentCleanup /NoRestart
+IF "%CODE%"=="3010" ECHO= & ECHO Restart Windows to finish the repair.
+
+:----------------------------------------------------------------------------------
+
+IF "%FLAG%"=="A" (
+    SHUTDOWN /R /T 1
+    GOTO :EOF
 )
 
 :----------------------------------------------------------------------------------
