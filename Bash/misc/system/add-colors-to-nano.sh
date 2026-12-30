@@ -12,14 +12,16 @@ chrome_user_agent() {
         bash -c "$script_text" user-agent-lookup.sh
     fi
 }
+
 # Turn on nano's syntax and interface colors system-wide for every nano on PATH.
 #
 # All color settings live in /etc/nanorc. A nano built from source with only
 # --prefix reads $prefix/etc/nanorc instead and silently ignores /etc/nanorc,
-# so this script links that path to /etc/nanorc. It also installs a pinned,
-# checksum-verified release of galenguyer/nano-syntax-highlighting for the
-# languages nano lacks, and removes the per-file syntax includes that older
-# versions of this script appended to ~/.nanorc (they override /etc/nanorc).
+# so this script links that path to /etc/nanorc. It also installs the latest
+# release of galenguyer/nano-syntax-highlighting for the languages nano lacks,
+# updating it when a newer one is out, and removes the per-file syntax includes
+# that older versions of this script appended to ~/.nanorc (they override
+# /etc/nanorc).
 #
 # Run it as your normal user; it calls sudo only for system files.
 # Safe to run again: anything already correct is left untouched.
@@ -27,10 +29,7 @@ chrome_user_agent() {
 set -Eeuo pipefail
 trap 'printf "Failed at line %s.\n" "$LINENO" >&2' ERR
 
-# To move to a newer release, update the tag and the sha256 of its tarball.
-syntax_tag="2026.11.01"
-syntax_sha256="8b12b151e3f7550835b539c1bff33c30484a311df85adb6173fed1c43099da1c"
-syntax_url="https://github.com/galenguyer/nano-syntax-highlighting/archive/refs/tags/$syntax_tag.tar.gz"
+syntax_repo="https://github.com/galenguyer/nano-syntax-highlighting"
 syntax_dir="/usr/local/share/nano-syntax-highlighting"
 system_rc="/etc/nanorc"
 user_rc="$HOME/.nanorc"
@@ -68,8 +67,8 @@ ${h}Usage${r}
 ${h}What it does${r}
   1. Links ${v}<prefix>/etc/nanorc${r} to ${v}$system_rc${r} for each source-built nano
      that would otherwise ignore ${v}$system_rc${r}.
-  2. Installs extra syntax files from galenguyer/nano-syntax-highlighting
-     release ${v}$syntax_tag${r}, checksum verified, into
+  2. Finds the latest release of galenguyer/nano-syntax-highlighting and
+     installs or updates its extra syntax files in
      ${v}$syntax_dir${r}.
   3. Adds the syntax includes and interface colors to ${v}$system_rc${r}.
   4. Removes leftover syntax includes from ${v}~/.nanorc${r} that would override
@@ -81,8 +80,8 @@ ${h}What it does${r}
 ${h}Options${r}
   ${o}--check${r}       Show what would change, with a diff for ${v}$system_rc${r},
                 and change nothing.
-  ${o}--reinstall${r}   Download and reinstall the syntax files even if release
-                ${v}$syntax_tag${r} is already installed.
+  ${o}--reinstall${r}   Download and reinstall the syntax files even if the latest
+                release is already installed.
   ${o}-h${r}, ${o}--help${r}    Show this help and exit.
 
 ${h}Examples${r}
@@ -167,32 +166,60 @@ link_system_rc_for_each_nano() {
     [[ $found == true ]] || die "nano is not installed or not on PATH."
 }
 
-install_syntax_files() {
-    local archive actual staged tool user_agent
-    local -a files=()
+# Print the tag of the latest release, or fail. $1 is the User-Agent.
+# GitHub redirects releases/latest to that release's page, which avoids the
+# API's hourly limit and JSON parsing.
+latest_syntax_tag() {
+    local target
+    target=$(curl -fsS --proto '=https' --retry 2 --connect-timeout 10 --max-time 30 \
+        --user-agent "$1" -o /dev/null -w '%{redirect_url}' "$syntax_repo/releases/latest") || return 1
+    [[ $target =~ ^"$syntax_repo/releases/tag/"([A-Za-z0-9][A-Za-z0-9._-]*)$ ]] || return 1
+    printf '%s\n' "${BASH_REMATCH[1]}"
+}
 
-    if [[ $reinstall == false && -f $syntax_dir/VERSION ]] &&
-        grep -qxF "galenguyer/nano-syntax-highlighting tag $syntax_tag" "$syntax_dir/VERSION"; then
-        log "OK: extra syntax files $syntax_tag are installed in $syntax_dir"
-        return
-    fi
-    needs_change "install extra syntax files $syntax_tag into $syntax_dir" || return 0
+install_syntax_files() {
+    local archive checksum installed_tag staged syntax_tag syntax_url tool user_agent
+    local -a files=()
 
     for tool in curl tar sha256sum; do
         command -v "$tool" >/dev/null || die "$tool is required to download the syntax files."
     done
 
-    user_agent=$(chrome_user_agent) || die "Chrome version lookup failed."
+    installed_tag=""
+    if [[ -f $syntax_dir/VERSION ]]; then
+        installed_tag=$(sed -n 's|^galenguyer/nano-syntax-highlighting tag ||p' "$syntax_dir/VERSION")
+    fi
+
+    if ! user_agent=$(chrome_user_agent) || ! syntax_tag=$(latest_syntax_tag "$user_agent"); then
+        # Being offline must not block the other steps when a set is installed.
+        if [[ -n $installed_tag && $reinstall == false ]]; then
+            warn "Could not find the latest release at $syntax_repo/releases/latest; keeping $installed_tag."
+            return
+        fi
+        die "Could not find the latest release at $syntax_repo/releases/latest"
+    fi
+
+    if [[ $reinstall == false && $installed_tag == "$syntax_tag" ]]; then
+        log "OK: extra syntax files $syntax_tag, the latest release, are installed in $syntax_dir"
+        return
+    fi
+    if [[ -n $installed_tag && $installed_tag != "$syntax_tag" ]]; then
+        needs_change "update extra syntax files in $syntax_dir from $installed_tag to $syntax_tag" || return 0
+    else
+        needs_change "install extra syntax files $syntax_tag into $syntax_dir" || return 0
+    fi
+
+    syntax_url="$syntax_repo/archive/refs/tags/$syntax_tag.tar.gz"
     work_dir=$(mktemp -d)
     archive="$work_dir/syntax.tar.gz"
     curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 15 \
         --user-agent "$user_agent" -o "$archive" "$syntax_url" ||
         die "Could not download $syntax_url"
 
-    actual=$(sha256sum -- "$archive")
-    actual=${actual%% *}
-    [[ $actual == "$syntax_sha256" ]] ||
-        die "Checksum mismatch for $syntax_url (expected $syntax_sha256, got $actual)."
+    # The project publishes no checksums to compare with, so this only records
+    # what was installed.
+    checksum=$(sha256sum -- "$archive")
+    checksum=${checksum%% *}
 
     mkdir -- "$work_dir/src"
     tar -xzf "$archive" -C "$work_dir/src" --strip-components 1 --no-same-owner
@@ -207,7 +234,7 @@ install_syntax_files() {
     cat > "$staged/VERSION" <<EOF
 galenguyer/nano-syntax-highlighting tag $syntax_tag
 $syntax_url
-sha256 $syntax_sha256
+sha256 $checksum
 installed $(date +%F); loaded by $system_rc below nano's built-in syntaxes
 EOF
 

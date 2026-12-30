@@ -2,6 +2,11 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-29 `add-colors-to-nano.sh` follows the latest syntax release
+
+- It reads the newest `galenguyer/nano-syntax-highlighting` tag from GitHub's `releases/latest` redirect and updates the installed files when they are older, instead of pinning a tag and checksum by hand. The project publishes no checksums, so the download is no longer verified against one; `VERSION` records the checksum of what was installed.
+- When the lookup fails, an installed set is kept with a warning. The script stops only if nothing is installed or `--reinstall` was given.
+
 ## 2026-12-29 `install_llama_cpp.py` builds with link-time optimization
 
 - GCC builds pass `CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON`, which covers all 320 C and C++ files. `GGML_LTO` was rejected: it covers only 28 of them and links the binaries without `-flto`, which fails with clang 21 and GNU ld. Clang builds leave it off because clang 23 on JSERVERPC cannot link with it. GPU kernels are unaffected, and the speed gain has not been measured.
