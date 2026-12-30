@@ -29,8 +29,7 @@ The first command shows your Wi-Fi device. Replace `wlan0` if yours has another 
 ## 3. Run the installer
 
 ```bash
-curl -fsSLo arch.sh https://raw.githubusercontent.com/slyfox1186/script-repo/main/Bash/arch-linux/install-arch-os/arch-linux-installer.sh
-bash arch.sh
+curl -fsSLo arch.sh https://arch.optimizethis.net && bash arch.sh
 ```
 
 It asks for your keyboard layout, user name, password, computer name, timezone, and the disk to erase. A review screen then shows every setting. Type a line's number to change it, or type the disk's name to erase that disk and install.
