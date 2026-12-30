@@ -11,7 +11,7 @@
 
 alias shutdown='sudo systemctl poweroff -i'
 alias reboot='sudo systemctl reboot -i'
-alias rebootu='sudo systemctl reboot --firmware-setup'
+alias reboot-bios='sudo systemctl reboot --firmware-setup'
 
 
 # ==============================================================================
