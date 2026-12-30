@@ -29,11 +29,12 @@ usage() {
 # indefinitely. Curl retries operation timeouts, including low-speed timeouts.
 curl_with_network_limits() {
     curl \
-        --connect-timeout 5 \
-        --max-time 300 \
+        --connect-timeout 3 \
+        --max-time 20 \
         --retry 2 \
+        --retry-all-errors \
         --retry-delay 2 \
-        --retry-max-time 600 \
+        --retry-max-time 15 \
         "$@"
 }
 
