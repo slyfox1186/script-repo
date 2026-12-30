@@ -1,6 +1,49 @@
 #!/usr/bin/env bash
 
 set -euo pipefail
+shopt -s inherit_errexit
+
+BOOT_LOADER="GRUB"
+EFI_DIR="/boot/efi"
+EFI_SIZE="512M"
+EFI_MIN_MIB=64
+REQUIRED_PACKAGES=(
+    base
+    efibootmgr
+    grub
+    linux
+    networkmanager
+    sudo
+)
+OPTIONAL_PACKAGES=(
+    curl
+    linux-firmware
+    linux-headers
+    nano
+    os-prober
+    reflector
+    wget
+)
+
+USERNAME=""
+USER_PASSWORD=""
+ROOT_PASSWORD=""
+COMPUTER_NAME=""
+TIMEZONE="US/Eastern"
+DISK=""
+KEYMAP="us"
+
+SWAP_SIZE="2G"
+MIN_ROOT_MIB=8192
+
+EFI_MIB=0
+SWAP_MIB=0
+EXTRA_MIB=()
+EXTRA_TYPES=()
+PACKAGES=()
+SWAP_PARTS=()
+ROOT_PART=""
+STAGE=""
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -8,11 +51,10 @@ YELLOW='\033[1;33m'
 NC='\033[0m'
 
 log() {
-	local level color label
-    level="${2:-info}"
+    local color label
     color="$GREEN"
     label="[LOG]"
-    case "$level" in
+    case "${2:-info}" in
         error)
             color="$RED"
             label="[ERROR]"
@@ -22,13 +64,94 @@ log() {
             label="[WARN]"
             ;;
     esac
-    echo -e "${color}${label}${NC} $1"
+    printf '%b%s%b %s\n' "$color" "$label" "$NC" "$1" >&2
 }
 
-require_root() {
-    if [[ $EUID -ne 0 ]]; then
-        log "Run this script as root (or with sudo)." error
-        exit 1
+fail() {
+    log "$1" error
+    exit 1
+}
+
+report_failure() {
+    local cleanup status
+    status=$?
+    if (( status != 0 )) && [[ -n "$STAGE" ]]; then
+        log "Stopped while $STAGE. The installation is not complete." error
+        cleanup="umount -R /mnt"
+        if (( ${#SWAP_PARTS[@]} > 0 )); then
+            cleanup+="; swapoff ${SWAP_PARTS[*]}"
+        fi
+        log "Before running this script again: $cleanup" warning
+    fi
+}
+
+show_help() {
+    local bold reset
+    bold=""
+    reset=""
+    if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+        bold=$'\033[1m'
+        reset=$'\033[0m'
+    fi
+    cat <<EOF
+${bold}Arch Linux installer (${BOOT_LOADER})${reset}
+
+Erases one disk and installs Arch Linux on it. Run it as root from the Arch
+installation medium, booted in UEFI mode. Nothing is written to the disk until
+you confirm the layout.
+
+${bold}USAGE${reset}
+  ${0##*/} [options]
+
+${bold}ACCOUNTS${reset}
+  -u USERNAME       Non-root user, who can use sudo without a password
+  -p USER_PASSWORD  Password for the non-root user
+  -r ROOT_PASSWORD  Password for root
+
+${bold}SYSTEM${reset}
+  -c COMPUTER_NAME  Hostname
+  -t TIMEZONE       Timezone (default: ${TIMEZONE})
+  -d DISK           Disk to erase, such as sda or nvme0n1
+
+${bold}HELP${reset}
+  -h                Show this help
+
+The script asks for anything you leave out. A password given as an option is
+visible in the shell history and the process list, so prefer the prompt.
+
+${bold}EXAMPLES${reset}
+  ${0##*/}
+  ${0##*/} -u alex -c workstation -d nvme0n1
+  ${0##*/} -u alex -c workstation -t Europe/Berlin -d sda
+EOF
+}
+
+parse_options() {
+    local arg opt
+    for arg in "$@"; do
+        if [[ "$arg" == -[uprctd]=* ]]; then
+            fail "Write '${arg%%=*} VALUE', without the equals sign."
+        fi
+    done
+    while getopts ":u:p:r:c:t:d:h" opt; do
+        case "$opt" in
+            u) USERNAME="$OPTARG" ;;
+            p) USER_PASSWORD="$OPTARG" ;;
+            r) ROOT_PASSWORD="$OPTARG" ;;
+            c) COMPUTER_NAME="$OPTARG" ;;
+            t) TIMEZONE="$OPTARG" ;;
+            d) DISK="$OPTARG" ;;
+            h)
+                show_help
+                exit 0
+                ;;
+            :) fail "Option -$OPTARG requires an argument." ;;
+            *) fail "Invalid option: -$OPTARG" ;;
+        esac
+    done
+    shift "$((OPTIND - 1))"
+    if (( $# > 0 )); then
+        fail "Unexpected argument: $1"
     fi
 }
 
@@ -36,299 +159,393 @@ require_command() {
     local cmd
     for cmd in "$@"; do
         if ! command -v "$cmd" >/dev/null 2>&1; then
-            log "Missing required command: $cmd" error
-            exit 1
+            fail "Missing required command: $cmd"
         fi
     done
 }
 
-trim() {
-	local value
-    value=$1
-    value="${value#"${value%%[![:space:]]*}"}"
-    value="${value%"${value##*[![:space:]]}"}"
-    printf '%s' "$value"
+check_environment() {
+    if (( EUID != 0 )); then
+        fail "Run this script as root (or with sudo)."
+    fi
+    require_command arch-chroot blkid genfstab loadkeys localectl lsblk mkfs.ext4 mkfs.fat \
+        mkswap mountpoint numfmt pacman pacstrap parted partprobe swapon timedatectl udevadm wipefs
+    if [[ ! -r /sys/firmware/efi/fw_platform_size || "$(</sys/firmware/efi/fw_platform_size)" != 64 ]]; then
+        fail "Boot the installation medium in 64-bit UEFI mode; ${BOOT_LOADER} is installed for UEFI only."
+    fi
+    if mountpoint -q /mnt; then
+        fail "Something is already mounted on /mnt. Unmount it first: umount -R /mnt"
+    fi
 }
 
-prompt_variable() {
-    local var_name prompt value 
-    var_name="$1"
-    prompt="$2"
-    local -n target="$var_name"
+# The ask functions leave the answer in REPLY.
+ask() {
+    local default prompt
+    prompt="$1"
+    default="${2:-}"
+    if [[ -n "$default" ]]; then
+        prompt+=" [$default]"
+    fi
+    if ! read -r -p "$prompt: "; then
+        fail "Input ended before every question was answered."
+    fi
+    REPLY="${REPLY#"${REPLY%%[![:space:]]*}"}"
+    REPLY="${REPLY%"${REPLY##*[![:space:]]}"}"
+    REPLY="${REPLY:-$default}"
+}
 
+ask_secret() {
+    if ! IFS= read -r -s -p "$1: " REPLY; then
+        fail "Input ended before every question was answered."
+    fi
+    echo >&2
+}
+
+ask_password() {
+    local first
     while true; do
-        read -r -p "$prompt: " value
-        value="$(trim "$value")"
-        if [[ -z "$value" ]]; then
-            log "This field is required." warning
+        ask_secret "Enter the password for $1"
+        first="$REPLY"
+        if [[ -z "$first" ]]; then
+            log "The password cannot be empty." warning
             continue
         fi
-        target="$value"
-        break
+        ask_secret "Enter it again"
+        if [[ "$REPLY" == "$first" ]]; then
+            return
+        fi
+        log "The passwords do not match." warning
     done
 }
 
 prompt_yes_no() {
-    local prompt="$1"
-    local answer
     while true; do
-        read -r -p "$prompt (y/n): " answer
-        case "${answer,,}" in
+        ask "$1 (y/n)"
+        case "${REPLY,,}" in
             y|yes) return 0 ;;
             n|no) return 1 ;;
-            *) echo "Please answer y or n." ;;
+            *) log "Please answer y or n." warning ;;
         esac
     done
-}
-
-normalize_disk() {
-    local disk="$1"
-    if [[ "$disk" != /dev/* ]]; then
-        disk="/dev/$disk"
-    fi
-    echo "$disk"
 }
 
 to_mib() {
-    local input bytes
-    input=$1
-    bytes=$(numfmt --from=iec "$input")
-    if ! [[ "$bytes" =~ ^[0-9]+$ ]]; then
-        log "Invalid size: $input" error
-        exit 1
-    fi
-    echo $((bytes / 1024 / 1024))
+    local bytes
+    bytes="$(numfmt --from=iec -- "${1^^}" 2>/dev/null)" || return 1
+    printf '%s' "$((bytes / 1024 / 1024))"
 }
 
-size_plus_default() {
-    local default trimmed value
-    value=$1
-    default=$2
-    trimmed="$(trim "$value")"
-    [[ -z "$trimmed" ]] && trimmed="$default"
-    echo "$trimmed"
-}
-
-help() {
-    cat <<EOF
-Arch Linux GRUB installation helper
-
-Usage: $0 [options]
-  -u USERNAME       Set the non-root username
-  -p USER_PASSWORD  Set the non-root user password
-  -r ROOT_PASSWORD  Set the root password
-  -c COMPUTER_NAME  Set the hostname
-  -t TIMEZONE       Set timezone (default: US/Eastern)
-  -d DISK           Set the target disk (for example: sda or nvme0n1)
-  -h                Show this help
-
-EOF
-    exit 0
-}
-
-USERNAME=""
-USER_PASSWORD=""
-ROOT_PASSWORD=""
-COMPUTER_NAME=""
-TIMEZONE="US/Eastern"
-DISK=""
-KEYMAP_CHOICE="us"
-
-PARTITION_COUNT=3
-PARTITION1_SIZE="512M"
-PARTITION2_SIZE="2G"
-PARTITION_SIZES=()
-PARTITION_TYPES=()
-
-while getopts ":u:p:r:c:t:d:h" opt; do
-    case "$opt" in
-        u) USERNAME="$OPTARG" ;;
-        p) USER_PASSWORD="$OPTARG" ;;
-        r) ROOT_PASSWORD="$OPTARG" ;;
-        c) COMPUTER_NAME="$OPTARG" ;;
-        t) TIMEZONE="$OPTARG" ;;
-        d) DISK="$OPTARG" ;;
-        h) help ;;
-        \?) log "Invalid option: -$OPTARG" error; exit 1 ;;
-        :) log "Option -$OPTARG requires an argument." error; exit 1 ;;
-    esac
-done
-
-shift "$((OPTIND - 1))"
-
-setup_disk() {
-    local part1_size part2_size input_count i part_end
-    local efi_mib swap_mib part_num part_start
-
-    read -r -p "EFI partition size (default: ${PARTITION1_SIZE}): " part1_size
-    PARTITION1_SIZE="$(size_plus_default "$part1_size" "$PARTITION1_SIZE")"
-
-    read -r -p "Swap partition size (default: ${PARTITION2_SIZE}): " part2_size
-    PARTITION2_SIZE="$(size_plus_default "$part2_size" "$PARTITION2_SIZE")"
-
+ask_size() {
+    local minimum size
+    minimum="$3"
     while true; do
-        read -r -p "Number of partitions (minimum 3, default 3): " input_count
-        PARTITION_COUNT="$(size_plus_default "$input_count" "$PARTITION_COUNT")"
-        if [[ "$PARTITION_COUNT" -ge 3 ]]; then
+        ask "$1" "$2"
+        if size="$(to_mib "$REPLY")" && (( size >= minimum )); then
+            REPLY="$size"
+            return
+        fi
+        log "Enter a size of at least ${minimum}M, such as 512M or 2G." warning
+    done
+}
+
+select_keymap() {
+    while true; do
+        ask "Enter keyboard layout (l to list)" "$KEYMAP"
+        if [[ "${REPLY,,}" == l ]]; then
+            localectl list-keymaps
+            continue
+        fi
+        # grep reads to the end, because pipefail would report localectl's SIGPIPE after grep -q.
+        if localectl list-keymaps | grep -xF -- "$REPLY" >/dev/null; then
             break
         fi
-        log "Minimum number of partitions is 3." warning
+        log "Unknown keyboard layout: $REPLY" warning
     done
+    KEYMAP="$REPLY"
+    if ! loadkeys "$KEYMAP"; then
+        log "Could not load '$KEYMAP' here. The installed system will still use it." warning
+    fi
+}
 
-    PARTITION_SIZES=()
-    PARTITION_TYPES=()
-    if (( PARTITION_COUNT > 3 )); then
-        local size_input type_choice
-        for ((i = 3; i < PARTITION_COUNT; i++)); do
-            read -r -p "Enter size for partition $i (empty to use 1G): " size_input
-            size_input="$(size_plus_default "$size_input" "1G")"
-            PARTITION_SIZES+=("$size_input")
-            echo "Partition type for partition $i"
-            echo " 1) EFI System"
-            echo " 2) BIOS Boot"
-            echo " 4) BIOS Boot (compatibility)"
-            echo "14) Linux root"
-            echo "19) Linux swap"
-            echo "23) Linux root (x86-64)"
-            echo " 0) none"
-            read -r -p "Select partition type [0]: " type_choice
-            type_choice="$(trim "${type_choice:-0}")"
-            PARTITION_TYPES+=("$type_choice")
+select_identity() {
+    # An existing account name, such as root or http, would make useradd fail after the disk is erased.
+    while [[ ! "$USERNAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || getent passwd "$USERNAME" >/dev/null; do
+        if [[ -n "$USERNAME" ]]; then
+            log "Username '$USERNAME' is reserved or invalid. Use lowercase letters, digits, _ and -." warning
+        fi
+        ask "Enter the non-root username"
+        USERNAME="$REPLY"
+    done
+    if [[ -z "$USER_PASSWORD" ]]; then
+        ask_password "$USERNAME"
+        USER_PASSWORD="$REPLY"
+    fi
+    if [[ -z "$ROOT_PASSWORD" ]]; then
+        ask_password root
+        ROOT_PASSWORD="$REPLY"
+    fi
+    while [[ ! "$COMPUTER_NAME" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]]; do
+        if [[ -n "$COMPUTER_NAME" ]]; then
+            log "Invalid computer name. Use letters, digits and inner hyphens, 63 at most." warning
+        fi
+        ask "Enter the computer name"
+        COMPUTER_NAME="$REPLY"
+    done
+    while [[ "$TIMEZONE" == *..* || ! -f "/usr/share/zoneinfo/$TIMEZONE" ]]; do
+        log "Unknown timezone: $TIMEZONE" warning
+        ask "Enter the timezone, such as America/New_York"
+        TIMEZONE="$REPLY"
+    done
+}
+
+select_disk() {
+    local in_use type
+    while [[ -z "$DISK" ]]; do
+        lsblk -d -o NAME,SIZE,MODEL
+        ask "Enter target disk (e.g., sda or nvme0n1)"
+        DISK="$REPLY"
+    done
+    DISK="/dev/${DISK#/dev/}"
+    if [[ ! -b "$DISK" ]]; then
+        fail "$DISK does not exist or is not a block device."
+    fi
+    DISK="$(realpath -- "$DISK")"
+    type="$(lsblk -dnro TYPE "$DISK")"
+    case "$type" in
+        disk|loop|raid*) ;;
+        *) fail "$DISK is a '$type' device. Give the whole disk, such as sda or nvme0n1." ;;
+    esac
+    in_use="$(lsblk -nro NAME,MOUNTPOINTS "$DISK" | awk 'NF > 1')"
+    if [[ -n "$in_use" ]]; then
+        fail "$DISK is in use. Unmount it or turn off its swap first:"$'\n'"$in_use"
+    fi
+}
+
+select_layout() {
+    local count disk_mib free_mib i size
+    disk_mib="$(lsblk -bdnro SIZE "$DISK")"
+    disk_mib=$((disk_mib / 1024 / 1024))
+    if (( disk_mib < MIN_ROOT_MIB + EFI_MIN_MIB + 2 )); then
+        fail "$DISK is too small: the root partition alone needs ${MIN_ROOT_MIB}M."
+    fi
+
+    while true; do
+        ask_size "EFI partition size" "$EFI_SIZE" "$EFI_MIN_MIB"
+        EFI_MIB="$REPLY"
+        ask_size "Swap partition size" "$SWAP_SIZE" 1
+        SWAP_MIB="$REPLY"
+
+        while true; do
+            ask "Number of partitions, counting EFI, swap and root" 3
+            count="$REPLY"
+            if [[ "$count" =~ ^[1-9][0-9]{0,2}$ ]] && (( count >= 3 && count <= 128 )); then
+                break
+            fi
+            log "Enter a number from 3 to 128." warning
         done
+
+        EXTRA_MIB=()
+        EXTRA_TYPES=()
+        for ((i = 3; i < count; i++)); do
+            ask_size "Size of partition $i" 1G 1
+            EXTRA_MIB+=("$REPLY")
+            while true; do
+                ask "Format partition $i as ext4, swap or none" none
+                case "${REPLY,,}" in
+                    ext4|swap|none) break ;;
+                    *) log "Enter ext4, swap or none." warning ;;
+                esac
+            done
+            EXTRA_TYPES+=("${REPLY,,}")
+        done
+
+        # 1 MiB is reserved at each end of the disk for alignment and the partition table.
+        free_mib=$((disk_mib - 2 - EFI_MIB - SWAP_MIB))
+        for size in "${EXTRA_MIB[@]}"; do
+            free_mib=$((free_mib - size))
+        done
+        if (( free_mib >= MIN_ROOT_MIB )); then
+            return
+        fi
+        log "These sizes leave ${free_mib}M for root, which needs at least ${MIN_ROOT_MIB}M." warning
+    done
+}
+
+microcode_package() {
+    local vendor
+    vendor="$(awk '/^vendor_id/ { print $3; exit }' /proc/cpuinfo)"
+    case "$vendor" in
+        GenuineIntel) echo intel-ucode ;;
+        AuthenticAMD) echo amd-ucode ;;
+        *) log "Unknown CPU vendor '$vendor'; no microcode package is installed." warning ;;
+    esac
+}
+
+select_packages() {
+    local database microcode name
+    local -a defaults=() requested=()
+    local -A required=() selected=()
+
+    defaults=("${REQUIRED_PACKAGES[@]}" "${OPTIONAL_PACKAGES[@]}")
+    microcode="$(microcode_package)"
+    if [[ -n "$microcode" ]]; then
+        defaults+=("$microcode")
     fi
-
-    echo
-    log "About to wipe and partition ${FULL_DISK}"
-    log "ALL DATA ON THIS DISK WILL BE DESTROYED" warning
-    if ! prompt_yes_no "Are you sure this is the correct disk?"; then
-        log "Aborted by user." error
-        exit 1
-    fi
-
-    log "Partitioning ${FULL_DISK}..."
-    parted -s "$FULL_DISK" mklabel gpt
-
-    efi_mib="$(to_mib "$PARTITION1_SIZE")"
-    swap_mib="$(to_mib "$PARTITION2_SIZE")"
-
-    parted -s "$FULL_DISK" mkpart primary fat32 1MiB "${efi_mib}MiB"
-    parted -s "$FULL_DISK" set 1 esp on
-    parted -s "$FULL_DISK" mkpart primary linux-swap "${efi_mib}MiB" "$((efi_mib + swap_mib))MiB"
-    parted -s "$FULL_DISK" set 2 swap on
-
-    part_num=3
-    part_start="$((efi_mib + swap_mib))"
-    for ((i = 0; i < ${#PARTITION_SIZES[@]}; i++)); do
-        local size_mib
-        size_mib="$(to_mib "${PARTITION_SIZES[i]}")"
-        part_end="$((part_start + size_mib))"
-        parted -s "$FULL_DISK" mkpart primary "${part_start}MiB" "${part_end}MiB"
-
-        case "${PARTITION_TYPES[i]}" in
-            1) parted -s "$FULL_DISK" set "$part_num" esp on ;;
-            2) parted -s "$FULL_DISK" set "$part_num" bios_grub on ;;
-            4) parted -s "$FULL_DISK" set "$part_num" boot on ;;
-            19|82|92|98) parted -s "$FULL_DISK" set "$part_num" swap on ;;
-        esac
-        part_start="$part_end"
-        part_num=$((part_num + 1))
+    for name in "${REQUIRED_PACKAGES[@]}"; do
+        required["$name"]=1
     done
 
-    parted -s "$FULL_DISK" mkpart primary "${part_start}MiB" 100%
-    PARTITION_COUNT="$part_num"
-    DISK3="${FULL_DISK}${DISK_SUFFIX}${PARTITION_COUNT}"
+    # An empty package database resolves the names as pacstrap will, without
+    # conflicts from the packages on the installation medium.
+    database="$(mktemp -d)"
+    # pacman downloads as the unprivileged alpm user, which cannot enter a private directory.
+    chmod 0755 "$database"
+    log "Downloading the package lists..."
+    if ! pacman -Sy --dbpath "$database" --logfile /dev/null >/dev/null; then
+        rm -rf -- "$database"
+        fail "Could not download the package lists. Check the network connection."
+    fi
 
-    mkfs.fat -F 32 "$DISK1"
-    mkswap "$DISK2"
-    mkfs.ext4 "$DISK3"
+    while true; do
+        selected=()
+        for name in "${defaults[@]}"; do
+            selected["$name"]=1
+        done
+        log "Packages: ${defaults[*]}"
+        ask "Add packages, or remove them with a leading -, such as: vim -nano (Enter for none)"
+        read -r -a requested <<< "$REPLY"
+        for name in "${requested[@]}"; do
+            if [[ "$name" == - ]]; then
+                log "Ignored a - with no package name after it." warning
+            elif [[ "$name" != -* ]]; then
+                selected["$name"]=1
+            elif [[ -v required["${name#-}"] ]]; then
+                log "${name#-} is needed by this installer and stays." warning
+            else
+                unset "selected[${name#-}]"
+            fi
+        done
+        mapfile -t PACKAGES < <(printf '%s\n' "${!selected[@]}" | sort)
+        if pacman -Sp --noconfirm --dbpath "$database" --logfile /dev/null --print-format %n \
+            -- "${PACKAGES[@]}" >/dev/null; then
+            break
+        fi
+        log "pacman cannot install that selection. Enter it again." warning
+    done
+    rm -rf -- "$database"
+}
+
+confirm_layout() {
+    local i
+    echo
+    lsblk -o NAME,SIZE,FSTYPE,LABEL,MODEL "$DISK"
+    echo
+    echo "New layout for $DISK:"
+    printf '  %-3s %-6s %s\n' 1 EFI "${EFI_MIB}M" 2 swap "${SWAP_MIB}M"
+    for i in "${!EXTRA_MIB[@]}"; do
+        printf '  %-3s %-6s %s\n' "$((i + 3))" "${EXTRA_TYPES[i]}" "${EXTRA_MIB[i]}M"
+    done
+    printf '  %-3s %-6s %s\n' "$((${#EXTRA_MIB[@]} + 3))" root "remaining space"
+    echo
+    log "ALL DATA ON $DISK WILL BE DESTROYED" warning
+    if ! prompt_yes_no "Erase $DISK and install Arch Linux"; then
+        log "Nothing was changed."
+        exit 0
+    fi
+}
+
+partition_path() {
+    if [[ "$DISK" == *[0-9] ]]; then
+        printf '%sp%s' "$DISK" "$1"
+    else
+        printf '%s%s' "$DISK" "$1"
+    fi
+}
+
+partition_disk() {
+    local end i number start
+    local -a commands=()
+
+    start=1
+    end=$((start + EFI_MIB))
+    commands=(mklabel gpt mkpart EFI fat32 "${start}MiB" "${end}MiB" set 1 esp on)
+    start="$end"
+    end=$((start + SWAP_MIB))
+    commands+=(mkpart swap linux-swap "${start}MiB" "${end}MiB" set 2 swap on)
+
+    number=3
+    for i in "${!EXTRA_MIB[@]}"; do
+        start="$end"
+        end=$((start + EXTRA_MIB[i]))
+        case "${EXTRA_TYPES[i]}" in
+            swap) commands+=(mkpart "extra$number" linux-swap "${start}MiB" "${end}MiB" set "$number" swap on) ;;
+            *) commands+=(mkpart "extra$number" ext4 "${start}MiB" "${end}MiB") ;;
+        esac
+        number=$((number + 1))
+    done
+    commands+=(mkpart root ext4 "${end}MiB" 100%)
+
+    wipefs --all --quiet "$DISK"
+    parted --script "$DISK" "${commands[@]}"
+    partprobe "$DISK"
+    udevadm settle
+    ROOT_PART="$(partition_path "$number")"
+}
+
+format_partitions() {
+    local i number part
+    # A file system left at the same offset by an earlier install makes mkfs.ext4 stop and ask.
+    for ((number = 1; number <= ${#EXTRA_MIB[@]} + 3; number++)); do
+        part="$(partition_path "$number")"
+        if [[ ! -b "$part" ]]; then
+            fail "Partition $part did not appear."
+        fi
+        wipefs --all --quiet "$part"
+    done
+
+    mkfs.fat -F 32 "$(partition_path 1)"
+    SWAP_PARTS=("$(partition_path 2)")
+    for i in "${!EXTRA_TYPES[@]}"; do
+        part="$(partition_path "$((i + 3))")"
+        case "${EXTRA_TYPES[i]}" in
+            ext4)
+                mkfs.ext4 -q "$part"
+                log "$part is formatted but not mounted. Add it to /etc/fstab to use it." warning
+                ;;
+            swap) SWAP_PARTS+=("$part") ;;
+            *) log "$part is left unformatted." ;;
+        esac
+    done
+    for part in "${SWAP_PARTS[@]}"; do
+        mkswap "$part"
+    done
+    mkfs.ext4 -q "$ROOT_PART"
 }
 
 mount_partitions() {
-    swapon "$DISK2"
-    mkdir -p /mnt
-    mount "$DISK3" /mnt
-    mkdir -p /mnt/boot/efi
-    mount "$DISK1" /mnt/boot/efi
+    mount "$ROOT_PART" /mnt
+    # Only root may read the EFI partition, which holds the boot loader's random seed.
+    mount --mkdir -o umask=0077 "$(partition_path 1)" "/mnt$EFI_DIR"
+    swapon "${SWAP_PARTS[@]}"
 }
 
-install_packages() {
-    # FIX: grub-customizer removed: it is AUR-only and causes pacstrap to fail
-    local base_packages=(
-        base
-        curl
-        efibootmgr
-        grub
-        linux
-        linux-firmware
-        linux-headers
-        nano
-        networkmanager
-        os-prober
-        reflector
-        sudo
-        wget
-    )
-    local -a requested_packages=()
-    local -A selected=()
-    local pkg
-
-    for pkg in "${base_packages[@]}"; do
-        selected["$pkg"]=1
-    done
-
-    echo
-    log "Current package set: ${base_packages[*]}"
-    read -r -p "Add/remove packages (prefix remove with -). Example: xorg -nano: " package_input
-    if [[ -n "${package_input}" ]]; then
-        read -r -a requested_packages <<<"${package_input}"
-        for pkg in "${requested_packages[@]}"; do
-            if [[ "$pkg" == -* ]]; then
-                pkg="${pkg#-}"
-                unset "selected[$pkg]"
-            else
-                selected["$pkg"]=1
-            fi
-        done
-    fi
-
-    local -a final_packages=()
-    for pkg in "${!selected[@]}"; do
-        final_packages+=("$pkg")
-    done
-    mapfile -t final_packages < <(printf '%s\n' "${final_packages[@]}" | sort -u)
-
-    pacstrap -K /mnt "${final_packages[@]}"
-}
-
-generate_fstab() {
-    genfstab -U /mnt > /mnt/etc/fstab
-}
-
-configure_chroot() {
-    log "Entering chroot to configure system."
+configure_system() {
     arch-chroot /mnt /usr/bin/env \
         USERNAME="$USERNAME" \
-        USER_PASSWORD="$USER_PASSWORD" \
-        ROOT_PASSWORD="$ROOT_PASSWORD" \
         TIMEZONE="$TIMEZONE" \
         COMPUTER_NAME="$COMPUTER_NAME" \
-        KEYMAP="$KEYMAP_CHOICE" \
+        KEYMAP="$KEYMAP" \
         /bin/bash -s <<'EOF'
 set -euo pipefail
 
-# Timezone
 ln -sf "/usr/share/zoneinfo/$TIMEZONE" /etc/localtime
 hwclock --systohc
 
-# Locale
 echo 'en_US.UTF-8 UTF-8' > /etc/locale.gen
 locale-gen
 echo 'LANG=en_US.UTF-8' > /etc/locale.conf
+echo "KEYMAP=$KEYMAP" > /etc/vconsole.conf
 
-# FIX: Create /etc/vconsole.conf, which prevents mkinitcpio consolefont warning
-echo "KEYMAP=${KEYMAP}" > /etc/vconsole.conf
-
-# Hostname and hosts
 echo "$COMPUTER_NAME" > /etc/hostname
 cat > /etc/hosts <<HOSTS
 127.0.0.1   localhost
@@ -336,141 +553,84 @@ cat > /etc/hosts <<HOSTS
 127.0.1.1   ${COMPUTER_NAME}.localdomain ${COMPUTER_NAME}
 HOSTS
 
-# FIX: Replace systemd-based initramfs hooks with busybox (udev) hooks.
-# The default Arch mkinitcpio.conf now ships with systemd/sd-vconsole hooks
-# which can cause the system to hang at "Loading initial ramdisk..."
-sed -i 's/^HOOKS=.*/HOOKS=(base udev autodetect microcode modconf kms keyboard keymap consolefont block filesystems fsck)/' /etc/mkinitcpio.conf
+useradd -m -G wheel -s /bin/bash "$USERNAME"
+echo '%wheel ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/10-wheel
+chmod 0440 /etc/sudoers.d/10-wheel
+visudo -cq
 
-# Build initramfs
+systemctl enable NetworkManager
+EOF
+    # Standard input keeps the passwords out of the process list.
+    printf '%s:%s\n' "$USERNAME" "$USER_PASSWORD" root "$ROOT_PASSWORD" | arch-chroot /mnt chpasswd
+}
+
+install_boot_loader() {
+    arch-chroot /mnt /bin/bash -s <<'EOF'
+set -euo pipefail
+
+# The systemd initramfs hooks that Arch ships by default can hang at
+# "Loading initial ramdisk", so the busybox and udev hooks are used instead.
+sed -i 's/^HOOKS=.*/HOOKS=(base udev autodetect microcode modconf kms keyboard keymap consolefont block filesystems fsck)/' /etc/mkinitcpio.conf
 mkinitcpio -P
 
-# Users
-useradd -m -G wheel -s /bin/bash "$USERNAME"
-printf '%s:%s\n' "$USERNAME" "$USER_PASSWORD" | chpasswd
-printf 'root:%s\n' "$ROOT_PASSWORD" | chpasswd
+# nomodeset lets the first boot work without a GPU driver. The post-reboot script removes it.
+sed -i \
+    -e 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="loglevel=3 nomodeset"/' \
+    -e 's/^#\?GRUB_DISABLE_OS_PROBER=.*/GRUB_DISABLE_OS_PROBER=false/' \
+    /etc/default/grub
 
-# Sudo
-install -d -m 750 /etc/sudoers.d
-cat > /etc/sudoers.d/10-wheel <<'EOT'
-%wheel ALL=(ALL:ALL) NOPASSWD: ALL
-EOT
-chmod 0440 /etc/sudoers.d/10-wheel
-
-# GRUB
-# FIX: Use --bootloader-id=Arch to avoid conflicts with other distros
-mkdir -p /boot/efi
 grub-install --target=x86_64-efi --bootloader-id=Arch --efi-directory=/boot/efi
-
-# FIX: Set nomodeset so system boots without GPU drivers installed.
-# The post-reboot script removes nomodeset after installing NVIDIA drivers.
-sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="loglevel=3 nomodeset"/' /etc/default/grub
-
+# Firmware that loses its boot entries still starts this fallback path.
+install -D /boot/efi/EFI/Arch/grubx64.efi /boot/efi/EFI/BOOT/BOOTX64.EFI
 grub-mkconfig -o /boot/grub/grub.cfg
-
-# Fallback EFI entry
-mkdir -p /boot/efi/EFI/BOOT
-[[ -f /boot/efi/EFI/Arch/grubx64.efi ]] && cp -f /boot/efi/EFI/Arch/grubx64.efi /boot/efi/EFI/BOOT/BOOTX64.EFI
-
-cat > /boot/efi/startup.nsh <<'EOF_NSH'
-bcf boot add 1 fs0:\EFI\Arch\grubx64.efi "Arch Linux Bootloader"
-exit
-EOF_NSH
-
-# Enable NetworkManager
-systemctl enable NetworkManager
 EOF
 }
 
-prompt_umount() {
-    if prompt_yes_no "Installation complete. Unmount partitions now"; then
+finish() {
+    if prompt_yes_no "Installation complete. Unmount the partitions now"; then
         umount -R /mnt
-        swapoff -a
+        swapoff "${SWAP_PARTS[@]}"
     fi
-}
-
-prompt_reboot() {
     if prompt_yes_no "Reboot now"; then
         reboot
     fi
 }
 
 main() {
-    require_root
-    require_command \
-        chpasswd \
-        loadkeys \
-        localectl \
-        mkfs.ext4 \
-        mkfs.fat \
-        mkswap \
-        mount \
-        numfmt \
-        parted \
-        pacstrap \
-        swapon \
-        systemctl \
-        timedatectl \
-        umount \
-        useradd \
-        genfstab \
-        arch-chroot
+    parse_options "$@"
+    check_environment
+    trap report_failure EXIT
 
-    [[ -z "${USERNAME}" ]] && prompt_variable USERNAME "Enter the non-root username"
-    while true; do
-        if [[ "$USERNAME" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
-            break
-        fi
-        log "Invalid username. Use only lowercase letters, digits, underscore and hyphen." error
-        prompt_variable USERNAME "Enter the non-root username"
-    done
-
-    [[ -z "${USER_PASSWORD}" ]] && prompt_variable USER_PASSWORD "Enter the non-root user password"
-    [[ -z "${ROOT_PASSWORD}" ]] && prompt_variable ROOT_PASSWORD "Enter the root password"
-    [[ -z "${COMPUTER_NAME}" ]] && prompt_variable COMPUTER_NAME "Enter the computer name"
-    [[ -z "${DISK}" ]] && prompt_variable DISK "Enter target disk (e.g., sda or nvme0n1)"
-
-    FULL_DISK="$(normalize_disk "$DISK")"
-    if [[ ! -b "$FULL_DISK" ]]; then
-        log "Disk $FULL_DISK does not exist or is not a block device." error
-        exit 1
-    fi
-
-    # Show disk info so user can verify it's the right one
-    echo
-    log "Selected disk:"
-    lsblk -o NAME,SIZE,MODEL "$FULL_DISK"
-    echo
-
-    DISK_SUFFIX=""
-    if [[ "$FULL_DISK" == /dev/nvme* || "$FULL_DISK" == /dev/mmcblk* ]]; then
-        DISK_SUFFIX="p"
-    fi
-
-    DISK1="${FULL_DISK}${DISK_SUFFIX}1"
-    DISK2="${FULL_DISK}${DISK_SUFFIX}2"
-    DISK3="${FULL_DISK}${DISK_SUFFIX}3"
-
-    read -r -p "Enter keyboard layout to load (press 'l' to list): " KEYMAP_CHOICE
-    if [[ "$KEYMAP_CHOICE" == "l" || "$KEYMAP_CHOICE" == "L" ]]; then
-        localectl list-keymaps | sed '/^#/d' || true
-        read -r -p "Enter keyboard layout (or leave empty for 'us'): " KEYMAP_CHOICE
-    fi
-    [[ -z "$KEYMAP_CHOICE" ]] && KEYMAP_CHOICE="us"
-    if ! loadkeys "$KEYMAP_CHOICE"; then
-        log "Could not load keyboard layout '$KEYMAP_CHOICE'." warning
-    fi
-
-    log "Synchronizing system clock..."
+    select_keymap
+    select_identity
+    select_disk
+    select_layout
+    log "Synchronizing the system clock..."
     timedatectl set-ntp true
+    select_packages
+    confirm_layout
 
-    log "Starting installation..."
-    setup_disk
+    STAGE="partitioning $DISK"
+    log "Partitioning $DISK..."
+    partition_disk
+    format_partitions
     mount_partitions
-    install_packages
-    generate_fstab
-    configure_chroot
-    prompt_umount
-    prompt_reboot
+
+    STAGE="installing packages"
+    log "Installing packages..."
+    pacstrap -K /mnt "${PACKAGES[@]}"
+    genfstab -U /mnt > /mnt/etc/fstab
+
+    STAGE="configuring the new system"
+    log "Configuring the new system..."
+    configure_system
+
+    STAGE="installing $BOOT_LOADER"
+    log "Installing $BOOT_LOADER..."
+    install_boot_loader
+
+    STAGE=""
+    finish
 }
 
 main "$@"

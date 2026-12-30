@@ -2,6 +2,17 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-30 Arch install scripts check everything before they erase the disk
+
+- `arch-linux-gnome-grub.sh` and `arch-linux-gnome-systemd-boot.sh` ask for every answer first and check it: sizes, partition count, names, timezone, keyboard layout, and package names against the live repositories. A size such as `2g` used to fail after the partition table was already gone. Both show the new layout and ask before writing; the systemd-boot script never asked.
+- They refuse a disk that is in use, a partition given as the disk, and a computer not booted in 64-bit UEFI mode. Old file system signatures are cleared, because `mkfs.ext4` stops to ask when it finds one.
+- Extra partitions are now formatted as ext4 or swap, or left alone, as chosen. They used to be created and never formatted.
+- Passwords are typed hidden and twice, and reach `chpasswd` on standard input instead of the process list. The first initramfs contains the CPU microcode. The new user has sudo without a password in both.
+- systemd-boot: the EFI partition is mounted at `/boot`. The kernel used to be copied to it once, so pacman's kernel updates never reached the copy that boots. `bootctl` runs through `arch-chroot -S`: in plain `arch-chroot` it skips the firmware boot entry, and `--variables=yes` there writes one with an empty partition ID that the firmware cannot load. Systems installed with the old script still have the old layout.
+- GRUB: `startup.nsh` is gone, because it added another boot entry each time it ran, and `os-prober` is switched on.
+- `arch-linux-post-reboot.sh` installs the NVIDIA driver only for a Turing or newer GPU, and uses the DKMS package when another kernel is installed. The modesetting option and pacman hook it wrote are already the defaults. It removes `nomodeset` for both boot loaders and offers only a reboot, because GNOME cannot start reliably before one.
+- The functions outside `install_boot_loader` are identical in both installers and must stay so. They are not in a shared file because each script is downloaded alone.
+
 ## 2026-12-29 `add-colors-to-nano.sh` follows the latest syntax release
 
 - It reads the newest `galenguyer/nano-syntax-highlighting` tag from GitHub's `releases/latest` redirect and updates the installed files when they are older, instead of pinning a tag and checksum by hand. The project publishes no checksums, so the download is no longer verified against one; `VERSION` records the checksum of what was installed.

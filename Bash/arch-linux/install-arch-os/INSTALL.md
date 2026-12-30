@@ -12,11 +12,11 @@ This script simplifies the Arch Linux installation with the following automated 
 
 2. **Filesystem Creation**: Applies appropriate filesystems to the partitions, such as FAT32 for EFI and ext4 for root.
 
-3. **Base System Installation**: Uses `pacstrap` to install essential packages, including the Linux kernel, Gnome desktop, system utilities, and network management tools.
+3. **Base System Installation**: Uses `pacstrap` to install the Linux kernel, firmware, CPU microcode, system utilities and network management tools. GNOME is installed by the Step 2 script.
 
-4. **System Configuration**: Sets up system preferences like timezone, localization, network configurations, and user accounts with sudo privileges.
+4. **System Configuration**: Sets up the timezone, locale, hostname, keyboard layout and user accounts. The non-root user can use sudo without a password.
 
-5. **Bootloader Setup**: Installs and configures GRUB for EFI, ensuring the system boots successfully post-installation.
+5. **Bootloader Setup**: Installs and configures GRUB or systemd-boot. Both need a computer booted in 64-bit UEFI mode.
 
 6. **Final Steps**: Activates necessary services such as NetworkManager and generates the fstab file to manage system mount points at startup.
 
@@ -29,13 +29,15 @@ The script supports various command line arguments to predefine settings, minimi
 - `-r ROOT_PASSWORD`: Sets the root password.
 - `-c COMPUTER_NAME`: Sets the computer name.
 - `-t TIMEZONE`: Sets the timezone (default: US/Eastern).
-- `-d DISK`: Specifies the target disk (e.g., sdX or nvmeXn1.. `/dev/` with be prepended to what you choose).
+- `-d DISK`: Specifies the disk to erase (sdX or nvmeXn1; `/dev/` is added for you). Give the whole disk, not a partition.
 - `-h`: Displays a help message outlining these options.
+
+The script asks for anything you leave out. Let it ask for the passwords: given as options, they stay in the shell history and show in the process list. Every answer is checked first, and nothing is written to the disk until you confirm the layout.
 
 #### **Benefits of Using This Script**:
 
 1. **Efficiency**: Drastically reduces installation time and effort.
-2. **Consistency**: Ensures a uniform and error-free installation process.
+2. **Consistency**: Ensures the same installation every time.
 3. **Customizability**: Provides flexibility through user inputs and command line arguments.
 4. **Educational Value**: Assists new users in understanding the Linux setup process.
 5. **Repeatability**: Ideal for deploying multiple Arch Linux setups with Gnome.
@@ -50,7 +52,7 @@ The script supports various command line arguments to predefine settings, minimi
 2. **Install cURL:** `pacman -Sy --noconfirm curl`
 3. **Download the Step 1 script:** `curl -LSso arch-grub.sh https://arch-grub.optimizethis.net`
 4. **Make executable:** `chmod +x arch-grub.sh`
-5. **Execute script:** `./arch-grub.sh -u yourUsername -p yourPassword -r yourRootPassword -c yourComputerName -t yourTimezone -d yourDisk`
+5. **Execute script:** `./arch-grub.sh -u yourUsername -c yourComputerName -t yourTimezone -d yourDisk`
 6. **Answer each prompt**
 
 ### Step 2 - Post Installer
@@ -61,7 +63,7 @@ The script supports various command line arguments to predefine settings, minimi
 3. **Make executable:** `chmod +x arch-post.sh`
 4. **Execute script:** `./arch-post.sh`
 5. **Answer each prompt**
-6. **Load straight into the Gnome GUI OR reboot first (recommended)**
+6. **Reboot to start GNOME**
 ________________________________________________________________________
 
 ### To install Arch Linux using systemd-boot as the bootloader
@@ -72,7 +74,7 @@ ________________________________________________________________________
 2. **Install cURL:** `pacman -Sy --noconfirm curl`
 3. **Download the Step 1 script:** `curl -LSso arch-systemd-boot.sh https://arch-systemd-boot.optimizethis.net`
 4. **Make executable:** `chmod +x arch-systemd-boot.sh`
-5. **Execute script:** `./arch-systemd-boot.sh -u yourUsername -p yourPassword -r yourRootPassword -c yourComputerName -t yourTimezone -d yourDisk`
+5. **Execute script:** `./arch-systemd-boot.sh -u yourUsername -c yourComputerName -t yourTimezone -d yourDisk`
 6. **Answer each prompt**
 
 ### Step 2 - Post Installer
@@ -83,7 +85,7 @@ ________________________________________________________________________
 3. **Make executable:** `chmod +x arch-post.sh`
 4. **Execute script:** `./arch-post.sh`
 5. **Answer each prompt**
-6. **Load straight into the Gnome GUI OR reboot first (recommended)**
+6. **Reboot to start GNOME**
 #### **Conclusion**:
 
 This script is meticulously crafted to make Arch Linux installation with Gnome seamless and user-friendly, catering to both newcomers and seasoned Linux enthusiasts. By including command line arguments, it allows for quick setups in automated setups such as scripting deployments for multiple machines.
@@ -92,6 +94,7 @@ The custom download links forward to the GitHub hosted RAW files for each script
 
 ```bash
 curl -fsSL https://arch-grub.optimizethis.net > grub-install.sh
+curl -fsSL https://arch-systemd-boot.optimizethis.net > systemd-boot-install.sh
 curl -fsSL https://arch-post.optimizethis.net > post-install.sh
 ```
 

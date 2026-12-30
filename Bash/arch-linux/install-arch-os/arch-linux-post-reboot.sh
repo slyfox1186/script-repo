@@ -1,6 +1,28 @@
 #!/usr/bin/env bash
 
 set -euo pipefail
+shopt -s inherit_errexit
+
+PCI_DEVICES="/sys/bus/pci/devices"
+KERNEL_MODULES="/usr/lib/modules"
+# PCI device IDs of Turing, the oldest generation that nvidia-open supports, start here.
+OLDEST_OPEN_GPU=0x1e00
+
+PACKAGES=(
+    base-devel
+    gdm
+    git
+    gnome
+    gnome-tweaks
+    less
+    pipewire
+    pipewire-alsa
+    pipewire-pulse
+    reflector
+    trash-cli
+    wireplumber
+)
+NVIDIA_PACKAGES=()
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -8,10 +30,10 @@ YELLOW='\033[1;33m'
 NC='\033[0m'
 
 log() {
-    local level="${2:-info}"
-    local color="$GREEN"
-    local label="[LOG]"
-    case "$level" in
+    local color label
+    color="$GREEN"
+    label="[LOG]"
+    case "${2:-info}" in
         error)
             color="$RED"
             label="[ERROR]"
@@ -21,219 +43,163 @@ log() {
             label="[WARN]"
             ;;
     esac
-    echo -e "${color}${label}${NC} $1"
+    printf '%b%s%b %s\n' "$color" "$label" "$NC" "$1" >&2
 }
 
-require_root() {
-    if [[ $EUID -ne 0 ]]; then
-        log "This script must be run as root or with sudo." error
-        exit 1
+fail() {
+    log "$1" error
+    exit 1
+}
+
+show_help() {
+    local bold reset
+    bold=""
+    reset=""
+    if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+        bold=$'\033[1m'
+        reset=$'\033[0m'
+    fi
+    cat <<EOF
+${bold}Arch Linux post-reboot setup${reset}
+
+Updates the system, then installs GNOME and, when the GPU supports it, the
+NVIDIA driver. Run it as root after the first boot into the installed system.
+
+${bold}USAGE${reset}
+  ${0##*/} [-h]
+
+${bold}OPTIONS${reset}
+  -h    Show this help
+EOF
+}
+
+# The answer is left in REPLY.
+ask() {
+    if ! read -r -p "$1: "; then
+        fail "Input ended before every question was answered."
     fi
 }
 
 prompt_yes_no() {
-    local answer prompt
-    prompt=$1
-
     while true; do
-        read -r -p "$prompt (y/n): " answer
-        case "${answer,,}" in
+        ask "$1 (y/n)"
+        case "${REPLY,,}" in
             y|yes) return 0 ;;
             n|no) return 1 ;;
-            *) echo "Please answer y or n." ;;
+            *) log "Please answer y or n." warning ;;
         esac
     done
 }
 
-has_package() {
-    local pkg
-    pkg=$1
-    pacman -Qq "$pkg" >/dev/null 2>&1
+select_nvidia_packages() {
+    local class device file id kernel supported vendor
+    local -a headers=() ids=()
+
+    supported=0
+    for device in "$PCI_DEVICES"/*; do
+        vendor="$(<"$device/vendor")"
+        class="$(<"$device/class")"
+        if [[ "$vendor" == 0x10de && "$class" == 0x03* ]]; then
+            id="$(<"$device/device")"
+            ids+=("$id")
+            if (( id >= OLDEST_OPEN_GPU )); then
+                supported=1
+            fi
+        fi
+    done
+
+    if (( ${#ids[@]} == 0 )); then
+        log "No NVIDIA GPU found; skipping its driver."
+        return
+    fi
+    if (( supported == 0 )); then
+        log "This NVIDIA GPU (${ids[*]}) is older than Turing, which nvidia-open does not support." warning
+        log "The open nouveau driver will be used. For NVIDIA's own driver, find the AUR package" warning
+        log "for your card at https://wiki.archlinux.org/title/NVIDIA" warning
+        return
+    fi
+
+    NVIDIA_PACKAGES=(nvidia-open)
+    for file in "$KERNEL_MODULES"/*/pkgbase; do
+        kernel="$(<"$file")"
+        headers+=("$kernel-headers")
+        if [[ "$kernel" != linux ]]; then
+            NVIDIA_PACKAGES=(nvidia-open-dkms)
+        fi
+    done
+    if [[ "${NVIDIA_PACKAGES[0]}" == nvidia-open-dkms ]]; then
+        NVIDIA_PACKAGES+=("${headers[@]}")
+    fi
+    NVIDIA_PACKAGES+=(nvidia-settings nvidia-utils)
+    log "NVIDIA GPU found (${ids[*]}); adding ${NVIDIA_PACKAGES[*]}."
 }
 
-build_package_list() {
-    local -a add_packages=() remove_packages=() base_packages=("$@")
-    local raw_add raw_remove
-
-    echo "The default packages set to be installed:"
-    printf '  - %s\n' "${base_packages[@]}"
-    echo
-
-    read -r -p "Enter additional packages to install (space-separated) or press Enter to continue: " raw_add
-    read -r -p "Enter packages to remove from the list (space-separated) or press Enter to continue: " raw_remove
-    echo
-
-    if [[ -n "$raw_add" ]]; then
-        read -r -a add_packages <<< "$raw_add"
-    fi
-    if [[ -n "$raw_remove" ]]; then
-        read -r -a remove_packages <<< "$raw_remove"
-    fi
-
+select_packages() {
+    local name
+    local -a requested=()
     local -A selected=()
-    local pkg
-    for pkg in "${base_packages[@]}"; do
-        selected["$pkg"]=1
-    done
-    for pkg in "${add_packages[@]}"; do
-        selected["$pkg"]=1
-    done
-    for pkg in "${remove_packages[@]}"; do
-        unset "selected[$pkg]"
-    done
 
-    BASE_FINAL_PACKAGES=()
-    for pkg in "${!selected[@]}"; do
-        BASE_FINAL_PACKAGES+=("$pkg")
+    PACKAGES+=("${NVIDIA_PACKAGES[@]}")
+    log "Packages: ${PACKAGES[*]}"
+    for name in "${PACKAGES[@]}"; do
+        selected["$name"]=1
     done
-    mapfile -t BASE_FINAL_PACKAGES < <(printf '%s\n' "${BASE_FINAL_PACKAGES[@]}" | sort -u)
+    ask "Add packages, or remove them with a leading -, such as: firefox -trash-cli (Enter for none)"
+    read -r -a requested <<< "$REPLY"
+    for name in "${requested[@]}"; do
+        case "$name" in
+            -) log "Ignored a - with no package name after it." warning ;;
+            -gdm) log "gdm is needed to start GNOME and stays." warning ;;
+            -*) unset "selected[${name#-}]" ;;
+            *) selected["$name"]=1 ;;
+        esac
+    done
+    mapfile -t PACKAGES < <(printf '%s\n' "${!selected[@]}" | sort)
 }
 
-detect_nvidia_package() {
-    # FIX: The proprietary 'nvidia' package no longer exists in official repos.
-    # Arch now provides nvidia-open as the standard driver for Turing+ GPUs (GTX 16xx, RTX 20xx+).
-    # Fall back to nvidia-open-dkms if using a non-standard kernel.
-    if pacman -Si nvidia-open &>/dev/null; then
-        echo "nvidia-open"
-    elif pacman -Si nvidia-open-dkms &>/dev/null; then
-        echo "nvidia-open-dkms"
-    else
-        log "Could not find nvidia-open or nvidia-open-dkms in repos." warning
-        log "You may need to install GPU drivers manually." warning
-        echo
-    fi
-}
-
-enable_nvidia_tweaks() {
-    local nvidia_pkg="$1"
-
-    # Enable DRM kernel modesetting for NVIDIA
-    echo "options nvidia_drm modeset=1" > /etc/modprobe.d/nvidia-drm.conf
-
-    # Pacman hook to rebuild initramfs when NVIDIA driver or kernel is updated
-    mkdir -p /etc/pacman.d/hooks
-    cat > /etc/pacman.d/hooks/nvidia.hook <<EOF
-[Trigger]
-Operation=Install
-Operation=Upgrade
-Operation=Remove
-Type=Package
-Target=$nvidia_pkg
-Target=linux
-
-[Action]
-Description=Rebuilding initramfs after NVIDIA driver update...
-Depends=mkinitcpio
-When=PostTransaction
-NeedsTargets
-Exec=/usr/bin/mkinitcpio -P
-EOF
-
-    log "NVIDIA tweaks applied (DRM modesetting + pacman hook)."
-}
-
+# The installers boot with nomodeset, which keeps every GPU driver from setting the display mode.
 remove_nomodeset() {
-    local grub_default
-    grub_default=/etc/default/grub
-    if grep -q 'nomodeset' "$grub_default"; then
-        sed -i 's/ nomodeset//g' "$grub_default"
+    local entry
+    if [[ -f /etc/default/grub ]] && grep -q nomodeset /etc/default/grub; then
+        sed -i -E '/^GRUB_CMDLINE_LINUX/s/ ?\bnomodeset\b//g' /etc/default/grub
         grub-mkconfig -o /boot/grub/grub.cfg
-        log "Removed nomodeset from GRUB config."
-    else
-        log "nomodeset was not present in GRUB config (already clean)."
+        log "Removed nomodeset from the GRUB configuration."
     fi
+    for entry in /boot/loader/entries/*.conf; do
+        if [[ -f "$entry" ]] && grep -q nomodeset "$entry"; then
+            sed -i -E '/^options/s/ ?\bnomodeset\b//g' "$entry"
+            log "Removed nomodeset from $entry."
+        fi
+    done
 }
 
 main() {
-    require_root
-
-    # Detect CPU microcode
-    log "Detecting CPU microcode package..."
-    local cpu_vendor microcode_package
-    cpu_vendor=$(grep -m 1 'vendor_id' /proc/cpuinfo | awk '{print $3}')
-    case "$cpu_vendor" in
-        GenuineIntel)
-            microcode_package="intel-ucode"
-            log "Intel CPU detected, adding intel-ucode."
+    case "${1:-}" in
+        "") ;;
+        -h)
+            show_help
+            exit 0
             ;;
-        AuthenticAMD)
-            microcode_package="amd-ucode"
-            log "AMD CPU detected, adding amd-ucode."
-            ;;
-        *)
-            log "Unknown CPU vendor, skipping microcode package." warning
-            ;;
+        *) fail "Unexpected argument: $1" ;;
     esac
+    if (( EUID != 0 )); then
+        fail "Run this script as root (or with sudo)."
+    fi
 
-    # Detect NVIDIA driver package name
-    local nvidia_pkg
-    nvidia_pkg="$(detect_nvidia_package)"
-    [[ -n "$nvidia_pkg" ]] && log "NVIDIA driver package: $nvidia_pkg"
-
-    # FIX: nvidia replaced with detected nvidia_pkg (nvidia-open),
-    # pulseaudio replaced with pipewire (GNOME default on modern Arch)
-    local -a packages=(
-        base-devel
-        gdm
-        git
-        gnome
-        gnome-tweaks
-        less
-        nvidia-open
-        nvidia-utils
-        nvidia-settings
-        os-prober
-        pipewire
-        pipewire-alsa
-        pipewire-pulse
-        wireplumber
-        reflector
-        trash-cli
-        xorg-server
-    )
-
-    # Add detected packages
-    [[ -n "$nvidia_pkg" ]] && packages+=("$nvidia_pkg")
-    [[ -n "$microcode_package" ]] && packages+=("$microcode_package")
-
-    build_package_list "${packages[@]}"
+    select_nvidia_packages
+    select_packages
 
     log "Installing packages..."
-    pacman -Syu --needed --noconfirm "${BASE_FINAL_PACKAGES[@]}"
+    pacman -Syu --needed --noconfirm "${PACKAGES[@]}"
 
-    # NVIDIA tweaks
-    if [[ -n "$nvidia_pkg" ]] && has_package "$nvidia_pkg"; then
-        log "NVIDIA driver installed successfully."
-        if prompt_yes_no "Apply NVIDIA tweaks (DRM modesetting + pacman hook)?"; then
-            enable_nvidia_tweaks "$nvidia_pkg"
-        fi
-    else
-        log "No NVIDIA driver was installed. You may need to install GPU drivers manually." warning
-    fi
-
-    # Remove nomodeset from GRUB since NVIDIA drivers are now installed
-    log "Updating GRUB to remove nomodeset..."
     remove_nomodeset
-
-    # Rebuild initramfs with NVIDIA modules
-    log "Rebuilding initramfs..."
-    mkinitcpio -P
-
-    # Enable GDM
-    log "Enabling the GDM display manager..."
     systemctl enable gdm.service
 
-    echo
-    log "Post-install complete!"
-    log "On next boot, plug your HDMI into the NVIDIA card."
-    echo
-
-    if prompt_yes_no "Start the GNOME desktop now?"; then
-        systemctl start gdm.service
-        exit 0
+    log "Setup complete. GNOME starts after a reboot."
+    if (( ${#NVIDIA_PACKAGES[@]} > 0 )); then
+        log "Plug the monitor into the NVIDIA card before the reboot."
     fi
-
-    if prompt_yes_no "Reboot now?"; then
+    if prompt_yes_no "Reboot now"; then
         reboot
     fi
 }
