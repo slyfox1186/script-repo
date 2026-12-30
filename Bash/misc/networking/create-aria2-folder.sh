@@ -2,25 +2,19 @@
 set -euo pipefail
 umask 077
 
-chrome_user_agent() {
-    local source_path lookup_path script_text
-    source_path=$(realpath -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null) || source_path=""
-    lookup_path="${source_path%/Bash/*}/Bash/misc/user-agent-lookup.sh"
-    if [[ $source_path == */Bash/* && -f $lookup_path ]]; then
-        bash "$lookup_path"
-    else
-        script_text=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh') || return 1
-        [[ $script_text == '#!/usr/bin/env bash'* ]] || { echo 'Invalid User-Agent helper.' >&2; return 1; }
-        bash -c "$script_text" user-agent-lookup.sh
-    fi
-}
+UA=$(curl -qfsS -m 2 'https://raw.githubusercontent.com/slyfox1186/script-repo/refs/heads/main/Bash/misc/user-agent-lookup.sh' | bash)
 
 if [[ "$EUID" -eq 0 ]]; then
     echo "Error: Do not run this script as root or with sudo."
     exit 1
 fi
 
-user_agent=$(chrome_user_agent) || exit 1
+if [[ -n "$UA" ]]; then
+    user_agent="$UA"
+else
+    echo "The script failed to acquire the required brower user-agent."
+fi
+
 DIR="${HOME:?}/.aria2"
 file="$DIR/aria2.conf"
 
