@@ -115,9 +115,19 @@ install() {
 # Full system upgrade. The script repairs the usual reasons pacman stops
 # (dropped packages in a conflict, stale lock, keyring, bad downloads, mirrors,
 # stray files, full cache) and explains anything it cannot fix safely.
+# Every run ends with the installed kernels, even when the upgrade fails.
 update() {
+    local status
+    status=0
+
     clear
-    sudo /usr/local/sbin/pacman-auto-upgrade.sh "$@"
+    sudo /usr/local/sbin/pacman-auto-upgrade.sh "$@" || status=$?
+
+    printf '\nInstalled Linux kernels:\n'
+    # Only a kernel package owns a vmlinuz, so headers and firmware stay out.
+    LC_ALL=C pacman -Qo /usr/lib/modules/*/vmlinuz 2>/dev/null |
+        awk '{ printf "  %-12s %s\n", $(NF-1), $NF }'
+    return "$status"
 }
 
 # Guides the user in safely resolving a locked pacman process.
