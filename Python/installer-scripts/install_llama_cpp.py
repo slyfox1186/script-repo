@@ -2953,6 +2953,9 @@ def release_is_installed(
         if read_json(os.path.join(build_dir, CMAKE_ARGS_RECORD)) != []:
             return False
         cache = os.path.join(build_dir, "CMakeCache.txt")
+        # Binaries built before the installer enabled LTO need one rebuild.
+        if read_first_match(cache, r"^CMAKE_INTERPROCEDURAL_OPTIMIZATION:[^=]+=(.*)$") != "ON":
+            return False
         paths = {}
         for key in ("C_COMPILER", "CXX_COMPILER", "CUDA_COMPILER", "CUDA_HOST_COMPILER", "MAKE_PROGRAM", "COMMAND"):
             path = read_first_match(cache, rf"^CMAKE_{key}:[^=]+=(.*)$")
@@ -3365,14 +3368,17 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
     # ui-assets.cmake embeds first. LLAMA_USE_PREBUILT_UI defaults ON, so both
     # must be passed.
     #
+    # CMAKE_INTERPROCEDURAL_OPTIMIZATION is link-time optimization (LTO) for the
+    # work left on the CPU: layers that do not fit in VRAM, sampling, tokenizing.
+    # It lengthens the link and does not reach CUDA kernels, which would need
+    # CUDA_SEPARABLE_COMPILATION. GGML_LTO covers only ggml's own files and links
+    # the binaries without -flto, which fails with clang and GNU ld. Clang builds
+    # leave LTO off because it depends on a linker plugin a clang may lack.
+    #
     # Explicitly enable the recommended acceleration/caching options below;
     # --cmake-arg KEY=OFF can opt out. Keep other tuning at upstream defaults:
     #   GGML_CUDA_FA_QUANTS ...... the upstream default K/V pairs. "all"
     #       compiles every combination and takes far longer.
-    #   GGML_LTO ................. OFF. It adds substantial link time and
-    #       nearly all compute runs in CUDA kernels, which it does not reach:
-    #       CMake applies CUDA IPO only with CUDA_SEPARABLE_COMPILATION, which
-    #       ggml-cuda does not set.
     #   GGML_CUDA_COMPRESSION_MODE "size".
     #
     # LLAMA_ALL_WARNINGS=OFF drops upstream's developer lint set (-Wall -Wextra
@@ -3429,6 +3435,7 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
         # Single GPU here, so the NVIDIA collectives library is dead weight.
         "-DGGML_CUDA_NCCL=OFF",
         "-DGGML_NATIVE=ON",
+        f"-DCMAKE_INTERPROCEDURAL_OPTIMIZATION={'OFF' if args.clang else 'ON'}",
         "-DGGML_CUDA_FA=ON",
         "-DGGML_CUDA_GRAPHS=ON",
         "-DGGML_OPENMP=ON",

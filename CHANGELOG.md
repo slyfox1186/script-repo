@@ -2,6 +2,11 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-29 `install_llama_cpp.py` builds with link-time optimization
+
+- GCC builds pass `CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON`, which covers all 320 C and C++ files. `GGML_LTO` was rejected: it covers only 28 of them and links the binaries without `-flto`, which fails with clang 21 and GNU ld. Clang builds leave it off because clang 23 on JSERVERPC cannot link with it. GPU kernels are unaffected, and the speed gain has not been measured.
+- The "already up to date" check requires the setting, so an existing installation is rebuilt once. `--cmake-arg CMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF` turns it off.
+
 ## 2026-12-28 Codex text streams
 
 - `Python/codex-stream.py` 1.0.0 asks Codex through `codex app-server`, which sends text while the model writes it. `codex exec` prints only finished blocks. `--isolated` hides `config.toml` and the saved command rules, because either can grant full access.
