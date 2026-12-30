@@ -30,6 +30,13 @@ A menu that runs several of the installers below: 7-Zip, CMake/Ninja/Meson/Go, I
 bash <(curl -fsSL https://build-menu.optimizethis.net)
 ```
 
+### Install [Arch Linux](https://archlinux.org/) with GNOME
+Installs Arch Linux, the GNOME desktop and the graphics driver from the Arch USB stick. The first restart opens the GNOME login screen.
+- **Before you start:** it erases one whole disk, which you choose and confirm. It needs a 64-bit UEFI computer and an internet connection. The [guide](Bash/arch-linux/install-arch-os/INSTALL.md) covers Wi-Fi and what to do if something goes wrong.
+```bash
+curl -fsSLo arch.sh https://arch.optimizethis.net && bash arch.sh
+```
+
 ### Install [GCC](https://ftp.gnu.org/gnu/gcc/?C=M;O=D) Latest Version
 Builds the newest stable GCC from its signed GNU release, tuned for the PC it runs on. Needs Python 3.9 or newer and asks for `sudo` when a step requires it.
 - **Supported OS:** Debian, Ubuntu, Fedora, RHEL and its rebuilds, openSUSE, Arch Linux and their derivatives.
