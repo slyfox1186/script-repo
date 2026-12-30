@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+set -euo pipefail
+
 # GitHub repository URL for Docker Compose releases.
 REPO_URL=https://github.com/docker/compose/releases
 readonly REPO_URL
@@ -17,7 +19,10 @@ error() {
 }
 
 usage() {
-    printf 'Usage: %s [-f|--force]\n' "${0##*/}"
+    printf 'Usage: %s [-f|--force] [-h|--help]\n' "${0##*/}"
+    printf 'Install the latest Docker Compose release.\n'
+    printf '  -f, --force  Reinstall even if the latest version is already installed.\n'
+    printf '  -h, --help   Show this help and exit.\n'
 }
 
 # Bound every GitHub request so a dead connection cannot stall installation
@@ -44,7 +49,7 @@ get_compose_filename() {
                 x86_64) arch_type=x86_64 ;;
                 armv6l|armv6) arch_type=armv6 ;;
                 armv7l|armv7) arch_type=armv7 ;;
-                aarch64) arch_type=aarch64 ;;
+                aarch64|arm64) arch_type=aarch64 ;;
                 *)
                    error "Unsupported Linux architecture: $arch_type"
                    return 1
@@ -283,6 +288,10 @@ main() {
             -f|--force)
                 force=true
                 ;;
+            -h|--help)
+                usage
+                return 0
+                ;;
             *)
                 error "Unknown option: $1"
                 usage >&2
@@ -299,13 +308,20 @@ main() {
 
     # Install only curl, then continue with the Compose installation.
     if ! command -v curl >/dev/null 2>&1; then
-        if ! command -v apt-get >/dev/null 2>&1; then
+        if command -v pacman >/dev/null 2>&1; then
+            log "curl was not found; installing it with pacman."
+            if ! pacman -Sy --noconfirm curl; then
+                error "Failed to install curl. Please install it manually."
+                return 1
+            fi
+        elif command -v apt-get >/dev/null 2>&1; then
+            log "curl was not found; installing it with apt-get."
+            if ! { apt-get update && apt-get install -y curl; }; then
+                error "Failed to install curl. Please install it manually."
+                return 1
+            fi
+        else
             error "curl is required. Install it with your package manager and run this script again."
-            return 1
-        fi
-        log "curl was not found; installing it with apt-get."
-        if ! { apt-get update && apt-get install -y curl; }; then
-            error "Failed to install curl. Please install it manually."
             return 1
         fi
         if ! command -v curl >/dev/null 2>&1; then
