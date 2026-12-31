@@ -113,7 +113,7 @@ esac
 
 # The list holds whole strings, oldest first, so tac puts the newest match on top.
 # It also has an Ubuntu Firefox string, which is skipped so --linux gives the generic one.
-agent=$(curl -fsS -m 2 "$list_url" | grep -oP 'Mozilla/[^"]+' | grep -v Ubuntu | grep -P "$pattern" | tac | head -n 1)
+agent=$(curl -fsS -m 2 "$list_url" | grep -oP 'Mozilla/[^"]+' | grep -v Ubuntu | grep -P "$pattern" | tac | head -n1)
 
 # The list only has Edge for Windows. Edge's string is the same on every
 # platform apart from the OS part, so that part is swapped in.
