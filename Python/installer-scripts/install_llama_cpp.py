@@ -15,6 +15,7 @@ a compatibility warning. --no-web-ui omits the UI. The build fails if the
 requested embedding state is not achieved. --offline skips network operations
 by the installer and disables CMake FetchContent downloads, using the checkout,
 release assets and build number kept by default from an earlier online run.
+Use --source-dir DIR to build an existing checkout in place without downloads, the web UI or llama-swap.
 Use --no-keep-source to discard installer-owned working folders after success.
 It is not a network sandbox for arbitrary upstream build code.
 
@@ -51,13 +52,14 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Collection, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from types import TracebackType
 from typing import Any, ClassVar, TypedDict
 
 REPO_URL = "https://github.com/ggml-org/llama.cpp"
 REPO_DIR = "llama.cpp"
+active_repo = REPO_DIR
 LLAMA_SWAP_DIR = "llama-swap"
 INSTALL_DIR = "/usr/local/bin"  # default for --install-dir
 CUDA_HOME = "/usr/local/cuda"
@@ -180,6 +182,7 @@ HARDENING_LINK_FLAGS = ("-Wl,-z,relro", "-Wl,-z,now")
 # this message(WARNING). It runs as a `cmake -P` build step whose command line is
 # fixed upstream, so it is filtered out of ninja's output instead.
 UI_NO_ASSETS_WARNING = "UI: no assets available"
+CMAKE_COLOR = re.compile(r"\x1b\[[0-9;]*m")
 NINJA_STATUS_RE = re.compile(r"\[\d+/\d+\] ")
 
 # Directories checked, in order, for build tools before falling back to a PATH
@@ -542,7 +545,7 @@ def free_disk_gib(path: str) -> float | None:
         return None
 
 
-def host_inventory(*, free_gib: float | None) -> dict[str, str]:
+def host_inventory(*, free_gib: float | None, directory: str) -> dict[str, str]:
     """Collect host facts worth having in a build log."""
     facts: dict[str, str] = {}
     facts["os"] = read_first_match("/etc/os-release", r'^PRETTY_NAME="?([^"\n]+)') or "unknown"
@@ -555,7 +558,7 @@ def host_inventory(*, free_gib: float | None) -> dict[str, str]:
         facts["memory"] = f"{int(mem_kib) / (1024 * 1024):.1f} GiB"
 
     if free_gib is not None:
-        facts["free disk"] = f"{free_gib:.1f} GiB at {os.getcwd()}"
+        facts["free disk"] = f"{free_gib:.1f} GiB at {directory}"
 
     facts["python"] = sys.version.split()[0]
     return facts
@@ -1040,6 +1043,10 @@ def reset_stale_cmake_cache(
             cached[match.group(1)] = match.group(2)
     changed = [name for name, value in compilers.items() if cached.get(name) != value]
     compiler_changed = bool(changed)
+    for key, expected in (("CMAKE_CACHEFILE_DIR", build_dir), ("CMAKE_HOME_DIRECTORY", os.path.dirname(build_dir))):
+        if any(line.startswith(f"{key}:INTERNAL=") and os.path.realpath(line.partition("=")[2]) != os.path.realpath(expected)
+               for line in lines):
+            changed.append(key)
     if list(extra_args) != recorded_cmake_args(build_dir):
         changed.append("--cmake-arg values")
     try:
@@ -1646,7 +1653,9 @@ def needs_sudo(directory: str) -> bool:
     return not os.access(nearest_existing(directory), os.W_OK | os.X_OK)
 
 
-def check_install_dir(install_dir: str, *, private_lib_dir: str | None = None) -> None:
+def check_install_dir(
+    install_dir: str, *, work_dirs: Sequence[str], names: Collection[str], private_lib_dir: str | None = None,
+) -> None:
     """Reject an install folder this run could not use, before anything is built."""
     existing = nearest_existing(install_dir)
     if not os.path.isdir(existing):
@@ -1660,13 +1669,13 @@ def check_install_dir(install_dir: str, *, private_lib_dir: str | None = None) -
         if not os.path.isdir(ancestor):
             raise RuntimeError(f"Installation path {directory} is blocked by non-directory {ancestor}")
         resolved = os.path.realpath(directory)
-        for work_dir in (REPO_DIR, LLAMA_SWAP_DIR):
+        for work_dir in work_dirs:
             work = os.path.realpath(work_dir)
             if os.path.commonpath([resolved, work]) == work:
                 raise RuntimeError(f"install path {directory} is inside the {work} working folder")
-    for name in (*BUILD_TARGETS.values(), LLAMA_SWAP_BINARY):
+    for name in names:
         target = os.path.join(install_dir, name)
-        if any(os.path.abspath(target) == os.path.abspath(work) for work in (REPO_DIR, LLAMA_SWAP_DIR)):
+        if any(os.path.abspath(target) == os.path.abspath(work) for work in work_dirs):
             raise RuntimeError(f"Installation target {target} collides with an installer working directory")
         if os.path.isdir(target) and not os.path.islink(target):
             raise RuntimeError(f"installation target {target} is a directory")
@@ -2313,6 +2322,7 @@ def run_ninja(cmd: Sequence[str], *, env: dict[str, str], hide_ui_warning: bool)
     # Lines of a "CMake Warning at .../ui-assets.cmake" block, held until its
     # closing blank line shows which warning it is.
     block: list[str] | None = None
+    skip_reset = False
     with subprocess.Popen(
         cmd,
         env=child_env,
@@ -2325,15 +2335,22 @@ def run_ninja(cmd: Sequence[str], *, env: dict[str, str], hide_ui_warning: bool)
         try:
             for raw in process.stdout:
                 line = raw.rstrip("\n")
-                if block is None and line.startswith("CMake Warning at ") and "ui-assets.cmake" in line:
-                    block = [line]
-                elif block is not None:
+                # CMake can color the whole warning and put its reset after the blank line.
+                if skip_reset:
+                    skip_reset = False
+                    if line == "\x1b[0m":
+                        continue
+                if block is not None:
                     block.append(line)
-                    if not line.strip():
-                        if not (hide_ui_warning and any(UI_NO_ASSETS_WARNING in item for item in block)):
+                    if not CMAKE_COLOR.sub("", line).strip():
+                        if any(UI_NO_ASSETS_WARNING in item for item in block):
+                            skip_reset = line == "" and block[0].startswith("\x1b[")
+                        else:
                             for item in block:
                                 emit(item)
                         block = None
+                elif hide_ui_warning and "ui-assets.cmake:" in line and CMAKE_COLOR.sub("", line).startswith("CMake Warning at "):
+                    block = [line]
                 else:
                     emit(line)
             for item in block or []:
@@ -2645,6 +2662,7 @@ def install_dir_path(value: str) -> str:
 # (what it does, arguments after the program name)
 HELP_EXAMPLES = [
     ("Build the latest published release with a matching UI and retained caches", ""),
+    ("Build a local checkout and install beside it in ~/src/bin", "--source-dir ~/src/llama.cpp"),
     ("Build the newest upstream commit instead (UI may lag behind)", "--latest-commit"),
     ("Discard installer-owned working folders after a successful install", "--no-keep-source"),
     ("Rebuild with no APT activity", "--no-apt"),
@@ -2716,6 +2734,14 @@ def parse_args() -> argparse.Namespace:
         "--latest-commit", action="store_true",
         help="Build the newest upstream HEAD rather than a published release. Untagged commits may use an older web UI with a compatibility warning",
     )
+    source.add_argument(
+        "--source-dir", type=install_dir_path, metavar="DIR",
+        help=(
+            "Build DIR including local edits. Use DIR/build for output. Keep the checkout, "
+            "skip downloads, APT, llama-swap and the web UI. Install to bin beside DIR "
+            "unless --install-dir selects another folder outside the checkout."
+        ),
+    )
     source_group.add_argument(
         "--offline",
         action="store_true",
@@ -2765,7 +2791,7 @@ def parse_args() -> argparse.Namespace:
     build.add_argument(
         "--web-ui",
         action=argparse.BooleanOptionalAction,
-        default=True,
+        default=None,
         help=(
             "Embed llama-server's built-in web UI (on by default; --no-web-ui leaves "
             "it out), taken from the llama.cpp release of the same build (a recent "
@@ -2817,14 +2843,13 @@ def parse_args() -> argparse.Namespace:
         "-i",
         "--install-dir",
         type=install_dir_path,
-        default=INSTALL_DIR,
         metavar="DIR",
         help=(
             "Folder to install the llama.cpp binaries and llama-swap to, created "
             "if missing; a relative path is taken from the current directory. sudo "
             "is used only if you cannot write to it. A folder outside your PATH "
             "suits a side-by-side test build: run its binaries by full path "
-            "(default: %(default)s)"
+            f"(default: {INSTALL_DIR}, or bin beside the checkout with --source-dir)"
         ),
     )
     install.add_argument(
@@ -2858,11 +2883,32 @@ def parse_args() -> argparse.Namespace:
 
     general = parser.add_argument_group("General")
     general.add_argument("-h", "--help", action="help", help="Show this help and exit")
+    for token in sys.argv[1:]:
+        if re.match(r"^-k*[rij]=", token):
+            parser.error(f"use {token.partition('=')[0]} VALUE without '='")
     return parser.parse_args()
 
 
 def main() -> None:
+    global active_repo
     args = parse_args()
+    active_repo = args.source_dir or REPO_DIR
+    if args.source_dir is not None:
+        for flag in ("offline", "clean", "cleanup_cuda", "web_ui", "apt"):
+            if getattr(args, flag):
+                raise RuntimeError(f"--source-dir cannot be combined with --{flag.replace('_', '-')}")
+        if any(re.match(r"-DLLAMA_(?:CONNECT|LLGUIDANCE)[:=]", arg) for arg in args.cmake_arg):
+            raise RuntimeError("--source-dir manages LLAMA_CONNECT and LLAMA_LLGUIDANCE to prevent downloads")
+        args.source_dir = os.path.realpath(args.source_dir)
+        args.install_dir = args.install_dir or os.path.join(os.path.dirname(args.source_dir), "bin")
+        if os.path.realpath(args.install_dir) == os.path.realpath(INSTALL_DIR):
+            raise RuntimeError(f"--source-dir cannot install to {INSTALL_DIR}")
+        args.skip_apt = True
+        args.web_ui = False
+    else:
+        args.install_dir = args.install_dir or INSTALL_DIR
+        if args.web_ui is None:
+            args.web_ui = True
 
     if os.geteuid() == 0:
         raise RuntimeError("Run this script as a normal user, not with sudo or as root.")
@@ -2883,8 +2929,21 @@ def main() -> None:
         # APT needs the network. Cache retention already defaults to on.
         args.skip_apt = True
 
-    with directory_lock(os.getcwd(), purpose="using this working directory"):
-        run_installer(args, refill=refill)
+    with ExitStack() as locks:
+        locked_dir = args.source_dir or os.getcwd()
+        locks.enter_context(directory_lock(locked_dir, purpose="using this working directory"))
+        if args.source_dir is not None:
+            # A regular run locks the parent before it can switch this checkout or remove it.
+            if os.path.basename(args.source_dir) == REPO_DIR and recognized_checkout(args.source_dir, env=os.environ.copy()):
+                locked_dir = os.path.dirname(args.source_dir)
+                locks.enter_context(directory_lock(locked_dir, purpose="using this checkout"))
+            git = ["git", "-C", args.source_dir]
+            root = run([*git, "rev-parse", "--show-toplevel"], check=False, capture=True, quiet=True, timeout=30)
+            if root.returncode or os.path.realpath(root.stdout.rstrip("\n")) != args.source_dir:
+                raise RuntimeError("--source-dir must be the top of a Git checkout")
+            if run([*git, "ls-files", "--", "build"], capture=True, quiet=True, timeout=30).stdout:
+                raise RuntimeError("--source-dir requires an untracked build directory")
+        run_installer(args, refill=refill, locked_dir=locked_dir)
 
 
 def release_is_installed(
@@ -2944,7 +3003,7 @@ def release_is_installed(
     return True
 
 
-def run_installer(args: argparse.Namespace, *, refill: str) -> None:
+def run_installer(args: argparse.Namespace, *, refill: str, locked_dir: str) -> None:
     if args.clean:
         removed = clean_work_dirs(env=os.environ.copy())
         for path in removed:
@@ -2963,24 +3022,52 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
         entry for entry in (f"{CUDA_HOME}/bin", env.get("PATH", "")) if entry
     )
 
-    for work_dir in (REPO_DIR, LLAMA_SWAP_DIR):
+    local = args.source_dir is not None
+    repo_dir = args.source_dir or REPO_DIR
+    work_dirs = (repo_dir,) if local else (REPO_DIR, LLAMA_SWAP_DIR)
+    names = list(BUILD_TARGETS.values())
+    if local:
+        env["GIT_NO_LAZY_FETCH"] = "1"
+    else:
+        names.append(LLAMA_SWAP_BINARY)
+    for work_dir in work_dirs:
         if os.path.islink(work_dir):
             raise RuntimeError(f"Refusing to use a symlink as an installer working folder: {work_dir}")
 
-    build_dir = os.path.join(REPO_DIR, "build")
+    build_dir = os.path.join(repo_dir, "build")
     if os.path.islink(build_dir):
         raise RuntimeError(f"Refusing to use a symlink as the build directory: {build_dir}")
     install_dir = os.path.realpath(args.install_dir)
     lib_subdir = PRIVATE_LIB_SUBDIR if install_dir == INSTALL_DIR else CUSTOM_PRIVATE_LIB_SUBDIR
     private_lib_dir = os.path.normpath(os.path.join(install_dir, lib_subdir))
     private_runpath = f"$ORIGIN/{lib_subdir}"
-    check_install_dir(install_dir, private_lib_dir=private_lib_dir if args.clang else None)
+    check_install_dir(
+        install_dir, work_dirs=work_dirs, names=names, private_lib_dir=private_lib_dir if args.clang else None,
+    )
+    if local:
+        if not os.path.isfile(os.path.join(repo_dir, "CMakeLists.txt")):
+            raise RuntimeError(f"No CMakeLists.txt at the root of {repo_dir}")
+        if os.path.islink(os.path.join(build_dir, "bin")):
+            raise RuntimeError("Refusing a symlink as the build output directory")
+        # Upstream embeds an existing index.html even when both UI options are off.
+        source_ui = find_ui_dir(repo_dir)
+        if source_ui is None:
+            raise RuntimeError("Unknown llama.cpp UI layout, cannot verify a --source-dir build without UI")
+        ui_index = os.path.join(repo_dir, source_ui, "dist", "index.html")
+        if os.path.exists(ui_index):
+            raise RuntimeError(f"Move the prebuilt UI aside before using --source-dir: {ui_index}")
 
-    release_mode = args.beta is None and args.ref_tag is None and not args.latest_commit
+    # A custom destination can be the directory that main() already holds.
+    def install_lock() -> AbstractContextManager[None]:
+        if install_dir == locked_dir:
+            return nullcontext()
+        return directory_lock(install_dir, purpose="using this install directory")
+
+    release_mode = not local and args.beta is None and args.ref_tag is None and not args.latest_commit
     selected_tag: str | None = None
     selected_ui: tuple[UiRelease, str] | None = None
     selected_swap: SwapRelease | None = None
-    if not args.offline:
+    if not local and not args.offline:
         env["GIT_HTTP_USER_AGENT"] = browser_user_agent()
     if release_mode and not args.offline:
         log.checking_releases(install_dir)
@@ -2988,7 +3075,7 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
         selected_swap = latest_swap_release()
         if (args.keep_source and not args.apt and not args.cleanup_cuda
                 and not args.clang and not args.cmake_arg and os.path.isdir(install_dir)):
-            with directory_lock(install_dir, purpose="checking the installed release"):
+            with install_lock():
                 if release_is_installed(
                     install_dir, build_dir, selected_tag, selected_ui[0] if selected_ui else None, selected_swap
                 ):
@@ -2998,8 +3085,9 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
     # ---------------------------------------------------------------- step 1
     log.step("Preflight: host, CUDA toolkit and GPU inventory")
 
-    free_gib = free_disk_gib(os.getcwd())
-    log.table(list(host_inventory(free_gib=free_gib).items()))
+    directory = args.source_dir or os.getcwd()
+    free_gib = free_disk_gib(directory)
+    log.table(list(host_inventory(free_gib=free_gib, directory=directory).items()))
 
     if free_gib is not None and free_gib < LOW_DISK_WARN_GIB:
         log.warning(
@@ -3046,6 +3134,8 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
     # APT is unnecessary on repeat builds with all dependencies installed.
     missing = missing_packages(SYSTEM_PACKAGES)
     if args.skip_apt and missing:
+        if local:
+            raise RuntimeError(f"--source-dir requires installed build packages: {' '.join(missing)}")
         flag = "--offline" if args.offline else "--no-apt"
         raise RuntimeError(
             f"{flag} was given but {plural(len(missing), 'build package')} "
@@ -3150,7 +3240,14 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
 
     if args.offline:
         log.info("offline mode: using the kept checkout, no fetch")
-    if args.beta is not None:
+    edits = ""
+    if local:
+        git = ["git", "-C", repo_dir]
+        branch = capture([*git, "rev-parse", "--abbrev-ref", "HEAD"], env=env, quiet=True)
+        if capture([*git, "status", "--porcelain", "--untracked-files=no"], env=env, quiet=True):
+            edits = " with uncommitted edits"
+        log.info(f"building in place in {repo_dir}{edits or ' (no tracked edits)'}")
+    elif args.beta is not None:
         log.info(f"beta mode: building from PR #{args.beta}")
         branch = f"pr-{args.beta}"
         fetch_ref = f"refs/pull/{args.beta}/head"
@@ -3174,11 +3271,10 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
         else:
             fetch_ref = f"refs/tags/{selected_tag}"
             log.info(f"release mode: building {selected_tag}")
-    sync_repo(
-        REPO_DIR, REPO_URL, fetch_ref, branch, env=env, offline=args.offline, refill=refill
-    )
+    if not local:
+        sync_repo(repo_dir, REPO_URL, fetch_ref, branch, env=env, offline=args.offline, refill=refill)
 
-    head = describe_head(REPO_DIR, env=env)
+    head = describe_head(repo_dir, env=env)
     log.table(
         [
             ("branch", branch),
@@ -3190,7 +3286,7 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
 
     if os.path.islink(build_dir):
         raise RuntimeError(f"Refusing to use a symlink as the build directory: {build_dir}")
-    source_records = load_source_records(build_dir)
+    source_records = {} if local else load_source_records(build_dir)
     source_record = source_records.get(head["sha"])
     build_number: int | None = None
     newest_tag: int | None = None
@@ -3203,8 +3299,8 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
         build_number = int(selected_tag[1:])
     elif args.offline:
         build_number = source_record.build_number if source_record is not None else None
-    else:
-        build_number, newest_tag = upstream_build_number(REPO_DIR, REPO_URL, env=env)
+    elif not local:
+        build_number, newest_tag = upstream_build_number(repo_dir, REPO_URL, env=env)
     if release_mode and args.offline:
         if build_number is None:
             raise RuntimeError(f"No release build number recorded for this checkout; run online first: {refill}")
@@ -3216,6 +3312,8 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
             "no build number recorded for this commit; upstream derives one from "
             "the local history (normally 1 for a depth-1 checkout)"
         )
+    elif local:
+        log.info("using the checkout history for the build number")
     elif args.beta is not None:
         log.info("No release number known for this PR; upstream derives one from the local history")
     else:
@@ -3230,14 +3328,16 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
         )
 
     # ---------------------------------------------------------------- step 6
-    log.step("Release assets: llama-swap and web UI")
+    log.step("Local build without llama-swap or web UI" if local else "Release assets: llama-swap and web UI")
+    swap_binary, swap_tag = "", ""
     if args.offline:
         swap_binary, swap_tag = cached_llama_swap(LLAMA_SWAP_DIR, refill=refill)
-    else:
+    elif not local:
         swap_binary, swap_tag = fetch_llama_swap(LLAMA_SWAP_DIR, selected_swap or latest_swap_release())
-    log.ok(f"llama-swap {swap_tag} ready at {swap_binary}")
+    if swap_binary:
+        log.ok(f"llama-swap {swap_tag} ready at {swap_binary}")
 
-    ui_dir = find_ui_dir(REPO_DIR)
+    ui_dir = source_ui if local else find_ui_dir(repo_dir)
     ui_cache = os.path.join(build_dir, UI_CACHE)
     ui_release: UiRelease | None = None
     ui_tarball: str | None = None
@@ -3274,7 +3374,7 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
             ui_tarball = os.path.join(ui_cache, ui_release.asset)
             cached_download(ui_url, ui_tarball, ui_release.sha256)
 
-    if not args.offline:
+    if not local and not args.offline:
         # Recorded after the downloads, before pruning, so a record never names
         # a tarball that is gone. A --no-web-ui run keeps an earlier UI.
         previous_ui = source_record.ui if source_record is not None else None
@@ -3288,9 +3388,14 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
             build_dir, source_records, keep=local_branch_tips(REPO_DIR, env=env)
         )
         prune_web_ui_cache(ui_cache, kept)
-    if ui_dir is not None:
+    if local and ui_dir is not None:
+        ui_build = os.path.join(build_dir, ui_dir)
+        if os.path.realpath(ui_build) != ui_build:
+            raise RuntimeError(f"Refusing a symlink in the UI build path: {ui_build}")
+        remove_path(os.path.join(ui_build, "dist"))
+    elif ui_dir is not None:
         place_web_ui(
-            REPO_DIR,
+            repo_dir,
             build_dir,
             ui_dir,
             ui_tarball,
@@ -3397,7 +3502,13 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
     # CMake warns that it was unused. An initial-cache script sets it silently;
     # FORCE replaces the value a kept cache holds from the other mode.
     fetchcontent_script = os.path.abspath(os.path.join(build_dir, FETCHCONTENT_SCRIPT))
-    disconnected = "ON" if args.offline else "OFF"
+    disconnected = "ON" if local or args.offline else "OFF"
+    # A local build and a release build can share a tree. Reset cached options on each mode switch.
+    cache_args = args.cmake_arg
+    if local:
+        local_args = ["-DLLAMA_CONNECT=OFF", "-DLLAMA_LLGUIDANCE=OFF", "-ULLAMA_BUILD_COMMIT"]
+        configure_args += local_args
+        cache_args = [*args.cmake_arg, *local_args]
     script = f'set(FETCHCONTENT_FULLY_DISCONNECTED {disconnected} CACHE BOOL "Set by the installer" FORCE)\n'
     atomic_write(fetchcontent_script, script.encode())
     configure_args[:0] = ["-C", fetchcontent_script]
@@ -3410,10 +3521,10 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
         "CMAKE_MAKE_PROGRAM": ninja_bin,
     }
     identity = tool_identity({**compiler_paths, "cmake": cmake_bin})
-    reset_stale_cmake_cache(build_dir, compiler_paths, args.cmake_arg, identity)
+    reset_stale_cmake_cache(build_dir, compiler_paths, cache_args, identity)
     remove_path(os.path.join(build_dir, TOOLCHAIN_RECORD))
     run(
-        [cmake_bin, "-S", REPO_DIR, "-B", build_dir, *configure_args, "-G", "Ninja"],
+        [cmake_bin, "-S", repo_dir, "-B", build_dir, *configure_args, "-G", "Ninja"],
         env=env,
         report_duration=False,
     )
@@ -3432,7 +3543,7 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
             if enabled != required:
                 raise RuntimeError(f"{option}={value} is incompatible with this static CUDA installer")
     cuda_archs = read_first_match(cache_path, r"^CMAKE_CUDA_ARCHITECTURES:[^=]+=(.*)$") or cuda_archs
-    record_cmake_args(build_dir, args.cmake_arg)
+    record_cmake_args(build_dir, cache_args)
     write_json(os.path.join(build_dir, TOOLCHAIN_RECORD), identity)
 
     # ---------------------------------------------------------------- step 8
@@ -3463,6 +3574,8 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
             )
     if args.web_ui and ui_release is not None:
         log.ok(f"web UI {ui_release.tag} embedded in llama-server")
+    elif local:
+        log.info("web UI omitted (--source-dir)")
     else:
         log.info(
             "web UI not embedded (--no-web-ui); upstream's expected "
@@ -3524,15 +3637,17 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
         if install_sudo:
             ensure_sudo(reason="creating the installation directory")
         ensure_dir(install_dir, sudo=install_sudo)
-    installed = [os.path.join(install_dir, name) for name in (*built, LLAMA_SWAP_BINARY)]
+    if swap_binary:
+        built[LLAMA_SWAP_BINARY] = swap_binary
+    installed = [os.path.join(install_dir, name) for name in built]
     # Prevent a different working directory from installing to the same target
     # concurrently. The working directory is already locked by main().
-    with directory_lock(install_dir, purpose="installing to this directory"):
+    with install_lock():
         files: list[tuple[str, str, bool]] = []
         if runtime_copy is not None:
             files.append((*runtime_copy, lib_sudo))
         files.extend((source, os.path.join(install_dir, name), install_sudo)
-                     for name, source in [*built.items(), (LLAMA_SWAP_BINARY, swap_binary)])
+                     for name, source in built.items())
         changes = [(source, target, sudo) for source, target, sudo in files
                    if not installed_file_matches(source, target, sudo=sudo)]
         unchanged = len(files) - len(changes)
@@ -3540,7 +3655,7 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
             log.info(f"{plural(unchanged, 'installed file')} already identical; not replacing")
         if changes:
             log.info("smoke-testing new binaries before replacing installed copies")
-            verify_staged_binaries({**built, LLAMA_SWAP_BINARY: swap_binary}, build_dir,
+            verify_staged_binaries(built, build_dir,
                                    runtime_copy, lib_subdir, **verification)
             if any(sudo for _, _, sudo in changes):
                 ensure_sudo(reason="installing changed files")
@@ -3562,7 +3677,7 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
     interactive_path = os.environ.get("PATH", "")
     path_dirs = {os.path.realpath(entry) for entry in interactive_path.split(os.pathsep) if entry}
     if os.path.realpath(install_dir) in path_dirs:
-        for name in [*BUILD_TARGETS.values(), LLAMA_SWAP_BINARY]:
+        for name in built:
             resolved = shutil.which(name, path=interactive_path)
             expected = os.path.join(install_dir, name)
             if resolved is not None and os.path.realpath(resolved) != os.path.realpath(expected):
@@ -3584,7 +3699,9 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
         cuda_cleanup = f"skipped ({reason})"
         log.info(f"obsolete CUDA/driver cleanup {cuda_cleanup}")
 
-    if args.keep_source:
+    if local:
+        sources = f"built in place in {repo_dir}"
+    elif args.keep_source:
         sources = f"kept in {REPO_DIR}, {LLAMA_SWAP_DIR}"
         log.info(
             f"sources kept in {os.path.abspath(REPO_DIR)} and "
@@ -3599,12 +3716,12 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
     # ------------------------------------------------------------------ recap
     log.heading("Build summary")
     summary = {
-        "commit": f"{head['short_sha']} on {branch}",
+        "commit": f"{head['short_sha']} on {branch}{edits}",
         "build number": (
             f"b{build_number}" if build_number is not None else "derived from checkout (not a release number)"
         ),
         "version": versions[BUILD_TARGETS["llama-app"]],
-        "llama-swap": versions[LLAMA_SWAP_BINARY],
+        "llama-swap": versions.get(LLAMA_SWAP_BINARY, "not installed (--source-dir)"),
         "compiler": f"{toolchain.version} + CUDA {cuda_version[0]}.{cuda_version[1]}",
         "nvcc extra flags": " ".join(cuda_extra_flags) or "none",
         "hardening": ("custom compiler/linker flags; see extra CMake args"
@@ -3624,7 +3741,9 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
             if args.web_ui and ui_release is not None
             else "disabled"
         ),
-        "network": "offline (kept checkout and caches)" if args.offline else "online",
+        "network": (
+            "none (local source)" if local else "offline (kept checkout and caches)" if args.offline else "online"
+        ),
         "extra CMake args": shlex.join(args.cmake_arg) or "none",
         "installed": ", ".join(installed),
         "sources": sources,
@@ -3653,8 +3772,8 @@ def run_installer(args: argparse.Namespace, *, refill: str) -> None:
 def fail(message: str) -> None:
     """Log a fatal error, point at the leftovers, and stamp the verdict."""
     log.error(message)
-    if os.path.isdir(REPO_DIR):
-        log.info(f"source and build tree left in place at {os.path.abspath(REPO_DIR)}")
+    if os.path.isdir(active_repo):
+        log.info(f"source and build tree left in place at {os.path.abspath(active_repo)}")
     # Multi-line reasons stay in the ERROR entry above; the banner takes the
     # first line so the verdict stays scannable.
     headline = message.strip().splitlines()[0] if message.strip() else "unknown error"
