@@ -23,7 +23,7 @@ ${yellow}DESCRIPTION${reset}
   With no options, it prints Chrome on Windows.
 
 ${yellow}USAGE${reset}
-  ${green}bash $f${reset} ${cyan}[BROWSER] [PLATFORM]${reset}
+  ${green}./$f${reset} ${cyan}[BROWSER] [PLATFORM]${reset}
 
 ${yellow}BROWSER${reset}
   ${cyan}-e, --edge${reset}       Microsoft Edge
@@ -39,19 +39,19 @@ ${yellow}OTHER${reset}
 
 ${yellow}EXAMPLES${reset}
   Chrome on Windows:
-    ${green}bash $f${reset}
+    ${green}./$f${reset}
 
   Chrome on Linux:
-    ${green}bash $f${reset} ${cyan}--linux${reset}
+    ${green}./$f${reset} ${cyan}--linux${reset}
 
   Firefox on macOS:
-    ${green}bash $f${reset} ${cyan}--firefox --mac${reset}
+    ${green}./$f${reset} ${cyan}--firefox --mac${reset}
 
   Save the Edge on Linux string in a variable:
-    ${green}USER_AGENT=\$(bash $f${reset} ${cyan}--edge --linux${reset}${green})${reset}
+    ${green}USER_AGENT=\$(./$f${reset} ${cyan}--edge --linux${reset}${green})${reset}
 
   Send a request as Safari:
-    ${green}curl -A "\$(bash $f${reset} ${cyan}--safari${reset}${green})" https://example.com${reset}
+    ${green}curl -A "\$(./$f${reset} ${cyan}--safari${reset}${green})" https://example.com${reset}
 
 ${yellow}SOURCES${reset}
   Chrome                 Google's release data, then the GitHub list as a backup
