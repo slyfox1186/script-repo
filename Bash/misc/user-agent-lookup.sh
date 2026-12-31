@@ -28,11 +28,12 @@ ${yellow}USAGE${reset}
 ${yellow}BROWSER${reset}
   ${cyan}-e, --edge${reset}       Microsoft Edge
   ${cyan}-f, --firefox${reset}    Mozilla Firefox
-  ${cyan}-s, --safari${reset}     Apple Safari (macOS only, cannot be used with --linux)
+  ${cyan}-s, --safari${reset}     Apple Safari (macOS only, not with --linux or --windows)
 
 ${yellow}PLATFORM${reset}
   ${cyan}-l, --linux${reset}      Print the Linux string
   ${cyan}-m, --mac${reset}        Print the macOS string
+  ${cyan}-w, --windows${reset}    Print the Windows string
 
 ${yellow}OTHER${reset}
   ${cyan}-h, --help${reset}       Show this help
@@ -60,7 +61,7 @@ ${yellow}SOURCES${reset}
 ${yellow}EXIT CODES${reset}
   ${cyan}0${reset}   Printed one User-Agent string
   ${cyan}1${reset}   Could not get the string (nothing is printed to stdout)
-  ${cyan}2${reset}   Unknown option, or Safari with --linux
+  ${cyan}2${reset}   Unknown option, or Safari with --linux or --windows
 
 HELP
 }
@@ -69,14 +70,16 @@ browser=chrome
 os='Windows NT 10.0; Win64; x64'
 platform=win
 label=Windows
+picked=""
 
 for arg in "$@"; do
     case $arg in
         -e|--edge) browser=edge ;;
         -f|--firefox) browser=firefox ;;
         -s|--safari) browser=safari ;;
-        -l|--linux) os='X11; Linux x86_64'; platform=linux; label=Linux ;;
-        -m|--mac) os='Macintosh; Intel Mac OS X 10_15_7'; platform=mac; label=Mac ;;
+        -l|--linux) os='X11; Linux x86_64'; platform=linux; label=Linux; picked=--linux ;;
+        -m|--mac) os='Macintosh; Intel Mac OS X 10_15_7'; platform=mac; label=Mac; picked=--mac ;;
+        -w|--windows) os='Windows NT 10.0; Win64; x64'; platform=win; label=Windows; picked=--windows ;;
         # Every run is a fresh lookup, but the GNU build scripts still pass these.
         -F|--force|--refresh-ua) continue ;;
         -h|--help) show_help; exit 0 ;;
@@ -84,8 +87,8 @@ for arg in "$@"; do
     esac
 done
 
-if [[ $browser == safari && $platform == linux ]]; then
-    echo 'user-agent-lookup: Safari only exists on macOS, so it cannot be used with --linux.' >&2
+if [[ $browser == safari && -n $picked && $picked != --mac ]]; then
+    echo "user-agent-lookup: Safari only exists on macOS, so it cannot be used with $picked." >&2
     exit 2
 fi
 
@@ -113,7 +116,7 @@ esac
 
 # The list holds whole strings, oldest first, so tac puts the newest match on top.
 # It also has an Ubuntu Firefox string, which is skipped so --linux gives the generic one.
-agent=$(curl -fsS -m 2 "$list_url" | grep -oP 'Mozilla/[^"]+' | grep -v Ubuntu | grep -P "$pattern" | tac | head -n1)
+agent=$(curl -fsS -m 2 "$list_url" | grep -oP 'Mozilla/[^"]+' | grep -v Ubuntu | grep -P "$pattern" | tac | head -n 1)
 
 # The list only has Edge for Windows. Edge's string is the same on every
 # platform apart from the OS part, so that part is swapped in.
