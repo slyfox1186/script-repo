@@ -2,6 +2,10 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-31 `deep-codex-review.sh` removed
+
+- `Bash/misc/deep-codex-review.sh` is deleted because nothing uses it any more. `Python/codex-stream.py` stays, because `codexcmd` runs it.
+
 ## 2026-12-31 `wtemp` shows the GPU hotspot and memory temperatures
 
 - An NVIDIA card's core reading is followed by its hotspot, its memory junction and every memory chip. They come from `lact cli`, because `nvidia-smi` does not report them for GeForce cards. Without a running LACT service the GPU section shows the core reading alone, as before.
