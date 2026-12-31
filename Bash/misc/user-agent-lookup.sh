@@ -27,7 +27,7 @@ ${yellow}USAGE${reset}
 
 ${yellow}BROWSER${reset}
   ${cyan}-e, --edge${reset}       Microsoft Edge
-  ${cyan}-x, --firefox${reset}    Mozilla Firefox
+  ${cyan}-f, --firefox${reset}    Mozilla Firefox
   ${cyan}-s, --safari${reset}     Apple Safari (macOS only, cannot be used with --linux)
 
 ${yellow}PLATFORM${reset}
@@ -73,12 +73,12 @@ label=Windows
 for arg in "$@"; do
     case $arg in
         -e|--edge) browser=edge ;;
-        -x|--firefox) browser=firefox ;;
+        -f|--firefox) browser=firefox ;;
         -s|--safari) browser=safari ;;
         -l|--linux) os='X11; Linux x86_64'; platform=linux; label=Linux ;;
         -m|--mac) os='Macintosh; Intel Mac OS X 10_15_7'; platform=mac; label=Mac ;;
         # Every run is a fresh lookup, but the GNU build scripts still pass these.
-        -f|--force|--refresh-ua) continue ;;
+        -F|--force|--refresh-ua) continue ;;
         -h|--help) show_help; exit 0 ;;
         *) printf 'user-agent-lookup: unknown option "%s" (see --help)\n' "$arg" >&2; exit 2 ;;
     esac
