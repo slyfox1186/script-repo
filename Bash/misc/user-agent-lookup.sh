@@ -54,9 +54,8 @@ ${yellow}EXAMPLES${reset}
     ${green}curl -A "\$(bash $f${reset} ${cyan}--safari${reset}${green})" https://example.com${reset}
 
 ${yellow}SOURCES${reset}
-  Chrome           Google's release data, then the GitHub list as a backup
-  Edge, Firefox,   The daily list at github.com/jnrbsn/user-agents
-  and Safari
+  Chrome                 Google's release data, then the GitHub list as a backup
+  Edge, Firefox, Safari  The daily list at github.com/jnrbsn/user-agents
 
 ${yellow}EXIT CODES${reset}
   ${cyan}0${reset}   Printed one User-Agent string
