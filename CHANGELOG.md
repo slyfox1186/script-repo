@@ -2,6 +2,12 @@
 
 Log of corpus-wide bug sweeps performed on `Python/` and `Bash/`. Purpose: record every change, its reasoning, and the triage knowledge needed to repeat this task without re-litigating settled decisions.
 
+## 2026-12-31 `wtemp` shows the GPU hotspot and memory temperatures
+
+- An NVIDIA card's core reading is followed by its hotspot, its memory junction and every memory chip. They come from `lact cli`, because `nvidia-smi` does not report them for GeForce cards. Without a running LACT service the GPU section shows the core reading alone, as before.
+- LACT names the sensors differently between releases (`GPU Hotspot` and `VRAM`, or `junction` and `mem`), so `wtemp` accepts both. Tested on an RTX 3090 Ti and an RTX 4090.
+- The changed file is `06-system-admin.sh`, and the copies for both PCs stay identical.
+
 ## 2026-12-30 Offline Windows repair script rewritten
 
 - `Batch/dism-fix-windows-errors-using-an-offline-image.bat` is one guided run instead of a four-option menu. DISM reads the WIM file directly, so nothing is mounted. An ESD file is converted to a temporary WIM first.

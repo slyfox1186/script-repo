@@ -126,7 +126,7 @@ wtemp() (
     local interval live key frame now hwmon chip input value label model block \
         path line
     local cpu gpu board board_other drives seen dimm index name fan power load \
-        whole tenth extra
+        whole tenth extra bus sensors sensor chips chip_count tone
     local bold dim red yellow green cyan reset eol rule cell
     local cpu_whole cpu_id threads shared core group speed tty_state
     local logfile log_interval interval_us log_us micro stamp next_draw \
@@ -135,7 +135,8 @@ wtemp() (
     local -a filled=() hollow=() cpu_core=() core_group=() group_first=() \
         group_span=()
     local -a core_khz=() speeds=() placed=()
-    local -A peak=() core_of=() group_of=()
+    local -a gpu_temps=()
+    local -A peak=() core_of=() group_of=() lact_id=()
 
     live=0
     bold='' dim='' red='' yellow='' green='' cyan='' reset='' eol=''
@@ -205,7 +206,10 @@ ${cyan}WHAT IT SHOWS${reset}
   ${bold}CPU${reset}           Every core's speed in MHz under the temperature sensor of
                 its chiplet, then the whole CPU. A Ryzen has one sensor
                 per chiplet and none per core.
-  ${bold}GPU${reset}           Temperature, plus fan, power draw and load on NVIDIA cards.
+  ${bold}GPU${reset}           Core temperature, plus fan, power draw and load on NVIDIA
+                cards. With the LACT service running, also the hotspot
+                (the hottest part of the core), the memory junction and
+                every memory chip. No card has a sensor per GPU core.
   ${bold}MOTHERBOARD${reset}   Whatever the board reports, such as VRM, RAM, Ethernet
                 and chipset sensors.
   ${bold}DRIVES${reset}        NVMe drives. A SATA drive shows "no sensor" until you run
@@ -220,7 +224,9 @@ ${cyan}COLORS${reset}
 
   ${dim}                     warm from   hot from${reset}
   CPU                    ${yellow}75°C${reset}        ${red}90°C${reset}
-  NVIDIA GPU             ${yellow}70°C${reset}        ${red}84°C${reset}
+  NVIDIA core            ${yellow}70°C${reset}        ${red}84°C${reset}
+  NVIDIA hotspot         ${yellow}85°C${reset}       ${red}100°C${reset}
+  NVIDIA memory          ${yellow}90°C${reset}       ${red}100°C${reset}
   Other GPUs             ${yellow}70°C${reset}        ${red}85°C${reset}
   Motherboard, RAM       ${yellow}65°C${reset}        ${red}85°C${reset}
   Drives                 ${yellow}55°C${reset}        ${red}70°C${reset}
@@ -330,9 +336,20 @@ HELP
         banner+=═
     done
 
+    # shade DEGREES WARM HOT leaves the matching color in $tone.
+    shade() {
+        if (( $1 >= $3 )); then
+            tone=$red
+        elif (( $1 >= $2 )); then
+            tone=$yellow
+        else
+            tone=$green
+        fi
+    }
+
     # row KEY LABEL MILLIDEGREES WARM HOT leaves the finished row in $line.
     row() {
-        local key label milli warm hot degrees tone cells top
+        local key label milli warm hot degrees cells top
         key=$1 label=$2 milli=$3 warm=$4 hot=$5
         degrees=$(( milli / 1000 ))
         top=${peak[$key]:-0}
@@ -340,13 +357,7 @@ HELP
             top=$milli
             peak[$key]=$milli
         fi
-        if (( degrees >= hot )); then
-            tone=$red
-        elif (( degrees >= warm )); then
-            tone=$yellow
-        else
-            tone=$green
-        fi
+        shade "$degrees" "$warm" "$hot"
         cells=$(( (degrees - 20) / 5 ))
         if (( cells < 0 )); then
             cells=0
@@ -384,6 +395,17 @@ HELP
         fi
         cpu_core[cpu_id]=${core_of[$threads]}
     done
+
+    # nvidia-smi has no hotspot or memory temperature for GeForce cards, but
+    # LACT does. It names a card by an ID that ends in the PCI address.
+    if command -v lact >/dev/null; then
+        while read -r _ value _; do
+            bus=${value,,}
+            if (( ${#bus} >= 12 )); then
+                lact_id[${bus: -12}]=$value
+            fi
+        done < <(timeout 2 lact cli list 2>/dev/null)
+    fi
 
     # A failed log write is reported from here, after the dashboard screen has
     # been left.
@@ -432,7 +454,7 @@ HELP
         done
 
         if command -v nvidia-smi >/dev/null; then
-            while IFS=, read -r index name value fan power load; do
+            while IFS=, read -r index name value fan power load bus; do
                 value=${value# }
                 whole=${value%%.*}
                 [[ $whole =~ ^[0-9]+$ ]] || continue
@@ -442,7 +464,7 @@ HELP
                     tenth=${tenth:0:1}
                 fi
                 name=${name# }
-                row "nvidia$index" "${name#NVIDIA }" \
+                row "nvidia$index" "${name#NVIDIA } core" \
                     "$(( 10#$whole * 1000 + tenth * 100 ))" 70 84
                 gpu+=$line
                 extra=''
@@ -454,8 +476,49 @@ HELP
                         "$dim" "$extra" "$reset" "$eol"
                     gpu+=$line
                 fi
+
+                bus=${bus,,}
+                bus=${bus: -12}
+                [[ -n ${lact_id[$bus]:-} ]] || continue
+                sensors=$(timeout 2 lact cli -g "${lact_id[$bus]}" stats \
+                    2>/dev/null)
+                [[ $sensors =~ Temperatures:\ ([^$'\n']+) ]] || continue
+                IFS=, read -ra gpu_temps <<< "${BASH_REMATCH[1]}"
+                chips='' chip_count=0
+                for sensor in "${gpu_temps[@]}"; do
+                    [[ $sensor =~ ^\ *(.+):\ ([0-9]+) ]] || continue
+                    name=${BASH_REMATCH[1]} value=${BASH_REMATCH[2]}
+                    # LACT releases differ in what they call a sensor.
+                    case $name in
+                        'GPU Hotspot'|junction)
+                            row "nvidia$index hotspot" \
+                                'Hotspot (hottest part of the core)' \
+                                "$(( value * 1000 ))" 85 100
+                            gpu+=$line ;;
+                        VRAM|mem)
+                            row "nvidia$index memory" \
+                                'Memory junction (VRAM)' \
+                                "$(( value * 1000 ))" 90 100
+                            gpu+=$line ;;
+                        'VRAM Chip '*)
+                            shade "$value" 90 100
+                            if (( chip_count == 0 )); then
+                                chips='     chips'
+                            elif (( chip_count % 6 == 0 )); then
+                                chips+=$eol$'\n''          '
+                            fi
+                            printf -v line '  %s %s%3d°C%s' \
+                                "${name#VRAM Chip }" "$tone" "$value" \
+                                "$reset"
+                            chips+=$line
+                            chip_count=$(( chip_count + 1 )) ;;
+                    esac
+                done
+                if (( chip_count > 0 )); then
+                    gpu+=$chips$eol$'\n'
+                fi
             done < <(nvidia-smi --format=csv,noheader,nounits \
-                --query-gpu=index,name,temperature.gpu,fan.speed,power.draw,utilization.gpu 2>/dev/null)
+                --query-gpu=index,name,temperature.gpu,fan.speed,power.draw,utilization.gpu,pci.bus_id 2>/dev/null)
         fi
 
         # hwmon numbers change between boots, so every chip is identified by its
